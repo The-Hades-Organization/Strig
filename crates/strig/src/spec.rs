@@ -73,8 +73,8 @@ pub struct RelationSpec {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StrategySpec {
-    #[default]
     MostSpecific,
+    #[default]
     DenyOverrides,
     PermitOverrides,
     FirstApplicable,

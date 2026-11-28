@@ -10,6 +10,31 @@ The public API is frozen from `1.0.0-rc.1` (see the promise in [versioning.md](v
 window for breaking changes, and it breaks only Rust code that names the types below. The JavaScript package, the
 Python, Go and JVM bindings, the JSON protocol, the policy language, the stored data and the audit hash need no edit.
 
+### Default strategy is deny-overrides
+
+Until now, an engine with no strategy chose `MostSpecific`: the grant closest to the resource decided, so an `allow` on
+a project could reopen what a `deny` on the organization closed. The default is now `DenyOverrides`: any applicable
+`deny` wins, at any step, as in IAM and Cedar. It applies to the Rust builder, to a DSL or JSON spec with no
+`strategy`, to `strig-server` and to the Node, wasm, Python, Go and JVM bindings, and to `explain`, `why_not`,
+`capabilities` and `list`, which follow the engine's strategy.
+
+To keep the old behavior, name it in one line:
+
+```rust
+let engine = Engine::builder(catalog).strategy(MostSpecific).build()?;
+```
+
+```text
+strategy = most_specific                    # DSL, Blocks
+strategy most_specific                      # DSL, Rules
+{ "strategy": "most_specific" }             # JSON spec
+```
+
+`strig lint` reports `L010` (`shadowed-deny`) for a policy that keeps `most_specific` and has a `deny` a narrower `allow`
+overrides: those are the decisions that differ between the two strategies. An audit record or a stored decision made
+before the change keeps `strategy: "most_specific"` in its reason; the policy hash does not change for a spec that
+already declared its strategy.
+
 ### Rust: growing enums and result structs are `#[non_exhaustive]`
 
 Every public enum that can gain a variant (the error enums such as `EngineError`, `GrantError`, `SpecError`,

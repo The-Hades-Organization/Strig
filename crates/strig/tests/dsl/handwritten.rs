@@ -108,6 +108,35 @@ g-allow: allow role r to doc.read on doc
     assert_eq!(json["grants"][1]["id"], "g-allow");
 }
 
+#[test]
+fn a_policy_that_declares_no_strategy_is_deny_overrides_and_most_specific_stays_on_request() {
+    let base = "kinds doc
+permission doc.read on doc
+role r
+
+g: allow role r to doc.read on doc
+";
+    let default = same_json_everywhere(
+        "default-strategy",
+        &format!(
+            "language rules
+
+{base}"
+        ),
+    );
+    assert_eq!(default["strategy"], "deny_overrides");
+    let explicit = same_json_everywhere(
+        "explicit-strategy",
+        &format!(
+            "language rules
+
+strategy most_specific
+{base}"
+        ),
+    );
+    assert_eq!(explicit["strategy"], "most_specific");
+}
+
 const ACTORS_LATE: &str = "language actors
 
 role editor

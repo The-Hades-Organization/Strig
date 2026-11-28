@@ -5,7 +5,7 @@ use strig::{
     Catalog, Condition, Context, Effect, Engine, FieldSet, Grant, GrantError, Operand, PermissionDef, Reason, Request,
     Resource, Subject, SubjectMatcher, TargetSelector,
 };
-use strig::{DenyOverrides, FirstApplicable, PermitOverrides, Strategy};
+use strig::{DenyOverrides, FirstApplicable, MostSpecific, PermitOverrides, Strategy};
 
 fn catalog(declare: bool) -> Catalog {
     let edit = PermissionDef::new("document.edit")
@@ -146,7 +146,7 @@ fn a_deny_with_fields_blocks_the_whole_resource_question() {
 
 #[test]
 fn a_deny_at_a_broader_step_does_not_block_a_closer_allow_under_most_specific() {
-    let e = engine(true);
+    let e = engine_with(true, MostSpecific);
     let grants = vec![
         view(),
         editor(
@@ -251,7 +251,7 @@ fn first_applicable_decides_each_field_by_the_first_grant_that_covers_it() {
 
 #[test]
 fn most_specific_decides_each_field_by_its_own_closest_step() {
-    let e = engine(true);
+    let e = engine_with(true, MostSpecific);
     let grants = vec![
         view(),
         editor("wide", Effect::Allow, "document.edit", TargetSelector::kind("project")),

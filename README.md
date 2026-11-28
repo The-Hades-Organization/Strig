@@ -85,11 +85,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 ```text
-Deny Grant { grant_id: "g2", permission: "document.invoice.export", rank: 1, strategy: "most_specific" }
-Allow Grant { grant_id: "g1", permission: "document.export", rank: 3, strategy: "most_specific" }
+Deny Grant { grant_id: "g2", permission: "document.invoice.export", rank: 1, strategy: "deny_overrides" }
+Allow Grant { grant_id: "g1", permission: "document.export", rank: 3, strategy: "deny_overrides" }
 ```
 
-Dave may export documents anywhere in `acme` (`g1`), but not invoices: `g2` sits on `doc_type:invoice`, one step from the document (`rank: 1`), while `g1` sits on `org:acme`, three steps away (`rank: 3`). The rank counts steps from the resource itself (rank 0), and the default strategy lets the lowest rank decide.
+Dave may export documents anywhere in `acme` (`g1`), but not invoices: `g2` sits on `doc_type:invoice`, one step from the document (`rank: 1`), while `g1` sits on `org:acme`, three steps away (`rank: 3`). The rank counts steps from the resource itself (rank 0), and `MostSpecific` lets the lowest rank decide (the default, `DenyOverrides`, lets any applicable `deny` win whatever its rank).
 
 The same engine runs in Node, Bun and the browser; see [JavaScript](#javascript-node-bun-and-the-browser).
 
@@ -157,8 +157,8 @@ A condition or relation that cannot be evaluated (missing attribute, engine with
 
 | Strategy | Rule |
 |---|---|
-| `MostSpecific` (default) | The most specific step with any grant decides; on that step, `deny` wins. |
-| `DenyOverrides` | Any `deny` wins. |
+| `DenyOverrides` (default) | Any applicable `deny` wins, at any step. A `deny` on the organization cannot be reopened by an `allow` on a project. |
+| `MostSpecific` | The most specific step with any grant decides; on that step, `deny` wins. A narrower `allow` overrides a broader `deny`. Opt in with `EngineBuilder::strategy(MostSpecific)`, `strategy most_specific` in the DSL, `"strategy": "most_specific"` in a JSON spec. `strig lint` warns when a `deny` is overridden this way (`L010`). |
 | `PermitOverrides` | Any `allow` wins. |
 | `FirstApplicable` | The first grant in source order decides. |
 
@@ -1459,7 +1459,7 @@ holds, an unused role, a redundant `implied_by`, a condition that is always fals
 
 ```sh
 strig diff main/policies policies --fail-on allow     # exit 1 if any access widened
-strig lint policies/ --json                           # codes L001..L009, severity, position, hint
+strig lint policies/ --json                           # codes L001..L010, severity, position, hint
 ```
 
 ```js
@@ -1558,7 +1558,7 @@ strig-inspect explain --scenario crates/strig-inspect/examples/scenario.json \
 
 ```text
 DENIED — ben asks document.view on document:secret → project:roadmap → org:acme → global
-reason: grant no-secret (document.view, step 0) chosen by strategy most_specific
+reason: grant no-secret (document.view, step 0) chosen by strategy deny_overrides
 permissions that grant: document.view, project.view
 effective roles: member
 override resource_owner: abstained

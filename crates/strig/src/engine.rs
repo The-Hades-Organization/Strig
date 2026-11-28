@@ -18,7 +18,7 @@ use crate::rbac::RoleGraph;
 use crate::rebac::{RelationSchema, TupleStore};
 use crate::resource::{Anchor, Resource};
 use crate::separation::SeparationRule;
-use crate::strategy::{Candidate, MostSpecific, Strategy};
+use crate::strategy::{Candidate, DenyOverrides, Strategy};
 use crate::subject::Subject;
 use crate::validity::ValidityError;
 
@@ -243,7 +243,7 @@ impl Engine {
                 roles: RoleGraph::default(),
                 relations: None,
                 conditions: ConditionRegistry::default(),
-                strategy: Arc::new(MostSpecific),
+                strategy: Arc::new(DenyOverrides),
                 overrides: separation,
                 max_relation_depth: DEFAULT_MAX_RELATION_DEPTH,
                 max_relation_nodes: crate::rebac::DEFAULT_MAX_NODES,
