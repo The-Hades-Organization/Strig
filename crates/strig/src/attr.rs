@@ -19,6 +19,28 @@ pub enum Value {
 /// Named attributes of a subject, resource or environment.
 pub type Attributes = BTreeMap<String, Value>;
 
+/// Exact ordering of an integer against a float: no rounding of the integer to `f64`, so integers
+/// past 2^53 do not compare equal to a neighbouring float. `NaN` has no ordering.
+fn cmp_int_float(int: i64, float: f64) -> Option<Ordering> {
+    if float.is_nan() {
+        return None;
+    }
+    // 2^63 is exactly representable; every float at or past it is above any `i64`.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if float >= LIMIT {
+        return Some(Ordering::Less);
+    }
+    if float < -LIMIT {
+        return Some(Ordering::Greater);
+    }
+    let whole = float.trunc();
+    // In range and integral, so the cast is exact.
+    match int.cmp(&(whole as i64)) {
+        Ordering::Equal => 0.0f64.partial_cmp(&float.fract()),
+        other => Some(other),
+    }
+}
+
 impl Value {
     /// Ordering between comparable values. Integers and floats compare with each other; other mixed
     /// types have no ordering.
@@ -26,8 +48,8 @@ impl Value {
         match (self, other) {
             (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
             (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
-            (Value::Int(a), Value::Float(b)) => (*a as f64).partial_cmp(b),
-            (Value::Float(a), Value::Int(b)) => a.partial_cmp(&(*b as f64)),
+            (Value::Int(a), Value::Float(b)) => cmp_int_float(*a, *b),
+            (Value::Float(a), Value::Int(b)) => cmp_int_float(*b, *a).map(Ordering::reverse),
             (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
             (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
             _ => None,
