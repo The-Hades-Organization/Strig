@@ -36,13 +36,11 @@ reproducible_flags() {
 }
 
 build() {
-  if [ -n "${RUSTUP_TOOLCHAIN:-}" ] || ! command -v rustup >/dev/null 2>&1; then
-    tc=""
-  else
-    tc="+$WASI_TOOLCHAIN"
+  if [ "$mode" != jvm ] && ! rustc --version | grep -q "^rustc $WASI_TOOLCHAIN "; then
+    echo "the committed Go module is built with rustc $WASI_TOOLCHAIN, found: $(rustc --version)" >&2
+    exit 1
   fi
-  # shellcheck disable=SC2086
-  RUSTFLAGS="$(reproducible_flags)" cargo $tc build -p strig-wasi --target wasm32-unknown-unknown --release --locked
+  RUSTFLAGS="$(reproducible_flags)" cargo build -p strig-wasi --target wasm32-unknown-unknown --release --locked
 }
 
 if [ "$mode" = check ]; then
