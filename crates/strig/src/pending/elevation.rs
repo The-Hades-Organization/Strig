@@ -19,6 +19,9 @@
 //!   with one difference: the window opens at the approval, `valid_until` being the approval instant
 //!   plus the requested duration, never past the policy's maximum. The grant or role then stops
 //!   applying by itself at that instant; nothing has to remove it.
+//! - **Limit.** A rule may name the widest target and scope it covers ([`ElevationRule::limited_to`]):
+//!   a request, and an approval, for a target or scope that is not equal to or narrower than it is
+//!   refused. A rule that allows break-glass must have one, or its break-glass requests are refused.
 //! - **Break-glass.** With a rule that allows it, [`ElevationRequest::break_glass`] skips the approver:
 //!   the actor is the approver of their own request, and the elevation is applied at once, for at most
 //!   the rule's break-glass duration. It requires a justification and an [`Auditor`](crate::audit::Auditor)
@@ -39,7 +42,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ApprovalError, ApprovalPolicy, ApprovalRule, Approvals, Approved, PendingError, PendingRequest, PendingStatus,
-    PendingStore, Review, Step, subject_label,
+    PendingStore, Review, RoleDelta, Step, SubjectSource, subject_label,
 };
 use crate::attr::{Attributes, Value};
 #[cfg(feature = "audit")]
@@ -57,6 +60,7 @@ const NOT_IN_POLICY: &str = "not_in_policy";
 const ELEVATION_ACTOR: &str = "elevation_actor";
 const ELEVATION_DURATION: &str = "elevation_duration";
 const ELEVATION_JUSTIFICATION: &str = "elevation_justification";
+const ELEVATION_LIMIT: &str = "elevation_limit";
 const ELEVATION_STATE: &str = "elevation_state";
 const BREAK_GLASS: &str = "break_glass";
 const BREAK_GLASS_AUDIT: &str = "break_glass_audit";
@@ -145,6 +149,48 @@ pub struct ElevationRule {
     /// Present when the actor may elevate themselves in an emergency.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub break_glass: Option<BreakGlassRule>,
+    /// The widest target and scope the rule covers. Absent: any (a rule that allows break-glass then
+    /// refuses break-glass requests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<ElevationLimit>,
+}
+
+/// The widest target and scope an [`ElevationRule`] covers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ElevationLimit {
+    /// For a permission: the requested target must be this one or narrower (same kind, and the same id
+    /// when this one names an id). Not read for a role, which has no target.
+    pub target: TargetSelector,
+    /// When present, the requested scope must be this one or narrower; a request with no scope is wider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Anchor>,
+}
+
+impl ElevationLimit {
+    pub fn new(target: TargetSelector, scope: Option<Anchor>) -> Self {
+        Self { target, scope }
+    }
+
+    /// `target` is equal to or narrower than the limit.
+    pub fn allows(&self, target: &ElevationTarget) -> bool {
+        let scope = match target {
+            ElevationTarget::Role { scope, .. } => scope,
+            ElevationTarget::Permission { target, scope, .. } => {
+                if target.kind != self.target.kind || (self.target.id.is_some() && target.id != self.target.id) {
+                    return false;
+                }
+                scope
+            }
+        };
+        match &self.scope {
+            None => true,
+            Some(limit) => scope
+                .as_ref()
+                .is_some_and(|s| s.kind == limit.kind && (limit.id.is_none() || s.id == limit.id)),
+        }
+    }
 }
 
 /// The limit of a break-glass elevation.
@@ -173,7 +219,15 @@ impl ElevationRule {
             approver_resource,
             require_justification: false,
             break_glass: None,
+            limit: None,
         }
+    }
+
+    /// Limits the rule to `target` and `scope` (or narrower); see [`ElevationLimit`].
+    #[must_use]
+    pub fn limited_to(mut self, target: TargetSelector, scope: Option<Anchor>) -> Self {
+        self.limit = Some(ElevationLimit::new(target, scope));
+        self
     }
 
     #[must_use]
@@ -365,6 +419,8 @@ pub enum Elevated {
 #[non_exhaustive]
 pub struct Revoked {
     pub grants: Vec<Grant>,
+    /// The role taken back, for a role elevation, to apply over the roles the host stores now.
+    pub role_delta: Option<RoleDelta>,
     pub request: PendingRequest,
 }
 
@@ -374,6 +430,7 @@ pub struct Elevations<'a> {
     policy: &'a ElevationPolicy,
     store: &'a dyn PendingStore,
     impact: Option<&'a ImpactOptions<'a>>,
+    subjects: Option<&'a dyn SubjectSource>,
     #[cfg(feature = "audit")]
     call_mode: Option<FailMode>,
 }
@@ -385,9 +442,18 @@ impl<'a> Elevations<'a> {
             policy,
             store,
             impact: None,
+            subjects: None,
             #[cfg(feature = "audit")]
             call_mode: None,
         }
+    }
+
+    /// Reads the actor again at approval and for break-glass, as [`Approvals::with_subjects`] does.
+    /// Without it the approval of a role elevation is refused.
+    #[must_use]
+    pub fn with_subjects(mut self, source: &'a dyn SubjectSource) -> Self {
+        self.subjects = Some(source);
+        self
     }
 
     /// Computes the [`Impact`](crate::Impact) of every elevation requested or approved, as
@@ -553,6 +619,20 @@ impl<'a> Elevations<'a> {
                 "quem pede a elevação precisa ser identificado",
             ));
         }
+        if req.break_glass && rule.break_glass.is_some() && rule.limit.is_none() {
+            violations.push(Violation::new(
+                ELEVATION_LIMIT,
+                "a regra com break-glass precisa limitar o alvo e o escopo",
+            ));
+        }
+        if let Some(limit) = &rule.limit
+            && !limit.allows(&req.target)
+        {
+            violations.push(Violation::new(
+                ELEVATION_LIMIT,
+                "o alvo ou o escopo pedido passa do que a regra cobre",
+            ));
+        }
         let limit = if req.break_glass {
             match rule.break_glass {
                 Some(bg) => Some(bg.max_duration_ms.min(rule.max_duration_ms)),
@@ -668,6 +748,7 @@ impl<'a> Elevations<'a> {
         self.store.insert(request.clone())?;
         Ok(Approved {
             grants,
+            role_delta: RoleDelta::from_mutation(&mutation),
             request,
             proposed_impact: None,
         })
@@ -704,6 +785,14 @@ impl<'a> Elevations<'a> {
                     "a duração {} ms passa do máximo de {} ms da política",
                     info.duration_ms, rule.max_duration_ms
                 ),
+            ));
+        }
+        if let Some(limit) = &rule.limit
+            && !limit.allows(&info.target)
+        {
+            violations.push(Violation::new(
+                ELEVATION_LIMIT,
+                "o alvo ou o escopo pedido passa do que a regra cobre",
             ));
         }
         if !violations.is_empty() {
@@ -811,6 +900,18 @@ impl<'a> Elevations<'a> {
         };
         let policy = ApprovalPolicy::new();
         let approvals = self.approvals(&policy, false);
+        let mutation = if self.subjects.is_some() {
+            let mut stale = request.clone();
+            stale.mutation = mutation;
+            match approvals.current_view(&stale) {
+                Ok((_, fresh)) => fresh,
+                Err(violations) => {
+                    return Err(ApprovalError::Refused(violations));
+                }
+            }
+        } else {
+            mutation
+        };
         let mut meta = elevation_meta(review.meta, id, &info);
         meta.insert("revoked_by".into(), Value::Str(subject_label(by)));
         if let Some(reason) = reason {
@@ -826,7 +927,11 @@ impl<'a> Elevations<'a> {
             });
         }
         self.store.annotate(request.clone())?;
-        Ok(Revoked { grants, request })
+        Ok(Revoked {
+            grants,
+            role_delta: RoleDelta::from_mutation(&mutation),
+            request,
+        })
     }
 
     /// Closes the review of a break-glass elevation, with a `note` on what was found. `reviewer` must
@@ -963,6 +1068,7 @@ impl<'a> Elevations<'a> {
             policy,
             store: self.store,
             impact: self.impact,
+            subjects: self.subjects,
             distinct_roles: false,
             #[cfg(feature = "audit")]
             call_mode: self.call_mode,
