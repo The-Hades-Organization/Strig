@@ -135,6 +135,7 @@ pub struct Engine {
     pub(crate) strategy: Arc<dyn Strategy>,
     pub(crate) overrides: Vec<OverrideEntry>,
     pub(crate) max_relation_depth: usize,
+    pub(crate) max_relation_nodes: usize,
 }
 
 pub struct EngineBuilder {
@@ -185,6 +186,14 @@ impl EngineBuilder {
         self
     }
 
+    /// The most `(object, relation)` nodes one relation check may evaluate (default
+    /// [`crate::rebac::DEFAULT_MAX_NODES`]). A check that needs more is not decided: the grant
+    /// through the relation does not apply, as when `max_relation_depth` is exceeded.
+    pub fn max_relation_nodes(mut self, nodes: usize) -> Self {
+        self.engine.max_relation_nodes = nodes;
+        self
+    }
+
     pub fn build(self) -> Result<Engine, EngineError> {
         let engine = self.engine;
         for key in engine.overrides.iter().flat_map(|o| &o.except) {
@@ -216,6 +225,7 @@ impl Engine {
                 strategy: Arc::new(MostSpecific),
                 overrides: separation,
                 max_relation_depth: DEFAULT_MAX_RELATION_DEPTH,
+                max_relation_nodes: crate::rebac::DEFAULT_MAX_NODES,
             },
         }
     }
@@ -766,7 +776,14 @@ impl Engine {
                     return Ok(false);
                 };
                 schema
-                    .check(store, &object, relation, &who, self.max_relation_depth)
+                    .check_bounded(
+                        store,
+                        &object,
+                        relation,
+                        &who,
+                        self.max_relation_depth,
+                        self.max_relation_nodes,
+                    )
                     .map_err(|e| e.to_string())
             }
         }
