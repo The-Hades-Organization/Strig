@@ -772,6 +772,8 @@ axum::serve(listener, router).await?;
 
 The router serves `POST /v1/check`, `/v1/check/batch`, `/v1/list`, `/v1/who` and `/v1/access`, plus `GET /health/live` and `/health/ready`. Grants come from a `DecisionSource`; `MemorySource` holds a `Snapshot` you can `replace`. Decisions use the server's clock. The full contract is in [`crates/strig-server/API.md`](crates/strig-server/API.md).
 
+> **The server does not authenticate and has no rate limit.** `/v1/list`, `/v1/who` and `/v1/access` tell whoever reaches the port who can do what. Bind it to a private interface (the example uses `127.0.0.1`) and put it behind a gateway or a service mesh that authenticates the caller and limits the rate, as [`API.md`](crates/strig-server/API.md) describes.
+
 The client fails closed. Only a `200` counts as an answer: a timeout, a refused connection, a `503` or an unreadable body becomes `ClientDecision::Denied` with the reason, and a circuit breaker stops calling a server that keeps failing.
 
 ```rust
