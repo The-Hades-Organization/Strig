@@ -1,0 +1,15 @@
+# Read by `cargo audit` (CI runs it on Cargo.lock and fuzz/Cargo.lock). Every accepted advisory states why.
+
+[advisories]
+ignore = [
+    # rsa 0.9 (Marvin attack, timing on private-key operations). It enters only through the optional
+    # `timestamp` feature of `strig`, which uses it to verify RFC 3161 token signatures with a public key
+    # (crates/strig/src/timestamp.rs): no private key or secret exists in that code path, so there is
+    # nothing to recover by timing. The fix is the rsa 0.10 line, a breaking change of the dependency
+    # that moves together with p256/p384 0.14; it is tracked for a minor release.
+    "RUSTSEC-2023-0071",
+    # crypto-bigint 0.5 (timing variability in operations meant to be constant-time), reached through
+    # p256/p384 -> ecdsa -> elliptic-curve, the same `timestamp` feature and the same public-key-only
+    # verification. The patched line (>= 0.7) arrives with the p256/p384 0.14 upgrade above.
+    "RUSTSEC-2026-0387",
+]

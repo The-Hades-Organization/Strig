@@ -8,6 +8,12 @@
 # sh bindings/scripts/build-wasi.sh          build and refresh everything
 # sh bindings/scripts/build-wasi.sh jvm      build and refresh only the jar resource (CI)
 # sh bindings/scripts/build-wasi.sh check    fail if the committed Go module is older than its sources
+# sh bindings/scripts/build-wasi.sh verify   rebuild and fail if the committed Go module is not byte-identical
+#                                            to what the sources produce (CI and release run this)
+#
+# The build is reproducible across machines: absolute paths of the checkout, of CARGO_HOME and of the
+# toolchain sysroot are remapped, and the committed module is built with the toolchain pinned in
+# WASI_TOOLCHAIN (the same version CI and the release workflow install).
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -18,6 +24,27 @@ stamp() {
 
 mode="${1:-all}"
 
+# Keep in sync with the toolchain of the go, jvm and wasi jobs in .github/workflows.
+WASI_TOOLCHAIN=1.99.0
+
+reproducible_flags() {
+  printf '%s' \
+    "--remap-path-prefix=$(pwd)=/strig" \
+    " --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+    " --remap-path-prefix=$(rustc --print sysroot)=/rustc-sysroot" \
+    " --remap-path-prefix=$HOME=/home"
+}
+
+build() {
+  if [ -n "${RUSTUP_TOOLCHAIN:-}" ] || ! command -v rustup >/dev/null 2>&1; then
+    tc=""
+  else
+    tc="+$WASI_TOOLCHAIN"
+  fi
+  # shellcheck disable=SC2086
+  RUSTFLAGS="$(reproducible_flags)" cargo $tc build -p strig-wasi --target wasm32-unknown-unknown --release --locked
+}
+
 if [ "$mode" = check ]; then
   if [ "$(stamp)" != "$(cat bindings/go/strig.wasm.stamp)" ]; then
     echo "bindings/go/strig.wasm.gz was built from older sources: run sh bindings/scripts/build-wasi.sh and commit" >&2
@@ -26,8 +53,16 @@ if [ "$mode" = check ]; then
   exit 0
 fi
 
-cargo build -p strig-wasi --target wasm32-unknown-unknown --release
+build
 wasm="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/strig_wasi.wasm"
+
+if [ "$mode" = verify ]; then
+  if ! gzip -dc bindings/go/strig.wasm.gz | cmp -s - "$wasm"; then
+    echo "bindings/go/strig.wasm.gz is not what the sources build: run sh bindings/scripts/build-wasi.sh and commit" >&2
+    exit 1
+  fi
+  exit 0
+fi
 
 mkdir -p bindings/jvm/wasm
 cp "$wasm" bindings/jvm/wasm/strig.wasm
