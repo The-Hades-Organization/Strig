@@ -46,6 +46,27 @@ pub fn parse_json_lines(text: &str) -> (Vec<AuditRecord>, Vec<LineError>) {
     (records, errors)
 }
 
+/// Positions (among the records, from 0) of the lines that parse as a record but are not its
+/// canonical serialization.
+pub(crate) fn non_canonical_lines(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(record) = serde_json::from_str::<AuditRecord>(line)
+            && serde_json::to_string(&record).ok().as_deref() != Some(line.strip_suffix('\r').unwrap_or(line))
+        {
+            found.push(index);
+        }
+        if serde_json::from_str::<AuditRecord>(line).is_ok() {
+            index += 1;
+        }
+    }
+    found
+}
+
 /// The span of time the records cover.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -74,6 +95,9 @@ pub enum BreakKind {
     /// The first record continues another one and no start anchor was given: the trail does not
     /// open the chain.
     NotGenesis,
+    /// The line is not the canonical serialization of its record (an extra field, other key order
+    /// or spacing): what the hash covers is not all that the line says.
+    NonCanonical,
 }
 
 /// One place where the chain does not hold.
@@ -354,6 +378,13 @@ impl ConformanceReport {
         let (records, errors) = parse_json_lines(text);
         let mut report = Self::build(&records, anchors);
         report.unreadable_lines = errors;
+        for index in non_canonical_lines(text) {
+            report.chain.ok = false;
+            report.chain.breaks.push(ChainBreak {
+                index,
+                kind: BreakKind::NonCanonical,
+            });
+        }
         report
     }
 

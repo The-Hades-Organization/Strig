@@ -1003,6 +1003,27 @@ impl Auditor {
         }
     }
 
+    /// Like [`Auditor::decide`], but an allow is only returned when its record was accepted: if the
+    /// record is refused (a sink failing in [`FailMode::Closed`], a failing redactor), the answer
+    /// is a deny with a warning, so "no record, no access" holds without the caller checking the
+    /// second element. A deny stays a deny. The error is still returned.
+    pub fn decide_closed(
+        &self,
+        engine: &Engine,
+        ctx: &Context<'_>,
+        request: &Request<'_>,
+        meta: &Attributes,
+    ) -> (Decision, Result<AuditRecord, AuditError>) {
+        let (mut decision, record) = self.decide(engine, ctx, request, meta);
+        if record.is_err() && decision.is_allowed() {
+            decision = Decision::deny(Reason::NoApplicableGrant);
+            decision
+                .warnings
+                .push("audit: the record was refused, access denied".to_string());
+        }
+        (decision, record)
+    }
+
     /// Decides and records. At the `forensic` level it uses [`Engine::explain`] and keeps the trace; at
     /// the other levels, [`Engine::decide`]. The decision is returned even if the record fails: the
     /// caller chooses whether to deny access in that case.
@@ -1440,6 +1461,24 @@ pub enum ChainError {
     HeadMismatch,
     #[error("o primeiro registro continua outro: a cadeia não abre aqui, informe a âncora de início")]
     NotGenesis,
+    #[error("registro {index}: a linha não é a forma canônica do registro")]
+    NonCanonical { index: usize },
+}
+
+/// Checks a trail kept as JSON Lines text: every line must be the canonical serialization of its
+/// record, as [`JsonLinesAudit`] writes it, and the records must form a chain from genesis. A
+/// reader that works on the raw line (another language, `jq`) then sees what the hash covers.
+pub fn verify_json_lines(text: &str) -> Result<(), ChainError> {
+    let mut records = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let index = records.len();
+        let record: AuditRecord = serde_json::from_str(line).map_err(|_| ChainError::NonCanonical { index })?;
+        if serde_json::to_string(&record).ok().as_deref() != Some(line.strip_suffix('\r').unwrap_or(line)) {
+            return Err(ChainError::NonCanonical { index });
+        }
+        records.push(record);
+    }
+    verify_chain(&records)
 }
 
 /// Checks a sequence of forensic records, in the order they were written. The first record must
