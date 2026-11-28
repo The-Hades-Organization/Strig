@@ -46,7 +46,7 @@ use crate::engine::{Context, Engine};
 use crate::governance::{Governance, Mutation, Violation, same_subject};
 use crate::grant::{Effect, Grant, SubjectMatcher};
 use crate::impact::{Impact, ImpactOptions};
-use crate::pending::Review;
+use crate::pending::{Review, RoleDelta, SubjectSource};
 use crate::resource::{Anchor, Resource};
 use crate::separation::clashes_of;
 use crate::subject::{RoleAssignment, Subject};
@@ -85,6 +85,7 @@ const SELF_REVIEW: &str = "recert_self_review";
 const SEPARATION: &str = "recert_reviewer_separation";
 const STATE: &str = "recert_state";
 const OVERDUE: &str = "recert_overdue";
+const CURRENT_SUBJECT: &str = "current_subject";
 const NOT_DUE: &str = "recert_not_due";
 const SPEC: &str = "recert_campaign";
 const DELEGATE: &str = "recert_delegate";
@@ -674,8 +675,12 @@ pub struct Decided {
     /// The grants after the decision: unchanged unless a grant was revoked. A revoked role comes back
     /// in `revoked`.
     pub grants: Vec<Grant>,
-    /// The role change to write, when a role assignment was revoked.
+    /// The subject to write, when a role assignment was revoked: as it stands now with a
+    /// [`Recertifications::with_subjects`] source, as it stood at the opening without one. Prefer
+    /// `role_delta`, which applies over the roles the host stores.
     pub revoked_role: Option<Subject>,
+    /// The role taken, to apply over the roles the host stores now.
+    pub role_delta: Option<RoleDelta>,
     pub campaign: Campaign,
     pub item: RecertItem,
 }
@@ -685,8 +690,11 @@ pub struct Decided {
 #[non_exhaustive]
 pub struct Closed {
     pub grants: Vec<Grant>,
-    /// The subjects to write, with the role the closing took from each.
+    /// The subjects to write, one per subject whose roles changed, with every role the closing took
+    /// from it. As for [`Decided::revoked_role`], it is current only with a source.
     pub revoked_roles: Vec<Subject>,
+    /// Every role the closing took, to apply over the roles the host stores now.
+    pub role_deltas: Vec<RoleDelta>,
     pub campaign: Campaign,
     pub report: CampaignReport,
 }
@@ -754,13 +762,14 @@ impl RecertStore for MemoryRecertStore {
 }
 
 /// The state an item moves to, the grants after it and the subject whose role changed.
-type Outcome = (ItemState, Option<Vec<Grant>>, Option<Subject>);
+type Outcome = (ItemState, Option<Vec<Grant>>, Option<RoleDelta>);
 
 /// The recertification flow over a [`Governance`] and a [`RecertStore`].
 pub struct Recertifications<'a> {
     governance: &'a Governance,
     store: &'a dyn RecertStore,
     impact: Option<&'a ImpactOptions<'a>>,
+    subjects: Option<&'a dyn SubjectSource>,
     #[cfg(feature = "audit")]
     call_mode: Option<FailMode>,
 }
@@ -771,9 +780,48 @@ impl<'a> Recertifications<'a> {
             governance,
             store,
             impact: None,
+            subjects: None,
             #[cfg(feature = "audit")]
             call_mode: None,
         }
+    }
+
+    /// Reads the holder of a role again from `source` when an item is revoked or expired, so the
+    /// revocation applies over the roles held now and not over the opening's snapshot. Several roles of
+    /// one subject taken in the same closing accumulate on it.
+    #[must_use]
+    pub fn with_subjects(mut self, source: &'a dyn SubjectSource) -> Self {
+        self.subjects = Some(source);
+        self
+    }
+
+    /// The revocation of `item`. A role is taken from the subject as `working` has it (what earlier
+    /// revocations of this call left), else as the source reads it now, else, with no source, as it
+    /// stood at the opening.
+    fn revocation_for(&self, item: &RecertItem, working: &mut BTreeMap<String, Subject>) -> Result<Mutation, String> {
+        let RecertTarget::Role { subject, role } = &item.target else {
+            return Ok(item.target.revocation());
+        };
+        let key = label(subject);
+        if !working.contains_key(&key) {
+            let now = match self.subjects {
+                Some(source) => {
+                    let read = source
+                        .current(subject)
+                        .map_err(|e| format!("não foi possível ler o sujeito atual: {e}"))?;
+                    if read.id != subject.id {
+                        return Err("a fonte devolveu outro sujeito".into());
+                    }
+                    read
+                }
+                None => subject.clone(),
+            };
+            working.insert(key.clone(), now);
+        }
+        Ok(Mutation::RevokeRole {
+            subject: working[&key].clone(),
+            role: role.clone(),
+        })
     }
 
     /// Computes the [`Impact`] of revoking every item, over `options`, as the opener of the campaign.
@@ -978,7 +1026,18 @@ impl<'a> Recertifications<'a> {
         if let RecertDecision::Delegate { to } = &decision {
             violations.extend(self.delegate_violations(review, reviewer, to, &campaign, &current));
         }
-        let mutation = matches!(decision, RecertDecision::Revoke).then(|| current.target.revocation());
+        let mut working = BTreeMap::new();
+        let mutation = if matches!(decision, RecertDecision::Revoke) {
+            match self.revocation_for(&current, &mut working) {
+                Ok(mutation) => Some(mutation),
+                Err(reason) => {
+                    violations.push(Violation::new(CURRENT_SUBJECT, reason));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut grants = review.current.to_vec();
         if violations.is_empty()
             && let Some(mutation) = &mutation
@@ -1008,6 +1067,7 @@ impl<'a> Recertifications<'a> {
         self.record(review, reviewer, Step::Decide, &campaign, recert, None)?;
         let who = label(reviewer);
         let mut revoked_role = None;
+        let mut role_delta = None;
         let state = match &decision {
             RecertDecision::Keep => ItemState::Kept {
                 by: who.clone(),
@@ -1020,6 +1080,7 @@ impl<'a> Recertifications<'a> {
                     let applied = self.apply(review, reviewer, mutation)?;
                     grants = applied;
                     revoked_role = mutation.subject_after();
+                    role_delta = RoleDelta::from_mutation(mutation);
                 }
                 ItemState::Revoked {
                     by: who.clone(),
@@ -1046,6 +1107,7 @@ impl<'a> Recertifications<'a> {
         Ok(Decided {
             grants,
             revoked_role,
+            role_delta,
             campaign,
             item,
         })
@@ -1089,20 +1151,30 @@ impl<'a> Recertifications<'a> {
             return Err(self.refusal(review, closer, Step::Close, &campaign, None, violations));
         }
         let mut grants = review.current.to_vec();
-        let mut revoked_roles = Vec::new();
+        let mut working = BTreeMap::new();
+        let mut touched: Vec<String> = Vec::new();
+        let mut role_deltas = Vec::new();
         let who = label(closer);
         for position in 0..campaign.items.len() {
             if !campaign.items[position].is_open() {
                 continue;
             }
             let item = campaign.items[position].clone();
-            let (state, applied, role) = self.default_state(review, closer, &campaign, &item, &grants)?;
+            let (state, applied, delta) =
+                self.default_state(review, closer, &campaign, &item, &grants, &mut working)?;
             if let Some(after) = applied {
                 grants = after;
             }
-            revoked_roles.extend(role);
+            if let Some(delta) = delta {
+                let key = delta.subject_id.clone().unwrap_or_else(|| delta.subject_kind.clone());
+                if !touched.contains(&key) {
+                    touched.push(key);
+                }
+                role_deltas.push(delta);
+            }
             campaign.items[position].state = state;
         }
+        let revoked_roles = touched.iter().filter_map(|key| working.get(key).cloned()).collect();
         campaign.status = CampaignStatus::Closed {
             by: who,
             at: review.now,
@@ -1121,6 +1193,7 @@ impl<'a> Recertifications<'a> {
         Ok(Closed {
             grants,
             revoked_roles,
+            role_deltas,
             campaign,
             report,
         })
@@ -1133,6 +1206,7 @@ impl<'a> Recertifications<'a> {
         campaign: &Campaign,
         item: &RecertItem,
         grants: &[Grant],
+        working: &mut BTreeMap<String, Subject>,
     ) -> Result<Outcome, RecertError> {
         let at = review.now;
         let action = campaign.default_action;
@@ -1161,7 +1235,28 @@ impl<'a> Recertifications<'a> {
                 Ok((ItemState::Escalated { at, to }, None, None))
             }
             DefaultAction::Expire => {
-                let mutation = item.target.revocation();
+                let mutation = match self.revocation_for(item, working) {
+                    Ok(mutation) => mutation,
+                    Err(reason) => {
+                        let refused = [Violation::new(CURRENT_SUBJECT, reason.clone())];
+                        self.record(
+                            &step,
+                            closer,
+                            Step::Decide,
+                            campaign,
+                            recert(Some(reason.clone())),
+                            Some(refused.as_slice()),
+                        )?;
+                        return Ok((
+                            ItemState::Flagged {
+                                at,
+                                reason: Some(reason),
+                            },
+                            None,
+                            None,
+                        ));
+                    }
+                };
                 match self
                     .governance
                     .evaluate_at(step.engine, closer, step.current, &mutation, step.tuples, step.now)
@@ -1169,11 +1264,11 @@ impl<'a> Recertifications<'a> {
                     Ok(_) => {
                         self.record(&step, closer, Step::Decide, campaign, recert(None), None)?;
                         let after = self.apply(&step, closer, &mutation)?;
-                        Ok((
-                            ItemState::Expired { by: label(closer), at },
-                            Some(after),
-                            mutation.subject_after(),
-                        ))
+                        let delta = RoleDelta::from_mutation(&mutation);
+                        if let (Some(delta), Some((subject, _, _))) = (&delta, mutation.role_change()) {
+                            working.insert(label(subject), delta.applied_to(subject));
+                        }
+                        Ok((ItemState::Expired { by: label(closer), at }, Some(after), delta))
                     }
                     Err(refused) => {
                         let reason = refused.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
