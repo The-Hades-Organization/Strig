@@ -768,6 +768,8 @@ axum::serve(listener, router).await?;
 
 O router atende `POST /v1/check`, `/v1/check/batch`, `/v1/list`, `/v1/who` e `/v1/access`, mais `GET /health/live` e `/health/ready`. Os grants vêm de uma `DecisionSource`; `MemorySource` guarda um `Snapshot` que você pode trocar com `replace`. As decisões usam o relógio do servidor. O contrato completo está em [`crates/strig-server/API.md`](crates/strig-server/API.md).
 
+> **O servidor não autentica e não tem limite de taxa.** `/v1/list`, `/v1/who` e `/v1/access` dizem a quem alcançar a porta quem pode fazer o quê. Faça o bind numa interface privada (o exemplo usa `127.0.0.1`) e ponha-o atrás de um gateway ou de uma malha de serviço que autentique quem chama e limite a taxa, como o [`API.md`](crates/strig-server/API.md) descreve.
+
 O cliente falha fechado. Só um `200` conta como resposta: timeout, conexão recusada, `503` ou corpo ilegível vira `ClientDecision::Denied` com o motivo, e um circuit breaker deixa de chamar um servidor que segue falhando.
 
 ```rust
