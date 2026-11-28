@@ -122,7 +122,14 @@ fn the_reader_verifies_and_rewrites_the_committed_trail_unchanged() {
         let records: Vec<AuditRecord> = frozen.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert!(records.len() >= 6, "{name}");
         if name == "forensic" {
-            assert_eq!(verify_chain(&records), Ok(()), "{name}");
+            // The committed trail resumes a chain (`resume_chain`): it opens on the hash it continues.
+            assert_eq!(verify_chain(&records), Err(strig::ChainError::NotGenesis), "{name}");
+            let start = records[0].prev_hash.clone();
+            assert_eq!(
+                strig::audit::verify_chain_anchored(&records, start.as_deref(), None),
+                Ok(()),
+                "{name}"
+            );
         }
         assert_eq!(lines(&records), frozen, "{name}: read then written is not identical");
     }

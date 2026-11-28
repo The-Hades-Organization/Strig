@@ -138,6 +138,73 @@ fn ids(answer: &Value) -> Vec<&str> {
         .collect()
 }
 
+// --- Bounds on the input ------------------------------------------------------------------------
+
+fn evaluation_with_context(context: &str) -> Request<Body> {
+    let body = format!(
+        r#"{{"subject":{{"type":"user","id":"alice@example.com"}},"resource":{{"type":"account","id":"123"}},"action":{{"name":"can_read"}},"context":{context}}}"#
+    );
+    raw_post("/access/v1/evaluation", "application/json", body)
+}
+
+fn nested(levels: usize, key: &str, innermost: &str) -> String {
+    let mut text = innermost.to_string();
+    for _ in 0..levels {
+        text = format!(r#"{{"{key}":{text}}}"#);
+    }
+    text
+}
+
+#[tokio::test]
+async fn attribute_input_is_bounded_before_it_is_built() {
+    let leaves: Vec<String> = (0..6_000).map(|i| format!(r#""l{i}":1"#)).collect();
+    let context = nested(100, &"k".repeat(1_000), &format!("{{{}}}", leaves.join(",")));
+    assert!(context.len() < 256 * 1024, "the body stays small");
+
+    let started = std::time::Instant::now();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        send(&default_pdp(), evaluation_with_context(&context)),
+    )
+    .await
+    .expect("answers in time");
+    assert_eq!(answer.0, StatusCode::BAD_REQUEST);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+    let (status, _) = send(
+        &default_pdp(),
+        evaluation_with_context(r#"{"device":{"managed":true}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_attribute_limits_are_configurable() {
+    let wide: Vec<String> = (0..2_000).map(|i| format!(r#""a{i}":1"#)).collect();
+    let wide = format!("{{{}}}", wide.join(","));
+    let deep = nested(20, "d", "1");
+    let long_key = format!(r#"{{"{}":1}}"#, "x".repeat(300));
+
+    for context in [&wide, &deep, &long_key] {
+        let (status, _) = send(&default_pdp(), evaluation_with_context(context)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{}", &context[..40]);
+    }
+
+    let roomy = AuthzenConfig::default()
+        .with_max_attributes(4_000)
+        .with_max_attribute_depth(32)
+        .with_max_attribute_key_bytes(1_024);
+    for context in [&wide, &deep, &long_key] {
+        let (status, _) = send(&pdp(roomy.clone()), evaluation_with_context(context)).await;
+        assert_eq!(status, StatusCode::OK, "{}", &context[..40]);
+    }
+
+    let tight = AuthzenConfig::default().with_max_attributes(1);
+    let (status, _) = send(&pdp(tight), evaluation_with_context(r#"{"a":1,"b":2}"#)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 // --- Access Evaluation (spec 6, Figure 14) -----------------------------------------------------
 
 #[tokio::test]
@@ -455,6 +522,31 @@ async fn subject_search_says_when_parties_it_cannot_name_are_left_out() {
     });
     let (_, answer) = send(&default_pdp(), json_post("/access/v1/search/subject", &request)).await;
     assert_eq!(ids(&answer), ["alice@example.com"]);
+    assert_eq!(answer["context"]["incomplete"], true);
+}
+
+#[tokio::test]
+async fn subject_search_flags_a_deny_a_bare_name_cannot_settle() {
+    let request = json!({
+        "subject": {"type": "user"},
+        "action": {"name": "can_read"},
+        "resource": {"type": "account", "id": "123"}
+    });
+    let (_, plain) = send(&default_pdp(), json_post("/access/v1/search/subject", &request)).await;
+    assert!(plain.get("context").is_none_or(|c| c["incomplete"] != true));
+
+    let mut with_deny = grants();
+    with_deny.push(Grant::deny(
+        "suspended",
+        SubjectMatcher::role("suspended"),
+        "can_read",
+        TargetSelector::kind("account"),
+    ));
+    let server = serve(
+        Arc::new(MemorySource::new(Snapshot::new(engine(), with_deny))),
+        AuthzenConfig::default(),
+    );
+    let (_, answer) = send(&server, json_post("/access/v1/search/subject", &request)).await;
     assert_eq!(answer["context"]["incomplete"], true);
 }
 
