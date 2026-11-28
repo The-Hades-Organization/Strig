@@ -6,6 +6,7 @@ import { PermissionClient } from '../dist/client.js';
 import type { Grant, Subject } from '../dist/index.js';
 import { load, scopeFromString } from '../dist/node.js';
 import './binding040.js';
+import './resolver.js';
 import './hooks.js';
 import './batch.js';
 import './revision.js';
