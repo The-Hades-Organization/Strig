@@ -2872,6 +2872,7 @@ export declare class JsonFileStore {
     private readonly options;
     private data;
     private queue;
+    private readonly held;
     private readonly listeners;
     private readonly errorListeners;
     private watcher;
@@ -2912,6 +2913,8 @@ export declare class JsonFileStore {
      * assignments) are persisted before the request is marked approved, so a failed write leaves it pending.
      */
     approvePending(approvals: Approvals, id: string, approver: Subject, options?: Omit<DecideOptions, 'persist'>): Promise<ResolveResult>;
+    /** `subject` with the assignments the file holds for it, and no others. */
+    private storedSubject;
     private fresh;
     /** Whether the grant existed. */
     removeGrant(id: string): Promise<boolean>;
@@ -2924,7 +2927,7 @@ export declare class JsonFileStore {
     /**
      * Runs the engine's `apply` over the grants the file holds right now and, when the change is accepted, persists
      * the result in the same locked write. A refusal writes nothing and comes back as the engine returned it.
-     * `mutation.subject` of a role change gets the stored assignments when it carries none.
+     * A role change is judged against the assignments the file holds, not the ones `mutation.subject` carries.
      */
     apply(governance: Governance, input: ApplyMutation): Promise<ApplyResult>;
     private withStoredRoles;
