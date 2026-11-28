@@ -55,7 +55,12 @@ build
 wasm="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/strig_wasi.wasm"
 
 if [ "$mode" = verify ]; then
-  if ! gzip -dc bindings/go/strig.wasm.gz | cmp -s - "$wasm"; then
+  gzip -dc bindings/go/strig.wasm.gz > "$wasm.committed"
+  if ! cmp -s "$wasm.committed" "$wasm"; then
+    echo "committed: $(wc -c < "$wasm.committed") bytes, built: $(wc -c < "$wasm") bytes" >&2
+    strings -a "$wasm.committed" > "$wasm.committed.txt"
+    strings -a "$wasm" > "$wasm.txt"
+    diff "$wasm.committed.txt" "$wasm.txt" | head -40 >&2 || true
     echo "bindings/go/strig.wasm.gz is not what the sources build: run sh bindings/scripts/build-wasi.sh and commit" >&2
     exit 1
   fi
