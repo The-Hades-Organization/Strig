@@ -573,13 +573,22 @@ impl Engine {
             return out;
         };
         if let Some((name, effect)) = self.override_effect(ctx, &request, effective) {
-            out.allowed = if effect == Effect::Allow {
-                FieldSet::All
-            } else {
-                FieldSet::None
-            };
-            out.overridden_by = Some(name);
-            return out;
+            // An override `allow` still stands only if every prerequisite is met, as in
+            // `decide_inner`; when one is missing the per-field path below decides each field.
+            let prerequisites_met = effect != Effect::Allow
+                || self.catalog.prerequisites(permission).all(|prerequisite| {
+                    let sub = self.prerequisite_request(&request, prerequisite);
+                    self.decide_core(ctx, &sub, true, None).is_allowed()
+                });
+            if prerequisites_met {
+                out.allowed = if effect == Effect::Allow {
+                    FieldSet::All
+                } else {
+                    FieldSet::None
+                };
+                out.overridden_by = Some(name);
+                return out;
+            }
         }
         let (fields, declared) = self.field_plan(ctx, &request);
         let mut allowed = BTreeSet::new();
