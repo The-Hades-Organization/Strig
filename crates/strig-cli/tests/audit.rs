@@ -127,3 +127,46 @@ fn bad_usage_exits_two() {
     assert_eq!(strig(&["audit", "report", p, "--bogus"]).0, EXIT_USAGE);
     assert_eq!(strig(&["audit", "report", "/no/such/file"]).0, EXIT_USAGE);
 }
+
+#[test]
+fn the_report_lists_the_policies_of_the_trail() {
+    let mut record = reference_record(AuditLevel::Forensic);
+    record.policy = Some(strig::PolicyRef::new(Some("ab".repeat(32)), Some("v7".into())));
+    record.hash = Some(strig::audit::record_hash(&record).unwrap());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("audit-policy");
+    fs::remove_dir_all(&dir).ok();
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trail.jsonl");
+    fs::write(&path, serde_json::to_string(&record).unwrap() + "\n").unwrap();
+    let start = "a".repeat(64);
+    let args = ["audit", "report", path.to_str().unwrap(), "--anchor-start", &start];
+    let (code, out, err) = strig(&args);
+    assert_eq!((code, err.as_str()), (EXIT_OK, ""), "{out}");
+    assert!(
+        out.contains("policies:") && out.contains("version v7 hash abab"),
+        "{out}"
+    );
+    let (_, json, _) = strig(&[
+        "audit",
+        "report",
+        path.to_str().unwrap(),
+        "--anchor-start",
+        &start,
+        "--json",
+    ]);
+    assert!(
+        json.contains(r#""policies": ["#) && json.contains(r#""version": "v7""#),
+        "{json}"
+    );
+    // A trail with no stamp has no `policies` at all.
+    let (plain, _) = trail("audit-no-policy", |t| t);
+    let (_, json, _) = strig(&[
+        "audit",
+        "report",
+        plain.to_str().unwrap(),
+        "--anchor-start",
+        &start,
+        "--json",
+    ]);
+    assert!(!json.contains("policies"), "{json}");
+}

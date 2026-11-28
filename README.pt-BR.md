@@ -493,6 +493,21 @@ No nível `forensic`, cada registro leva o hash do anterior. `audit::verify_chai
 
 Os bytes exatos de um registro e o cálculo do hash, com um vetor de teste que outra linguagem consegue reproduzir, estão em [docs/audit-format.md](docs/audit-format.md) (em inglês). A mesma página explica como pegar só os registros e encadear no seu próprio log, e como ancorar a cabeça da cadeia fora (`Auditor::chain_head`, depois `verify_chain_anchored(&records, start, head)`), que é o que pega registros cortados do fim. Uma trilha que não começa no início da cadeia é conferida com a âncora de início (`verify_chain_anchored(&records, Some(start), head)`, `--anchor-start` no relatório).
 
+### Versão e hash da política nas decisões
+
+Para reavaliar uma decisão guardada contra a política que valia na época, a decisão diz qual política decidiu. Construa o motor para carimbá-la:
+
+```rust
+let engine = spec.stamped_builder(Some("2026.11.1"))?.build()?; // hash do spec + sua versão
+let decision = engine.decide(&ctx, &request);
+decision.policy_hash;    // Some("4815476502ac…"), SHA-256 do JSON canônico do spec
+decision.policy_version; // Some("2026.11.1"), o rótulo que você deu, não é interpretado
+```
+
+Ou defina um por um com `EngineBuilder::policy_version` e `EngineBuilder::policy_hash`; `EngineSpec::policy_hash()` calcula o hash sem montar um motor, para guardá-lo junto de cada versão da política. O hash cobre o catálogo, os papéis, as relações, a estratégia, os overrides e a profundidade de relações, e muda quando qualquer um deles muda; o mesmo spec dá o mesmo hash em toda plataforma. Não cobre grants, tuplas, invariantes nem as suas funções. Em JavaScript use `new Engine(spec, { policyVersion: '2026.11.1', policyHash: true })` (`decision.policyHash`, `decision.policyVersion`); em Python `Engine(spec, policy_version='2026.11.1', policy_hash=True)`; em Go `NewEngine(spec, WithPolicyVersion("2026.11.1"), WithPolicyHash())`; em Java `new Engine(spec, "2026.11.1", true)`. Sem isso, as decisões não levam carimbo e nada muda.
+
+Do nível `standard` em diante o registro de auditoria de uma decisão leva `policy: { hash, version }` (cada um só quando definido), sob o hash da cadeia, e um registro sem ele mantém a forma canônica: trilhas escritas antes continuam verificando. `strig audit report` lista as políticas encontradas na trilha, com os registros e o período de cada uma. A definição do hash está em [docs/audit-format.md](docs/audit-format.md).
+
 ### Verificável por terceiros
 
 Uma cadeia de hash prova que o log está íntegro para quem tem o log inteiro. Três adições deixam um auditor conferir a trilha sem confiar no host, e nenhuma muda o registro nem o hash dele:

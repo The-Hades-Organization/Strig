@@ -197,6 +197,13 @@ fn hooks_of(env: &Env, hooks: Unknown<'_>) -> Result<HostCallbacks> {
         let policy = crate::parse("hooks.auditPolicy", crate::integral(json(env, policy)?)).map_err(err)?;
         host.set_audit_policy(policy);
     }
+    if let Some(version) = hooks.get::<Unknown>("policyVersion").raw()?.filter(is_set) {
+        let version: String = crate::parse("hooks.policyVersion", json(env, version)?).map_err(err)?;
+        host.set_policy_version(version);
+    }
+    if let Some(on) = hooks.get::<Unknown>("policyHash").raw()?.filter(is_set) {
+        host.set_policy_hash(crate::parse("hooks.policyHash", json(env, on)?).map_err(err)?);
+    }
     Ok(host)
 }
 

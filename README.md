@@ -493,6 +493,21 @@ At the `forensic` level each record carries the hash of the previous one. `audit
 
 The exact bytes of a record and the hash computation, with a test vector another language can reproduce, are in [docs/audit-format.md](docs/audit-format.md). The same page explains how to take only the records and chain them in your own log, and how to anchor the head of the chain outside (`Auditor::chain_head`, then `verify_chain_anchored(&records, start, head)`), which is what catches records cut off the end. A trail that does not begin at the start of the chain is checked with its start anchor (`verify_chain_anchored(&records, Some(start), head)`, `--anchor-start` in the report).
 
+### Policy version and hash in decisions
+
+To re-evaluate a stored decision against the policy that was in force, the decision says which policy decided. Build the engine to stamp it:
+
+```rust
+let engine = spec.stamped_builder(Some("2026.11.1"))?.build()?; // hash of the spec + your version
+let decision = engine.decide(&ctx, &request);
+decision.policy_hash;    // Some("4815476502ac…"), SHA-256 of the canonical JSON of the spec
+decision.policy_version; // Some("2026.11.1"), the label you gave, not interpreted
+```
+
+Or set them one by one with `EngineBuilder::policy_version` and `EngineBuilder::policy_hash`; `EngineSpec::policy_hash()` computes the hash without building an engine, so you can store it next to each release of the policy. The hash covers the catalog, roles, relations, strategy, overrides and the relation depth, and changes when any of them does; the same spec gives the same hash on every platform. It does not cover grants, tuples, invariants or your functions. In JavaScript pass `new Engine(spec, { policyVersion: '2026.11.1', policyHash: true })` (`decision.policyHash`, `decision.policyVersion`); in Python `Engine(spec, policy_version='2026.11.1', policy_hash=True)`; in Go `NewEngine(spec, WithPolicyVersion("2026.11.1"), WithPolicyHash())`; in Java `new Engine(spec, "2026.11.1", true)`. Without these, decisions carry no stamp and nothing changes.
+
+From `standard` upward the audit record of a decision carries `policy: { hash, version }` (each only when set), under the hash of the chain, and a record without it keeps its canonical form: trails written before still verify. `strig audit report` lists the policies found in the trail, with the records and the period of each. The definition of the hash is in [docs/audit-format.md](docs/audit-format.md).
+
 ### Verifiable by third parties
 
 A hash chain proves the log is intact to whoever holds all of it. Three additions let an auditor check the trail without trusting the host, and none changes the record or its hash:
