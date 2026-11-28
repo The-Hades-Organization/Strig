@@ -22,6 +22,9 @@ The core does no IO, needs no async runtime and compiles to WebAssembly. Real ti
 > [!NOTE]
 > Strig is pre-1.0 until `1.0.0-rc.1`, when the public API freezes: from then on only a major version breaks it, and CI checks the Rust API (`cargo semver-checks`), the `.d.ts` and `.pyi` snapshots, the policy JSON, the audit format and the wire protocol against frozen fixtures. Until the freeze, the API can change between minor versions. Versions up to 0.5.0 were published as Themis. The [versioning and deprecation policy](docs/versioning.md) says what counts as public API and what breaks it, [migration.md](docs/migration.md) shows what to change when you upgrade, and [benchmarks](docs/benchmarks.md) has the numbers.
 
+> [!IMPORTANT]
+> **What 1.0 guarantees.** The stable core is the Rust engine (`strig` and its integration crates), the JSON spec, the policy language, the audit format and the npm package. The Python package, the Go module, the Java and Kotlin package, the Wasm ABI and the `strig-cli`, `strig-lsp` and `strig-inspect` applications are **experimental**: they can change in a minor version until [versioning.md](docs/versioning.md#what-10-guarantees-and-what-is-experimental) says otherwise.
+
 ## Install
 
 ```sh
@@ -121,8 +124,8 @@ All crates except `strig-inspect`, `strig-node`, `strig-python`, `strig-wasi` an
 
 ```toml
 [dependencies]
-strig = "0.6"
-strig-sync = "0.6"
+strig = "0.10"
+strig-sync = "0.10"
 ```
 
 ## Concepts
@@ -821,8 +824,8 @@ service.serve(TcpListener::bind("127.0.0.1:9191").await?, shutdown).await?;
 Every crate has an optional `tracing` feature, off by default. It adds spans through [`tracing`](https://docs.rs/tracing) and metrics through the [`metrics`](https://docs.rs/metrics) facade, so you pick the backend: Prometheus, OpenTelemetry or your own recorder. The features chain (`strig-sync/tracing` turns on `strig/tracing`, `strig-postgres/tracing` and `strig-redis/tracing` turn on `strig-sync/tracing`, `strig-server/tracing` turns on `strig/tracing`).
 
 ```toml
-strig = { version = "0.8", features = ["tracing"] }
-strig-server = { version = "0.8", features = ["tracing"] }
+strig = { version = "0.10", features = ["tracing"] }
+strig-server = { version = "0.10", features = ["tracing"] }
 ```
 
 With the feature off nothing is compiled in: the instrumented entry points are the plain calls. With it on and no subscriber or recorder installed, a decision costs about 110 ns more (`decide/simple`: 518 ns off, 630 ns on, against 517 ns before the feature existed; the bigger operations are within noise). The core still does no IO and still compiles to WebAssembly with and without the feature; there the decision latency histogram is not recorded, because `std::time::Instant` is not available on `wasm32-unknown-unknown`. The JavaScript binding is not instrumented yet.
@@ -1260,8 +1263,10 @@ To build it from the repository: `pip install maturin && cd crates/strig-python 
 `github.com/The-Hades-Organization/Strig/bindings/go` is the Go binding over the same engine and the same JSON `EngineSpec` as the other APIs. It runs the engine compiled to WebAssembly (`crates/strig-wasi`, a plain C ABI with JSON in and out) on [wazero](https://wazero.io), pure Go with no cgo, and the module is embedded with `go:embed`. Go 1.22 or later.
 
 ```sh
-go get github.com/The-Hades-Organization/Strig/bindings/go@<tag>   # a release tag of this repository
+go get github.com/The-Hades-Organization/Strig/bindings/go@v0.10.0
 ```
+
+The module lives in a subdirectory, so Go resolves its versions from tags prefixed with that directory: each release creates `bindings/go/vX.Y.Z` next to `vX.Y.Z` (the module proxy cannot see the plain `vX.Y.Z` for it). Ask for the same `X.Y.Z` as the other packages; `go get ...@latest` finds the newest one.
 
 ```go
 import strig "github.com/The-Hades-Organization/Strig/bindings/go"
