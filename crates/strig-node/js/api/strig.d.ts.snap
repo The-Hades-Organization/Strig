@@ -281,9 +281,23 @@ export declare class Recertifications {
 
 // ===== browser.d.ts =====
 import type { Strig } from './index.js';
+/**
+ * Fetches and instantiates the `.wasm`. A failed load is not cached: the next call tries again.
+ * When the server answers with the wrong MIME type, the glue falls back from `instantiateStreaming` to `arrayBuffer`.
+ */
 export declare function load(options?: {
     wasm?: string | URL | Response | BufferSource | WebAssembly.Module;
 }): Promise<Strig>;
+/**
+ * Synchronous load for callers that already hold the module: `WebAssembly.Module` or the bytes. It never fetches.
+ * Invalid input throws and leaves nothing loaded. Compiling bytes blocks the thread, and browsers limit synchronous
+ * compilation on the main thread; pass a `WebAssembly.Module` compiled elsewhere when the `.wasm` is large.
+ */
+export declare function loadSync(options: {
+    wasm: BufferSource | WebAssembly.Module;
+}): Strig;
+/** The engine once `load()` resolved or `loadSync()` returned; `undefined` before that, so nothing is ever allowed early. */
+export declare function loaded(): Strig | undefined;
 export * from './protocol.js';
 
 // ===== client-bridge.d.ts =====
@@ -2115,6 +2129,16 @@ export interface NativeStrig extends Strig, NativePolicyLanguageApi {
 export function load(options: { backend: 'native' }): Promise<NativeStrig>;
 export function load(options?: { backend?: 'auto' | 'native' | 'wasm'; wasm?: unknown }): Promise<Strig>;
 
+/**
+ * Synchronous load. In the browser entry, `{ wasm }` is a `WebAssembly.Module` or the `.wasm` bytes: nothing is fetched,
+ * invalid input throws and leaves nothing loaded. In Node it loads the native module and `{ wasm }` throws.
+ * Compiling bytes blocks the thread, and browsers limit synchronous compilation on the main thread.
+ */
+export function loadSync(options?: { backend?: 'auto' | 'native'; wasm?: BufferSource | WebAssembly.Module }): Strig;
+
+/** The engine once `load()` resolved or `loadSync()` returned, `undefined` before that. Never allows anything early. */
+export function loaded(): Strig | undefined;
+
 // ===== kysely.d.ts =====
 import type { Expression, ExpressionBuilder, SqlBool } from 'kysely';
 import type { ListFilter, OrmAdapter, OrmFilter, OrmMapping } from './orm.js';
@@ -2191,6 +2215,17 @@ type Backend = 'auto' | 'native' | 'wasm';
 export declare function load(options?: {
     backend?: Backend;
 }): Promise<Strig>;
+/**
+ * Synchronous load of the native module. `{ wasm }` belongs to the browser entry (`loadSync` there starts the
+ * WebAssembly backend from a module or bytes); here it throws instead of loading something else. Use `load()` for
+ * the WebAssembly fallback.
+ */
+export declare function loadSync(options?: {
+    backend?: 'auto' | 'native';
+    wasm?: unknown;
+}): Strig;
+/** The engine once `load()` resolved or `loadSync()` returned; `undefined` before that, so nothing is ever allowed early. */
+export declare function loaded(): Strig | undefined;
 export * from './protocol.js';
 
 // ===== orm.d.ts =====
@@ -2384,7 +2419,7 @@ export * from './fields.js';
 import type { ReactNode } from 'react';
 import type { PermissionClient } from './client.js';
 import type { StrigStatus } from './client-bridge.js';
-import type { PermissionArg } from './index.js';
+import type { PermissionArg, Strig } from './index.js';
 import type { Resource } from './protocol.js';
 export type { StrigStatus } from './client-bridge.js';
 export interface StrigProviderProps<P extends string = string> {
@@ -2413,6 +2448,50 @@ export interface CanProps<P extends string = string> {
 }
 /** Renders `children` on an allow and `fallback` otherwise. */
 export declare function Can<P extends string = string>({ permission, resource, fallback, children }: CanProps<P>): ReactNode;
+/** State of the local engine: `loading` until `load()` resolves, `error` when it fails. Both deny. */
+export type StrigEngineState = {
+    readonly status: 'loading';
+    readonly strig: undefined;
+    readonly error: undefined;
+} | {
+    readonly status: 'ready';
+    readonly strig: Strig;
+    readonly error: undefined;
+} | {
+    readonly status: 'error';
+    readonly strig: undefined;
+    readonly error: Error;
+};
+export interface StrigEngineProviderProps<P extends string = string> {
+    /**
+     * Builds the client once the engine is loaded, for example `new PermissionClient({ strig, engine: new strig.Engine(spec), ... })`.
+     * Called in the browser only, after the engine is ready. Keep it stable (or accept a new client when it changes).
+     */
+    create: (strig: Strig) => PermissionClient<P>;
+    /** Overrides the loader. The default loads the browser entry of this package. Used for tests and custom setups. */
+    load?: () => Promise<Strig>;
+    /** Passed to `load({ wasm })` by the default loader: a URL, `Response`, bytes or `WebAssembly.Module`. */
+    wasm?: string | URL | Response | BufferSource | WebAssembly.Module;
+    /** Open the stream once ready. Default `true`; never connects on the server. */
+    connect?: boolean;
+    children?: ReactNode;
+}
+/**
+ * Loads the WebAssembly engine on the client, then provides the client `create` returns to `useCan`, `<Can>` and
+ * `useStrigStatus`. The server render and the first client render are identical (engine `loading`, every check denies),
+ * so hydration never diverges. A failed load keeps denying and shows in `useStrigEngine`.
+ */
+export declare function StrigEngineProvider<P extends string = string>({ create, load, wasm, connect, children }: StrigEngineProviderProps<P>): ReactNode;
+/** State of the local engine. Without an `StrigEngineProvider` it stays `loading`. */
+export declare function useStrigEngine(): StrigEngineState;
+export interface CanState {
+    /** `true` only when `ready` and the engine allowed. */
+    allowed: boolean;
+    /** A final answer exists: capabilities are in, or the engine failed to load (then `allowed` is `false` for good). `false` while loading. */
+    ready: boolean;
+}
+/** Like `useCan`, plus whether the answer is final, so the UI can show "loading" instead of flashing "denied". */
+export declare function useCanState<P extends string = string>(permission: PermissionArg<P>, resource: Resource): CanState;
 
 // ===== remote.d.ts =====
 import type { Decision, Subject } from './index.js';

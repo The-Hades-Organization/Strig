@@ -1569,3 +1569,13 @@ export interface NativeStrig extends Strig, NativePolicyLanguageApi {
 
 export function load(options: { backend: 'native' }): Promise<NativeStrig>;
 export function load(options?: { backend?: 'auto' | 'native' | 'wasm'; wasm?: unknown }): Promise<Strig>;
+
+/**
+ * Synchronous load. In the browser entry, `{ wasm }` is a `WebAssembly.Module` or the `.wasm` bytes: nothing is fetched,
+ * invalid input throws and leaves nothing loaded. In Node it loads the native module and `{ wasm }` throws.
+ * Compiling bytes blocks the thread, and browsers limit synchronous compilation on the main thread.
+ */
+export function loadSync(options?: { backend?: 'auto' | 'native'; wasm?: BufferSource | WebAssembly.Module }): Strig;
+
+/** The engine once `load()` resolved or `loadSync()` returned, `undefined` before that. Never allows anything early. */
+export function loaded(): Strig | undefined;
