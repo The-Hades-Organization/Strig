@@ -65,13 +65,22 @@ file that lists all of them, and CycloneDX SBOMs: `strig-<version>-npm.cdx.json`
 # 1. Provenance: registry signatures and build attestations of what is in your node_modules.
 npm audit signatures
 
-# 2. A native module or archive from the release against the checksums.
+# 2. A native module or archive from the release: the build attestation proves which workflow run built it.
+gh attestation verify strig-X.Y.Z-linux-x64.node --repo The-Hades-Organization/Strig
+
+# 3. The same files against the checksums (SHA256SUMS is attested too, so verify it the same way first).
+#    The checksums only detect a corrupted download; the attestation in step 2 is what authenticates the file.
 curl -LO https://github.com/The-Hades-Organization/Strig/releases/download/vX.Y.Z/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 
-# 3. The SBOMs: download the *.cdx.json files of the release and give them to your scanner,
+# 4. The SBOMs: download the *.cdx.json files of the release and give them to your scanner,
 #    for example `grype sbom:strig-X.Y.Z-npm.cdx.json`.
 ```
+
+The Go module embeds `strig.wasm.gz`, and CI and the release rebuild it from the sources and fail unless it is
+byte-identical (the same bytes ship as `strig-X.Y.Z.wasm` in the release, covered by the attestation and the checksums).
+The crates are published from the release workflow and the Python wheels from the same run; crates.io and PyPI list the
+publisher of each version.
 
 `npm audit signatures` fails for a package that has no valid signature or provenance. On the npm page of each package,
 "Provenance" links to the workflow run that built it. A package that has no provenance, or whose run is not in

@@ -11,3 +11,27 @@ updates:
     directory: /
     schedule:
       interval: monthly
+  - package-ecosystem: npm
+    directories:
+      - /crates/strig-node/js
+      - /editors/vscode
+      - /playground
+      - /examples/nextjs
+      - /examples/tauri
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /bindings/go
+    schedule:
+      interval: monthly
+  - package-ecosystem: maven
+    directory: /bindings/jvm
+    schedule:
+      interval: monthly
+  - package-ecosystem: pip
+    directory: /crates/strig-python
+    schedule:
+      interval: monthly
