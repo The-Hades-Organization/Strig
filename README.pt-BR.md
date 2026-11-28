@@ -194,7 +194,7 @@ Horário comercial é local, então `time_between` e `weekday_in` aceitam um fus
 
 Guarde tuplas `object#relation@subject` num `TupleStore` e descreva cada tipo num `RelationSchema` com `This`, `Computed`, `TupleToUserset`, `Union`, `Intersection` e `Exclusion`. `user:*` vale para todo usuário.
 
-Um grant com `SubjectMatcher::relation("editor")` vale para quem tem `editor` no degrau em que o alvo dele corresponde. A busca para em `max_relation_depth` (32 por padrão) e corta ciclos.
+Um grant com `SubjectMatcher::relation("editor")` vale para quem tem `editor` no degrau em que o alvo dele corresponde. A busca para em `max_relation_depth` (32 por padrão) e corta ciclos. Cada `(objeto, relação)` é avaliado uma vez por checagem, e uma checagem que precise de mais de `max_relation_nodes` nós (10000 por padrão, `EngineBuilder::max_relation_nodes`) não é decidida: o grant não vale, como quando a profundidade estoura.
 
 ## Governança
 
@@ -486,9 +486,9 @@ Os números são conferidos: os testes `estimates_match_reference_records` e `de
 
 ### Cadeia de hash
 
-No nível `forensic`, cada registro leva o hash do anterior. `audit::verify_chain` detecta um registro editado ou removido, e `Auditor::resume_chain` continua a cadeia depois de um reinício.
+No nível `forensic`, cada registro leva o hash do anterior. `audit::verify_chain` detecta um registro editado ou removido (inclusive no começo: o primeiro registro precisa abrir a cadeia, a menos que você confira com uma âncora de início, veja abaixo), e `Auditor::resume_chain` continua a cadeia depois de um reinício.
 
-Os bytes exatos de um registro e o cálculo do hash, com um vetor de teste que outra linguagem consegue reproduzir, estão em [docs/audit-format.md](docs/audit-format.md) (em inglês). A mesma página explica como pegar só os registros e encadear no seu próprio log, e como ancorar a cabeça da cadeia fora (`Auditor::chain_head`, depois `verify_chain_anchored(&records, start, head)`), que é o que pega registros cortados do fim.
+Os bytes exatos de um registro e o cálculo do hash, com um vetor de teste que outra linguagem consegue reproduzir, estão em [docs/audit-format.md](docs/audit-format.md) (em inglês). A mesma página explica como pegar só os registros e encadear no seu próprio log, e como ancorar a cabeça da cadeia fora (`Auditor::chain_head`, depois `verify_chain_anchored(&records, start, head)`), que é o que pega registros cortados do fim. Uma trilha que não começa no início da cadeia é conferida com a âncora de início (`verify_chain_anchored(&records, Some(start), head)`, `--anchor-start` no relatório).
 
 ### Verificável por terceiros
 
@@ -788,7 +788,7 @@ if client.check(&request).await.is_allowed() {
 
 ### AuthZEN
 
-`DecisionServer::new(source).with_authzen(AuthzenConfig::default())` serve também a [Authorization API 1.0 da OpenID AuthZEN](https://openid.net/specs/authorization-api-1_0.html) (Final, janeiro de 2026) ao lado do `/v1`, para que gateways e plataformas que falam o padrão consultem o Strig sem adaptador: `POST /access/v1/evaluation`, `/access/v1/evaluations` (com os três `evaluations_semantic`), `/access/v1/search/subject`, `/access/v1/search/action`, `/access/v1/search/resource` (com um `ResourceCatalog`) e `GET /.well-known/authzen-configuration` (com um issuer). As `subject.properties` viram atributos, com as propriedades `roles` e `principals` para papéis e principals; os passos mais amplos do caminho do recurso vêm de uma propriedade `path` ou de um `PathResolver` do servidor; `context` é o `env`. Falha fechado como o `/v1`: pedido malformado é `400`, permissão fora do catálogo é `{"decision": false}` e servidor que não consegue decidir responde `500`. O mapeamento e o que ficou de fora estão em [`crates/strig-server/API.md`](crates/strig-server/API.md#authzen-authorization-api).
+`DecisionServer::new(source).with_authzen(AuthzenConfig::default())` serve também a [Authorization API 1.0 da OpenID AuthZEN](https://openid.net/specs/authorization-api-1_0.html) (Final, janeiro de 2026) ao lado do `/v1`, para que gateways e plataformas que falam o padrão consultem o Strig sem adaptador: `POST /access/v1/evaluation`, `/access/v1/evaluations` (com os três `evaluations_semantic`), `/access/v1/search/subject`, `/access/v1/search/action`, `/access/v1/search/resource` (com um `ResourceCatalog`) e `GET /.well-known/authzen-configuration` (com um issuer). As `subject.properties` viram atributos, com as propriedades `roles` e `principals` para papéis e principals; os passos mais amplos do caminho do recurso vêm de uma propriedade `path` ou de um `PathResolver` do servidor; `context` é o `env`. Falha fechado como o `/v1`: pedido malformado é `400` (também o que passa dos limites de `with_max_attribute_key_bytes`, `with_max_attributes` e `with_max_attribute_depth`: 256 bytes, 1024 e 16 por padrão), permissão fora do catálogo é `{"decision": false}` e servidor que não consegue decidir responde `500`. O mapeamento e o que ficou de fora estão em [`crates/strig-server/API.md`](crates/strig-server/API.md#authzen-authorization-api).
 
 ```rust
 let config = AuthzenConfig::default()
@@ -1044,6 +1044,7 @@ app.use(authorizeRoutes({ subject, local: { engine, context }, routes })); // an
 Os caminhos usam a sintaxe do framework: segmentos literais, `:nome` para um segmento e um `*` final para um ou mais. A primeira regra que casa decide, então escreva as específicas primeiro; `HEAD` cai nas regras de `GET` e `*` como método vale para qualquer um. A tabela casa do jeito que o framework roteia, para que nenhuma requisição escape de uma regra protegida para uma pública mais ampla: cada segmento é decodificado (percent-decoding) antes da comparação (`/%61dmin/1` é `/admin/1`; `%2F` fica dentro do segmento; escape malformado não casa com nada), e os literais ignoram maiúsculas com `caseSensitive: false`. O padrão é o do próprio framework: o Express ignora maiúsculas, o Fastify diferencia (defina `caseSensitive` na tabela se mudou a opção do Fastify) e o Nest segue a plataforma. Passe `{ caseSensitive: false }` a `assertRoutesCovered` num app Express. Cada regra tem `permission` ou `public: true` (tabela inválida lança na subida). `resource` recebe a requisição e os `params` casados: no nível do app o Express ainda não preencheu `req.params`.
 
 - **Express** (`/express`) e **Fastify** (`/fastify`): `authorizeRoutes(options)` é um middleware global ou hook `onRequest` (`fastify.addHook('onRequest', ...)`). Também responde 403 para URLs sem rota, e o preflight de CORS precisa de uma regra ou de ser respondido antes dele.
+  O Fastify (e o Nest sobre Fastify) decide pela rota que o roteador resolveu (o padrão com os parâmetros preenchidos), então opções do roteador como `useSemicolonDelimiter` ou `caseSensitive` não levam uma requisição a um handler por uma regra mais frouxa; requisição sem rota resolvida é negada. O Express (e o Nest sobre Express) casa `originalUrl` e também o que o roteador vai ver (`baseUrl` + `url`) e recusa a requisição quando as duas caem em regras diferentes, então monte a tabela antes de qualquer middleware de reescrita ou `method-override`.
 - **NestJS** (`/nestjs`): `{ provide: APP_GUARD, useValue: new StrigRouteGuard(options) }`. A tabela decide primeiro. Se ela libera, um `@Can` no handler soma uma segunda checagem que também precisa passar: `@Can` restringe, nunca libera o que a tabela nega (e vale também numa regra `public`). Handler sem `@Can` não precisa de mais nada.
 
 Coloque a tabela sob teste para que ela não se afaste do app (`/testing`):

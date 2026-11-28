@@ -79,7 +79,9 @@ every type. The first record of a chain has no `prev_hash`; one that resumes a c
 
 Verification walks the records in the order they were written: each must have a `hash`, each from the
 second on must carry a `prev_hash` equal to the `hash` before it, and each `hash` must match the
-recomputation. An edited record is `Tampered`, a removed or reordered one makes the next `Broken`.
+recomputation. An edited record is `Tampered`, a removed or reordered one makes the next `Broken`. Unless
+a start anchor is given, the first record must open the chain (no `prev_hash`); a sequence that starts
+further in is refused (`NotGenesis` in Rust, `ANCHOR_MISMATCH` in JS).
 
 ### The redacted version is what is hashed
 
@@ -372,7 +374,7 @@ time you verified it.
 `strig audit report <trail.jsonl>` (and `strig::audit_report::ConformanceReport`, feature `audit`)
 reads a JSON Lines trail and summarizes what an auditor asks first: the period; records per action and
 outcome; applied changes per actor; refusals per invariant; every chain break (`unchained`, `broken`,
-`tampered`) with the record position; the anchors given, compared with the trail; and each time stamp
+`tampered`, `not_genesis`) with the record position; the anchors given, compared with the trail; and each time stamp
 verified against the chain head. Options: `--anchor-head <hash>`, `--anchor-start <hash>`,
 `--timestamp <resp.tsr>` (repeatable) with `--root <ca.pem>` (repeatable, required with a stamp),
 `--json` for the report as JSON. The exit status is `0` when the trail conforms (every line read, the

@@ -36,7 +36,17 @@ fn trail(name: &str, edit: impl Fn(String) -> String) -> (PathBuf, String) {
 #[test]
 fn an_intact_trail_with_its_anchor_conforms() {
     let (path, head) = trail("audit-ok", |t| t);
-    let (code, out, err) = strig(&["audit", "report", path.to_str().unwrap(), "--anchor-head", &head]);
+    let start = "a".repeat(64);
+    let args = [
+        "audit",
+        "report",
+        path.to_str().unwrap(),
+        "--anchor-head",
+        &head,
+        "--anchor-start",
+        &start,
+    ];
+    let (code, out, err) = strig(&args);
     assert_eq!((code, err.as_str()), (EXIT_OK, ""), "{out}");
     assert!(
         out.contains("chain: intact") && out.contains("anchor head: ok") && out.ends_with("conforming\n"),
@@ -47,11 +57,27 @@ fn an_intact_trail_with_its_anchor_conforms() {
 #[test]
 fn json_output_is_the_report() {
     let (path, _) = trail("audit-json", |t| t);
-    let (code, out, _) = strig(&["audit", "report", path.to_str().unwrap(), "--json"]);
+    let start = "a".repeat(64);
+    let (code, out, _) = strig(&[
+        "audit",
+        "report",
+        path.to_str().unwrap(),
+        "--json",
+        "--anchor-start",
+        &start,
+    ]);
     assert_eq!(code, EXIT_OK);
     let value: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(value["records"], 1);
     assert_eq!(value["chain"]["ok"], true);
+}
+
+#[test]
+fn a_trail_that_does_not_open_the_chain_exits_one_unless_anchored() {
+    let (path, head) = trail("audit-segment", |t| t);
+    let (code, out, _) = strig(&["audit", "report", path.to_str().unwrap(), "--anchor-head", &head]);
+    assert_eq!(code, EXIT_FAILED, "{out}");
+    assert!(out.contains("NotGenesis"), "{out}");
 }
 
 #[test]

@@ -51,6 +51,22 @@ const OID_P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
 const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
 const OID_SUBJECT_KEY_ID: &[u8] = &[0x55, 0x1d, 0x0e];
 const OID_EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
+
+/// Extensions a certificate may mark critical without Strig refusing it: the ones it reads, plus
+/// the ones that only describe or identify (key usage, authority key id, alternative names).
+const UNDERSTOOD_EXTENSIONS: &[&[u8]] = &[
+    OID_BASIC_CONSTRAINTS,
+    OID_SUBJECT_KEY_ID,
+    OID_EXT_KEY_USAGE,
+    &[0x55, 0x1d, 0x0f],
+    &[0x55, 0x1d, 0x23],
+    &[0x55, 0x1d, 0x11],
+];
+
+/// RFC 5280 4.2: a certificate with a critical extension the verifier does not understand is refused.
+fn critical_extension_is_refused(oid: &[u8], critical: bool) -> bool {
+    critical && !UNDERSTOOD_EXTENSIONS.contains(&oid)
+}
 const OID_KP_TIME_STAMPING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08];
 
 /// Why a request could not be built or a response was refused.
@@ -179,7 +195,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Decodes a hex string, for the callers that keep responses and digests as text.
 pub fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() & 1 == 1 || !text.is_ascii() {
+    if text.len() & 1 == 1 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     (0..text.len())
@@ -556,8 +572,14 @@ impl<'a> Certificate<'a> {
             while !extensions.is_empty() {
                 let mut extension = extensions.sequence("extension")?;
                 let oid = extension.expect(0x06, "extension oid")?.content;
+                let mut critical = false;
                 if extension.peek_tag() == Some(0x01) {
-                    extension.next()?;
+                    critical = extension.next()?.content == [0xff];
+                }
+                if critical_extension_is_refused(oid, critical) {
+                    return Err(TimestampError::Malformed(
+                        "certificate has an unknown critical extension",
+                    ));
                 }
                 let value = extension.expect(0x04, "extension value")?.content;
                 if oid == OID_BASIC_CONSTRAINTS {
@@ -1086,5 +1108,15 @@ mod tests {
         assert_eq!(der_integer(0), [0x02, 0x01, 0x00]);
         assert_eq!(der_integer(0x7f), [0x02, 0x01, 0x7f]);
         assert_eq!(der_integer(0x80), [0x02, 0x02, 0x00, 0x80]);
+    }
+
+    #[test]
+    fn unknown_critical_extensions_are_refused_and_hex_is_strict() {
+        assert!(critical_extension_is_refused(&[0x55, 0x1d, 0x1e], true));
+        assert!(!critical_extension_is_refused(&[0x55, 0x1d, 0x1e], false));
+        assert!(!critical_extension_is_refused(OID_BASIC_CONSTRAINTS, true));
+        assert_eq!(decode_hex("0a"), Some(vec![10]));
+        assert_eq!(decode_hex("+a"), None);
+        assert_eq!(decode_hex("-1"), None);
     }
 }

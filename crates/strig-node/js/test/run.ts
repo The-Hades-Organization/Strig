@@ -21,6 +21,7 @@ import './web-fastify.js';
 import './web-nestjs.js';
 import './frameworks.js';
 import './wasm-web.js';
+import './wasm-depth.js';
 import './web-routes.js';
 import './store.js';
 import './approvals.js';

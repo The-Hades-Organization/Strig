@@ -245,7 +245,12 @@ static THIS: Rewrite = Rewrite::This;
 pub enum RebacError {
     #[error("profundidade máxima de relação ({0}) excedida")]
     DepthExceeded(usize),
+    #[error("orçamento de nós de relação ({0}) excedido")]
+    BudgetExceeded(usize),
 }
+
+/// Default of the most `(object, relation)` nodes one [`RelationSchema::check`] may evaluate.
+pub const DEFAULT_MAX_NODES: usize = 10_000;
 
 /// Derivation rules by `(object kind, relation)`. A relation with no rule is [`Rewrite::This`].
 #[derive(Debug, Clone, Default)]
@@ -278,12 +283,31 @@ impl RelationSchema {
         subject: &ObjectRef,
         max_depth: usize,
     ) -> Result<bool, RebacError> {
+        self.check_bounded(store, object, relation, subject, max_depth, DEFAULT_MAX_NODES)
+    }
+
+    /// Like [`RelationSchema::check`], with the most nodes the derivation may evaluate. Each
+    /// `(object, relation)` is evaluated once per call; past `max_nodes` the answer is
+    /// [`RebacError::BudgetExceeded`], which callers treat as they treat `DepthExceeded`.
+    pub fn check_bounded(
+        &self,
+        store: &dyn TupleStore,
+        object: &ObjectRef,
+        relation: &str,
+        subject: &ObjectRef,
+        max_depth: usize,
+        max_nodes: usize,
+    ) -> Result<bool, RebacError> {
         Checker {
             schema: self,
             store,
             subject,
             max_depth,
-            visiting: HashSet::new(),
+            max_nodes,
+            nodes: 0,
+            visiting: HashMap::new(),
+            memo: HashMap::new(),
+            low: usize::MAX,
         }
         .relation(object, relation, 0)
     }
@@ -302,6 +326,19 @@ impl RelationSchema {
         subject: &ObjectRef,
         max_depth: usize,
     ) -> (BTreeSet<ObjectRef>, BTreeSet<ObjectRef>) {
+        self.objects_with_bounded(index, kind, relation, subject, max_depth, DEFAULT_MAX_NODES)
+    }
+
+    /// Like [`RelationSchema::objects_with`], with the node budget of each check.
+    pub fn objects_with_bounded(
+        &self,
+        index: &dyn TupleIndex,
+        kind: &str,
+        relation: &str,
+        subject: &ObjectRef,
+        max_depth: usize,
+        max_nodes: usize,
+    ) -> (BTreeSet<ObjectRef>, BTreeSet<ObjectRef>) {
         let mut candidates = BTreeSet::new();
         index.visit_objects(kind, &mut |o| {
             candidates.insert(o.clone());
@@ -309,7 +346,7 @@ impl RelationSchema {
         let mut holds = BTreeSet::new();
         let mut failed = BTreeSet::new();
         for object in candidates {
-            match self.check(index, &object, relation, subject, max_depth) {
+            match self.check_bounded(index, &object, relation, subject, max_depth, max_nodes) {
                 Ok(true) => {
                     holds.insert(object);
                 }
@@ -428,7 +465,15 @@ struct Checker<'a> {
     store: &'a dyn TupleStore,
     subject: &'a ObjectRef,
     max_depth: usize,
-    visiting: HashSet<(ObjectRef, String)>,
+    max_nodes: usize,
+    nodes: usize,
+    /// The nodes being evaluated, with their position in the stack.
+    visiting: HashMap<(ObjectRef, String), usize>,
+    /// Finished nodes whose answer does not depend on the nodes above them.
+    memo: HashMap<(ObjectRef, String), bool>,
+    /// The highest stack position (smallest index) of a node still being evaluated that the current
+    /// evaluation ran into; `usize::MAX` for none.
+    low: usize,
 }
 
 impl<'a> Checker<'a> {
@@ -437,12 +482,34 @@ impl<'a> Checker<'a> {
             return Err(RebacError::DepthExceeded(self.max_depth));
         }
         let key = (object.clone(), relation.to_string());
-        if !self.visiting.insert(key.clone()) {
+        if let Some(&answer) = self.memo.get(&key) {
+            return Ok(answer);
+        }
+        if let Some(&position) = self.visiting.get(&key) {
+            // A cycle: false for this path, and the caller's answer now depends on that node.
+            self.low = self.low.min(position);
             return Ok(false);
         }
+        self.nodes += 1;
+        if self.nodes > self.max_nodes {
+            return Err(RebacError::BudgetExceeded(self.max_nodes));
+        }
+        let position = self.visiting.len();
+        self.visiting.insert(key.clone(), position);
+        let outer_low = std::mem::replace(&mut self.low, usize::MAX);
         let schema = self.schema;
         let result = self.eval(schema.rewrite(&object.kind, relation), object, relation, depth);
         self.visiting.remove(&key);
+        let own_low = self.low;
+        if own_low >= position {
+            // Nothing above this node was reached, so the answer holds wherever it is asked.
+            if let Ok(answer) = result {
+                self.memo.insert(key, answer);
+            }
+            self.low = outer_low;
+        } else {
+            self.low = outer_low.min(own_low);
+        }
         result
     }
 
@@ -605,6 +672,85 @@ mod tests {
         assert_eq!(
             schema.check(&store, &o("a", "0"), "r", &o("user", "u"), 16),
             Err(RebacError::DepthExceeded(16))
+        );
+    }
+
+    /// `layers` levels of two nodes each, every node a member of both nodes of the next level.
+    fn layered(layers: usize, bottom_member: bool) -> InMemoryTuples {
+        let node = |layer: usize, side: &str| o("g", &format!("{side}{layer}"));
+        let mut tuples = Vec::new();
+        for layer in 0..layers {
+            for side in ["a", "b"] {
+                for next in ["a", "b"] {
+                    tuples.push(Tuple::userset(
+                        node(layer, side),
+                        "member",
+                        node(layer + 1, next),
+                        "member",
+                    ));
+                }
+            }
+        }
+        if bottom_member {
+            tuples.push(Tuple::new(node(layers, "a"), "member", o("user", "u")));
+        }
+        tuples.into_iter().collect()
+    }
+
+    fn within(seconds: u64, work: impl FnOnce() + Send + 'static) {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            work();
+            done.send(()).ok();
+        });
+        wait.recv_timeout(std::time::Duration::from_secs(seconds))
+            .expect("the check finishes in time");
+    }
+
+    #[test]
+    fn nested_shared_parents_are_checked_once_each() {
+        within(10, || {
+            let schema = RelationSchema::new();
+            let who = o("user", "u");
+            let outsider = layered(28, false);
+            assert!(!schema.check(&outsider, &o("g", "a0"), "member", &who, 32).unwrap());
+            let member = layered(28, true);
+            assert!(schema.check(&member, &o("g", "a0"), "member", &who, 32).unwrap());
+        });
+    }
+
+    #[test]
+    fn a_node_cut_by_a_cycle_is_not_remembered_as_denied() {
+        let schema = RelationSchema::new();
+        let set = |name: &str| o("g", name);
+        let store: InMemoryTuples = [
+            Tuple::userset(set("root"), "member", set("x"), "member"),
+            Tuple::userset(set("root"), "member", set("y"), "member"),
+            Tuple::userset(set("x"), "member", set("y"), "member"),
+            Tuple::new(set("x"), "member", o("user", "u")),
+            Tuple::userset(set("y"), "member", set("x"), "member"),
+        ]
+        .into_iter()
+        .collect();
+        let who = o("user", "u");
+        assert!(schema.check(&store, &set("y"), "member", &who, 32).unwrap());
+        assert!(schema.check(&store, &set("root"), "member", &who, 32).unwrap());
+        assert!(
+            !schema
+                .check(&store, &set("root"), "member", &o("user", "v"), 32)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn the_node_budget_denies_instead_of_running_on() {
+        let schema = RelationSchema::new();
+        let store = layered(28, true);
+        let result = schema.check_bounded(&store, &o("g", "a0"), "member", &o("user", "u"), 32, 5);
+        assert_eq!(result, Err(RebacError::BudgetExceeded(5)));
+        assert_eq!(
+            schema.check_bounded(&store, &o("g", "a0"), "member", &o("user", "u"), 32, 100),
+            Ok(true)
         );
     }
 }

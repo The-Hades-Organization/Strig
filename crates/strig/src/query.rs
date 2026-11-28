@@ -1421,13 +1421,27 @@ impl Engine {
         }
         if let Some(id) = &target.id {
             let object = ObjectRef::new(target.kind.clone(), id.clone());
-            return match schema.check(tuples, &object, relation, &who, self.max_relation_depth) {
+            return match schema.check_bounded(
+                tuples,
+                &object,
+                relation,
+                &who,
+                self.max_relation_depth,
+                self.max_relation_nodes,
+            ) {
                 Ok(true) => Some(Expr::True),
                 Ok(false) => None,
                 Err(error) => problem(filter, &error.to_string()),
             };
         }
-        let (holds, failed) = schema.objects_with(tuples, &target.kind, relation, &who, self.max_relation_depth);
+        let (holds, failed) = schema.objects_with_bounded(
+            tuples,
+            &target.kind,
+            relation,
+            &who,
+            self.max_relation_depth,
+            self.max_relation_nodes,
+        );
         let mut ids: BTreeSet<String> = holds.into_iter().map(|o| o.id).collect();
         if !failed.is_empty() {
             filter.warnings.push(format!(
@@ -1563,7 +1577,14 @@ impl WhoCan {
                     return false;
                 };
                 schema
-                    .check(store, object, relation, &who, engine.max_relation_depth)
+                    .check_bounded(
+                        store,
+                        object,
+                        relation,
+                        &who,
+                        engine.max_relation_depth,
+                        engine.max_relation_nodes,
+                    )
                     .unwrap_or(false)
             }
         }
@@ -1745,13 +1766,15 @@ impl Engine {
                     match self.relation_parties(ctx, anchor.object_ref(), relation) {
                         Ok(parties) => parties,
                         // A deny that cannot be read must not drop its parties from the answer.
-                        Err(RebacError::DepthExceeded(_)) if grant.effect == Effect::Deny => {
+                        Err(RebacError::DepthExceeded(_) | RebacError::BudgetExceeded(_))
+                            if grant.effect == Effect::Deny =>
+                        {
                             return Err(QueryError::RelationDepthExceeded {
                                 grant_id: grant.id.clone(),
                             });
                         }
                         // An allow that cannot be read grants nothing, as in `check`.
-                        Err(RebacError::DepthExceeded(_)) => continue,
+                        Err(RebacError::DepthExceeded(_) | RebacError::BudgetExceeded(_)) => continue,
                     }
                 }
             };

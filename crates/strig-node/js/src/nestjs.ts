@@ -2,7 +2,7 @@
 import type { Resource } from './protocol.js';
 import { createAuthorizer, requirePeer } from './web-core.js';
 import type { AuthorizerOptions, Outcome } from './web-core.js';
-import { createRouteDecider } from './route-table.js';
+import { createRouteDecider, fastifyRoutedPath } from './route-table.js';
 import type { RouteTableOptions } from './route-table.js';
 
 export type { AuthorizerOptions, LocalMode, Outcome, ErrorBody } from './web-core.js';
@@ -97,7 +97,16 @@ export class StrigRouteGuard {
   constructor(options: RouteTableOptions) {
     peer();
     this.options = options;
-    this.byTable = createRouteDecider(options, (request: any) => ({ method: request.method, url: request.originalUrl ?? request.url, caseSensitive: request.raw ? true : false }));
+    this.byTable = createRouteDecider(options, (request: any) =>
+      request.raw
+        ? { method: request.method, url: fastifyRoutedPath(request), caseSensitive: true }
+        : {
+            method: request.method,
+            url: request.originalUrl ?? request.url,
+            caseSensitive: false,
+            alsoUrls: typeof request.url === 'string' ? [`${request.baseUrl ?? ''}${request.url}`] : [],
+          },
+    );
     const { routes: _routes, caseSensitive: _caseSensitive, ...rest } = options;
     this.byCan = createAuthorizer(rest);
   }

@@ -81,6 +81,9 @@ pub struct AuthzenConfig {
     path_resolver: Option<Arc<dyn PathResolver>>,
     resource_catalog: Option<Arc<dyn ResourceCatalog>>,
     max_page_size: usize,
+    max_key_bytes: usize,
+    max_attributes: usize,
+    max_depth: usize,
 }
 
 impl AuthzenConfig {
@@ -92,6 +95,12 @@ impl AuthzenConfig {
     pub const DEFAULT_PATH_PROPERTY: &'static str = "path";
     /// Default of the largest page of a search.
     pub const DEFAULT_MAX_PAGE_SIZE: usize = 1_000;
+    /// Default of the longest attribute name, in bytes, after nested properties are joined with dots.
+    pub const DEFAULT_MAX_ATTRIBUTE_KEY_BYTES: usize = 256;
+    /// Default of the most attributes one subject, resource or context may carry.
+    pub const DEFAULT_MAX_ATTRIBUTES: usize = 1_024;
+    /// Default of the deepest nesting of objects in the properties of an entity or the context.
+    pub const DEFAULT_MAX_ATTRIBUTE_DEPTH: usize = 16;
 
     /// The identifier the metadata document carries as `policy_decision_point` and the base of
     /// its endpoint URLs. Without it the metadata route does not exist.
@@ -178,6 +187,30 @@ impl AuthzenConfig {
         self
     }
 
+    /// The longest attribute name, in bytes, once nested properties are joined with dots. A request
+    /// over it is refused with `400` before anything is built. At least one.
+    #[must_use]
+    pub fn with_max_attribute_key_bytes(mut self, bytes: usize) -> Self {
+        self.max_key_bytes = bytes.max(1);
+        self
+    }
+
+    /// The most attributes one subject, resource or context may carry. A request over it is refused
+    /// with `400`. At least one.
+    #[must_use]
+    pub fn with_max_attributes(mut self, count: usize) -> Self {
+        self.max_attributes = count.max(1);
+        self
+    }
+
+    /// The deepest nesting of objects in the properties of an entity or the context. A request over
+    /// it is refused with `400`. At least one.
+    #[must_use]
+    pub fn with_max_attribute_depth(mut self, depth: usize) -> Self {
+        self.max_depth = depth.max(1);
+        self
+    }
+
     pub(crate) fn issuer(&self) -> Option<&str> {
         self.issuer.as_deref()
     }
@@ -199,6 +232,9 @@ impl Default for AuthzenConfig {
             path_resolver: None,
             resource_catalog: None,
             max_page_size: Self::DEFAULT_MAX_PAGE_SIZE,
+            max_key_bytes: Self::DEFAULT_MAX_ATTRIBUTE_KEY_BYTES,
+            max_attributes: Self::DEFAULT_MAX_ATTRIBUTES,
+            max_depth: Self::DEFAULT_MAX_ATTRIBUTE_DEPTH,
         }
     }
 }
@@ -215,6 +251,9 @@ impl fmt::Debug for AuthzenConfig {
             .field("path_resolver", &self.path_resolver.is_some())
             .field("resource_catalog", &self.resource_catalog.is_some())
             .field("max_page_size", &self.max_page_size)
+            .field("max_key_bytes", &self.max_key_bytes)
+            .field("max_attributes", &self.max_attributes)
+            .field("max_depth", &self.max_depth)
             .finish()
     }
 }

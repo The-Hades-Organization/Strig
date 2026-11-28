@@ -55,16 +55,29 @@ fn scalar(value: &Json) -> Option<Value> {
 /// An attribute per leaf: nested objects flatten to dotted keys (`a.b`), arrays of scalars stay
 /// lists. A key that two paths write, or an array with anything but scalars, is refused: Strig
 /// attributes cannot say it, and dropping it could change a decision.
-fn flatten(prefix: &str, value: &Json, out: &mut Attributes) -> Result<(), Malformed> {
+///
+/// The size of the result is bounded by `limits`, checked before each key is built.
+fn flatten(prefix: &str, value: &Json, out: &mut Attributes, limits: Limits, depth: usize) -> Result<(), Malformed> {
     match value {
         Json::Object(map) => {
+            if depth >= limits.max_depth {
+                return Err(Malformed("an attribute is nested too deep"));
+            }
             for (key, inner) in map {
+                let length = if prefix.is_empty() {
+                    key.len()
+                } else {
+                    prefix.len() + 1 + key.len()
+                };
+                if length > limits.max_key_bytes {
+                    return Err(Malformed("an attribute name is too long"));
+                }
                 let name = if prefix.is_empty() {
                     key.clone()
                 } else {
                     format!("{prefix}.{key}")
                 };
-                flatten(&name, inner, out)?;
+                flatten(&name, inner, out, limits, depth + 1)?;
             }
             Ok(())
         }
@@ -74,17 +87,24 @@ fn flatten(prefix: &str, value: &Json, out: &mut Attributes) -> Result<(), Malfo
                 .map(scalar)
                 .collect::<Option<Vec<_>>>()
                 .ok_or(Malformed("an array attribute holds only scalars"))?;
-            insert(out, prefix, Value::List(list))
+            insert(out, prefix, Value::List(list), limits)
         }
         leaf => insert(
             out,
             prefix,
             scalar(leaf).ok_or(Malformed("an attribute is not representable"))?,
+            limits,
         ),
     }
 }
 
-fn insert(out: &mut Attributes, key: &str, value: Value) -> Result<(), Malformed> {
+fn insert(out: &mut Attributes, key: &str, value: Value, limits: Limits) -> Result<(), Malformed> {
+    if key.len() > limits.max_key_bytes {
+        return Err(Malformed("an attribute name is too long"));
+    }
+    if out.len() >= limits.max_attributes {
+        return Err(Malformed("too many attributes"));
+    }
     match out.insert(key.to_string(), value) {
         None => Ok(()),
         Some(_) => Err(Malformed("two properties write the same attribute")),
@@ -92,18 +112,36 @@ fn insert(out: &mut Attributes, key: &str, value: Value) -> Result<(), Malformed
 }
 
 /// `properties` or `context` as attributes, leaving out `reserved` (read by a convention).
-fn attributes(properties: Option<&Properties>, reserved: &[&str]) -> Result<Attributes, Malformed> {
+fn attributes(properties: Option<&Properties>, reserved: &[&str], limits: Limits) -> Result<Attributes, Malformed> {
     let mut attrs = Attributes::new();
     for (key, value) in properties.into_iter().flatten() {
         if !reserved.contains(&key.as_str()) {
-            flatten(key, value, &mut attrs)?;
+            flatten(key, value, &mut attrs, limits, 0)?;
         }
     }
     Ok(attrs)
 }
 
-pub(crate) fn env(context: Option<&Properties>) -> Result<Attributes, Malformed> {
-    attributes(context, &[])
+/// The bounds on the attributes one entity or context may produce.
+#[derive(Clone, Copy)]
+struct Limits {
+    max_key_bytes: usize,
+    max_attributes: usize,
+    max_depth: usize,
+}
+
+impl AuthzenConfig {
+    fn limits(&self) -> Limits {
+        Limits {
+            max_key_bytes: self.max_key_bytes,
+            max_attributes: self.max_attributes,
+            max_depth: self.max_depth,
+        }
+    }
+}
+
+pub(crate) fn env(config: &AuthzenConfig, context: Option<&Properties>) -> Result<Attributes, Malformed> {
+    attributes(context, &[], config.limits())
 }
 
 impl AuthzenConfig {
@@ -142,7 +180,7 @@ impl AuthzenConfig {
             }
             Some(_) => return Err(Malformed("the principals property is not an array")),
         }
-        subject.attrs = attributes(props, &[&self.roles_property, &self.principals_property])?;
+        subject.attrs = attributes(props, &[&self.roles_property, &self.principals_property], self.limits())?;
         Ok(subject)
     }
 
@@ -167,7 +205,7 @@ impl AuthzenConfig {
             }
         };
         resource.path.extend(broader);
-        resource.attrs = attributes(props, &[&self.path_property])?;
+        resource.attrs = attributes(props, &[&self.path_property], self.limits())?;
         Ok(resource)
     }
 
