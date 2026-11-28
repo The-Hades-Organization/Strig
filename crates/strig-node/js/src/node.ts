@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { makeDsl, type DslBinding } from './dsl.js';
 import { installFastPaths } from './fast.js';
 import { guardWasm } from './wasm-guard.js';
+import { guardText } from './well-formed.js';
 import type { Strig } from './index.js';
 
 type Backend = 'auto' | 'native' | 'wasm';
@@ -16,7 +17,8 @@ const require = createRequire(import.meta.url);
 const cache = new Map<string, Promise<Strig>>();
 let current: Strig | undefined;
 
-function wrap(mod: Binding, backend: 'native' | 'wasm'): Strig {
+function wrap(raw: Binding, backend: 'native' | 'wasm'): Strig {
+  const mod = guardText(raw);
   installFastPaths(mod);
   return {
     Engine: mod.Engine,

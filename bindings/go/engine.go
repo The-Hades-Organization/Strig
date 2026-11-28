@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tetratelabs/wazero/api"
 )
@@ -342,6 +344,10 @@ func (e *Engine) invoke(op string, args map[string]any, out any) error {
 	if op != "engine.new" {
 		args["engine"] = e.handle
 	}
+	// json.Marshal swaps invalid UTF-8 for U+FFFD without an error, which would make two different ids the same one.
+	if !validText(reflect.ValueOf(args), 0) {
+		return &Error{Code: "INVALID_ARGUMENT", Message: "argument: text is not valid UTF-8"}
+	}
 	body, err := json.Marshal(args)
 	if err != nil {
 		return &Error{Code: "INVALID_ARGUMENT", Message: "argument is not JSON: " + err.Error()}
@@ -422,4 +428,40 @@ func (e *Engine) release(ctx context.Context, ptr, length uint64) {
 	if _, err := e.free.Call(ctx, ptr, length); err != nil {
 		e.broken = true
 	}
+}
+
+// validText reports whether every string reachable from v (values, map keys, struct fields) is valid UTF-8.
+// Past the depth json.Marshal itself would refuse, it stops and leaves the error to the marshaller.
+func validText(v reflect.Value, depth int) bool {
+	if depth > 1000 || !v.IsValid() {
+		return true
+	}
+	switch v.Kind() {
+	case reflect.String:
+		return utf8.ValidString(v.String())
+	case reflect.Interface, reflect.Pointer:
+		return v.IsNil() || validText(v.Elem(), depth+1)
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 {
+			return true
+		}
+		for i := 0; i < v.Len(); i++ {
+			if !validText(v.Index(i), depth+1) {
+				return false
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			if !validText(it.Key(), depth+1) || !validText(it.Value(), depth+1) {
+				return false
+			}
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() && !validText(v.Field(i), depth+1) {
+				return false
+			}
+		}
+	}
+	return true
 }

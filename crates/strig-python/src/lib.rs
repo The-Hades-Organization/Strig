@@ -47,6 +47,17 @@ fn invalid(py: Python<'_>, what: &str, cause: &str) -> PyErr {
 /// A Python value as JSON. What is not JSON (`nan`, `inf`, a function, a set, a non-text key) is
 /// `INVALID_ARGUMENT`; nothing is coerced.
 fn from_py(value: &Bound<'_, PyAny>) -> Result<Value, String> {
+    from_py_at(value, 0)
+}
+
+/// How deep a Python value may nest, the bound `serde_json` applies to text. A list that contains itself, or a
+/// structure hundreds of thousands of levels deep, is refused instead of overflowing the native stack.
+const MAX_DEPTH: usize = 128;
+
+fn from_py_at(value: &Bound<'_, PyAny>, depth: usize) -> Result<Value, String> {
+    if depth > MAX_DEPTH {
+        return Err("Exceeded maximum JSON nesting depth".to_string());
+    }
     if value.is_none() {
         return Ok(Value::Null);
     }
@@ -74,14 +85,14 @@ fn from_py(value: &Bound<'_, PyAny>) -> Result<Value, String> {
     if let Ok(list) = value.cast::<PyList>() {
         return list
             .iter()
-            .map(|item| from_py(&item))
+            .map(|item| from_py_at(&item, depth + 1))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array);
     }
     if let Ok(tuple) = value.cast::<PyTuple>() {
         return tuple
             .iter()
-            .map(|item| from_py(&item))
+            .map(|item| from_py_at(&item, depth + 1))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array);
     }
@@ -93,7 +104,7 @@ fn from_py(value: &Bound<'_, PyAny>) -> Result<Value, String> {
                 .map_err(|_| "an object key must be text".to_string())?
                 .extract::<String>()
                 .map_err(|e| e.to_string())?;
-            map.insert(key, from_py(&item)?);
+            map.insert(key, from_py_at(&item, depth + 1)?);
         }
         return Ok(Value::Object(map));
     }

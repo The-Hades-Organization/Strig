@@ -10,6 +10,7 @@ import './hooks.js';
 import './batch.js';
 import './revision.js';
 import './fields.js';
+import './binding-hardening.js';
 import './why-not.js';
 import './audit.js';
 import './audit-proofs.js';

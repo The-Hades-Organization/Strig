@@ -197,6 +197,10 @@ for (const backend of ['native', 'wasm'] as const) {
     const mutation = done.request.mutation as { assign_role?: { role: { validFrom?: number; validUntil?: number } } };
     assert.equal(mutation.assign_role?.role.validFrom, T0 + 10);
     assert.equal(mutation.assign_role?.role.validUntil, T0 + 10 + HOUR);
+    // The reply carries the subject as it stands once the role is applied, like `resolve` does.
+    const subject = (done as { subject?: Subject }).subject;
+    assert.equal(subject?.id, 'ana');
+    assert.ok(subject?.roles?.some((r) => r.role === 'admin' && r.validUntil === T0 + 10 + HOUR), 'the approved role is in the returned subject');
   });
 
   await test(`${backend}: o JSON store guarda a elevação, a revogação e a revisão`, async (dir) => {

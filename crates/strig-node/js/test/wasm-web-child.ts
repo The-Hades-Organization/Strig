@@ -70,6 +70,31 @@ switch (scenario) {
     assert.equal(await load(), sync);
     break;
   }
+  case 'load-in-flight-then-sync-refused': {
+    const first = load({ wasm: bytes });
+    assert.throws(() => loadSync({ wasm: bytes }), TypeError, 'loadSync while load() is pending must not make a second instance');
+    assert.equal(loaded(), undefined);
+    assert.equal(load({ wasm: bytes }), first, 'a second load() joins the one in flight');
+    const strig = await first;
+    assert.equal(loaded(), strig);
+    assert.equal(loadSync({ wasm: bytes }), strig, 'after it settled, loadSync returns the loaded engine');
+    // The engine made before and the one after share one instance: an empty context never allows.
+    const engine = new strig.Engine({ catalog: { targetKinds: ['document'], permissions: [{ key: 'document.view', targets: ['document'] }] } } as never);
+    const root = new strig.Context({ grants: [{ id: 'g', subject: { kind: 'user', id: 'root' }, permission: 'document.view', target: { kind: 'document' }, effect: 'allow' }] } as never);
+    const empty = new strig.Context();
+    const request = (id: string) => ({ subject: { kind: 'user', id }, permission: 'document.view', resource: { path: [{ kind: 'document', id: 'd' }] } }) as never;
+    assert.equal(engine.check(root, request('root')), true);
+    assert.equal(engine.check(empty, request('root')), false);
+    assert.equal(engine.check(empty, request('mallory')), false);
+    break;
+  }
+  case 'load-failed-in-flight-then-sync-works': {
+    const failed = load({ wasm: new URL('file:///nonexistent/strig_bg.wasm') });
+    assert.throws(() => loadSync({ wasm: bytes }), TypeError);
+    await assert.rejects(failed);
+    engineWorks(loadSync({ wasm: bytes }));
+    break;
+  }
   case 'node-entry': {
     const node = await import('../dist/node.js');
     assert.equal(node.loaded(), undefined);

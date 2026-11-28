@@ -1146,6 +1146,8 @@ export interface EngineHooks {
   /**
    * Where `apply` and `applyTemplate` write each audit record (the JSON of `audit`), synchronously.
    * A throw is a failure of the sink and applies the failure mode. The record is still returned.
+   * It must have finished writing when it returns: a function that returns a Promise (an `async` one) is refused as a
+   * failure of the sink, since a write that is still pending cannot be counted as done.
    */
   auditSink?: (record: Record<string, unknown>) => void;
   /**

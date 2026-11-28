@@ -514,7 +514,7 @@ let auditor = Auditor::new(AuditLevel::Forensic, sink)
 
 `with_redactor` mascara atributos antes de o registro ser hasheado e gravado, então o hash cobre a versão mascarada.
 
-Em JS o destino é uma função síncrona; um `throw` é falha do destino:
+Em JS o destino é uma função síncrona; um `throw` é falha do destino, e devolver uma Promise (uma função `async`) também: uma gravação ainda pendente não conta como feita, então o modo `closed` recusa a mudança. Grave de forma síncrona, ou enfileire o registro por conta própria e faça o destino falhar quando a fila encher:
 
 ```js
 const engine = new Engine(spec, {
@@ -1162,7 +1162,7 @@ await load({ wasm }); // uma vez, no boot
 const strig = loaded(); // Strig | undefined
 ```
 
-**Carga síncrona, opcional.** Se você já tem o módulo, `loadSync({ wasm })` aceita um `WebAssembly.Module` ou os bytes, não busca nada e devolve o motor. Entrada inválida lança erro e não deixa nada carregado. O `.wasm` não vai embutido no bundle por padrão, e o `loadSync` não é o caminho padrão:
+**Carga síncrona, opcional.** Se você já tem o módulo, `loadSync({ wasm })` aceita um `WebAssembly.Module` ou os bytes, não busca nada e devolve o motor. Entrada inválida lança erro e não deixa nada carregado, e chamá-lo com um `load()` ainda em andamento também (espere esse `load()`; um segundo `load()` aproveita o que já está em andamento). O `.wasm` não vai embutido no bundle por padrão, e o `loadSync` não é o caminho padrão:
 
 | Caminho | Use quando | Custo |
 | --- | --- | --- |

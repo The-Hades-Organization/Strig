@@ -24,18 +24,40 @@ function copyPath(from: Bag, into: Bag, path: string[]): void {
   copyPath(source, target, rest);
 }
 
-function omitPath(bag: Bag, path: string[]): void {
-  const [head, ...rest] = path as [string, ...string[]];
-  if (!Object.hasOwn(bag, head)) return;
-  if (rest.length === 0) {
-    delete bag[head];
-    return;
+/** Raised when a denied path cannot be followed through a value; the whole top-level field is then dropped. */
+const UNREACHABLE = Symbol('unreachable');
+
+const isPlain = (value: unknown): value is Bag => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+/** A shallow copy by own enumerable keys that keeps `__proto__` and `constructor` as plain data keys. */
+function copyOwn(bag: Bag): Bag {
+  const copy: Bag = {};
+  for (const key of Object.keys(bag)) {
+    Object.defineProperty(copy, key, { value: bag[key], writable: true, enumerable: true, configurable: true });
   }
-  const inner = bag[head];
-  if (!isBag(inner)) return;
-  const copy = { ...inner };
-  bag[head] = copy;
-  omitPath(copy, rest);
+  return copy;
+}
+
+/** `node` without `path`, as a copy: arrays are walked element by element, plain objects key by key. */
+function omitIn(node: unknown, path: string[]): unknown {
+  if (Array.isArray(node)) return node.map((item) => omitIn(item, path));
+  // Nothing below a primitive or `null`, so there is nothing to hide.
+  if (typeof node !== 'object' || node === null) return node;
+  // A class instance, `Map`, `Date`...: the path cannot be followed, and keeping the value could leak the field.
+  if (!isPlain(node)) throw UNREACHABLE;
+  const [head, ...rest] = path as [string, ...string[]];
+  const copy = copyOwn(node);
+  if (!Object.hasOwn(copy, head)) return copy;
+  if (rest.length === 0) {
+    delete copy[head];
+  } else {
+    Object.defineProperty(copy, head, { value: omitIn(copy[head], rest), writable: true, enumerable: true, configurable: true });
+  }
+  return copy;
 }
 
 /**
@@ -60,10 +82,17 @@ export function pickAllowed<T extends object>(value: T, fields: FieldSet): Parti
       return out as Partial<T>;
     }
     case 'all_except': {
-      const out: Bag = { ...source };
+      // Every field is omitted, `constructor` and `__proto__` included: deleting an own key is harmless, and a
+      // denied field that stays is a leak.
+      let out = copyOwn(source);
       for (const field of fields.fields) {
         const path = field.split('.');
-        if (safe(path)) omitPath(out, path);
+        try {
+          out = omitIn(out, path) as Bag;
+        } catch (error) {
+          if (error !== UNREACHABLE) throw error;
+          delete out[path[0] as string];
+        }
       }
       return out as Partial<T>;
     }

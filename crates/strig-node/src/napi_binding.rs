@@ -89,6 +89,8 @@ fn clock() -> Result<u64> {
 struct NapiFn {
     callback: FunctionRef<Value, Unknown<'static>>,
     env: sys::napi_env,
+    /// Set for the audit sink: it must have finished writing when it returns, so a Promise is a refusal.
+    sync_only: bool,
 }
 
 // SAFETY: the function is only called synchronously from inside an engine call made by JavaScript
@@ -101,11 +103,31 @@ impl HostFn for NapiFn {
         let env = Env::from_raw(self.env);
         let function = self.callback.borrow_back(&env).map_err(|e| e.reason.clone())?;
         let answer = function.call(arg).map_err(|e| e.reason.clone())?;
+        if self.sync_only && is_thenable(self.env, &answer) {
+            return Err("the function must be synchronous; it returned a Promise".to_string());
+        }
         if answer.get_type().map_err(|e| e.reason.clone())? == ValueType::Undefined {
             return Ok(Value::Null);
         }
         // SAFETY: `answer` belongs to this env and the conversion only reads it.
         unsafe { Value::from_napi_value(self.env, answer.raw()) }.map_err(|e| e.reason.clone())
+    }
+}
+
+/// A Promise or any object with a callable `then`: a result that is not there yet, so it cannot count as done.
+fn is_thenable(env: sys::napi_env, answer: &Unknown<'_>) -> bool {
+    if answer.get_type().ok() != Some(ValueType::Object) {
+        return false;
+    }
+    // SAFETY: the value was just checked to be an object of the running env.
+    let Ok(object) = (unsafe { Object::from_napi_value(env, answer.raw()) }) else {
+        return false;
+    };
+    // A `then` that cannot be read is treated as one: the value is not trusted as a finished write.
+    match object.get::<Unknown>("then") {
+        Ok(Some(then)) => then.get_type().ok() == Some(ValueType::Function),
+        Ok(None) => false,
+        Err(_) => true,
     }
 }
 
@@ -119,7 +141,7 @@ impl<T> Raw<T> for napi::Result<T> {
     }
 }
 
-fn host_fn(env: &Env, what: &str, value: Unknown<'_>) -> Result<Arc<dyn HostFn>> {
+fn host_fn(env: &Env, what: &str, value: Unknown<'_>, sync_only: bool) -> Result<Arc<dyn HostFn>> {
     if value.get_type().raw()? != ValueType::Function {
         return Err(err(BindingError::invalid_argument(what, "esperado uma função")));
     }
@@ -128,6 +150,7 @@ fn host_fn(env: &Env, what: &str, value: Unknown<'_>) -> Result<Arc<dyn HostFn>>
     Ok(Arc::new(NapiFn {
         callback: function.create_ref().raw()?,
         env: env.raw(),
+        sync_only,
     }))
 }
 
@@ -151,7 +174,10 @@ fn hooks_of(env: &Env, hooks: Unknown<'_>) -> Result<HostCallbacks> {
                 .get::<Unknown>(&name)
                 .raw()?
                 .ok_or_else(|| err(BindingError::invalid_argument(&name, "ausente")))?;
-            host.condition(name.clone(), host_fn(env, &format!("hooks.conditions.{name}"), f)?);
+            host.condition(
+                name.clone(),
+                host_fn(env, &format!("hooks.conditions.{name}"), f, false)?,
+            );
         }
     }
     if let Some(overrides) = hooks.get::<Unknown>("overrides").raw()?.filter(is_set) {
@@ -171,7 +197,11 @@ fn hooks_of(env: &Env, hooks: Unknown<'_>) -> Result<HostCallbacks> {
                     "esperado uma função",
                 ))
             })?;
-            host.override_rule(name, except, host_fn(env, "hooks.overrides[].evaluate", evaluate)?);
+            host.override_rule(
+                name,
+                except,
+                host_fn(env, "hooks.overrides[].evaluate", evaluate, false)?,
+            );
         }
     }
     if let Some(invariants) = hooks.get::<Unknown>("invariants").raw()?.filter(is_set) {
@@ -181,17 +211,20 @@ fn hooks_of(env: &Env, hooks: Unknown<'_>) -> Result<HostCallbacks> {
                 .get::<Unknown>(&name)
                 .raw()?
                 .ok_or_else(|| err(BindingError::invalid_argument(&name, "ausente")))?;
-            host.invariant(name.clone(), host_fn(env, &format!("hooks.invariants.{name}"), f)?);
+            host.invariant(
+                name.clone(),
+                host_fn(env, &format!("hooks.invariants.{name}"), f, false)?,
+            );
         }
     }
     if let Some(sink) = hooks.get::<Unknown>("auditSink").raw()?.filter(is_set) {
-        host.audit_sink(host_fn(env, "hooks.auditSink", sink)?);
+        host.audit_sink(host_fn(env, "hooks.auditSink", sink, true)?);
     }
     if let Some(redact) = hooks.get::<Unknown>("auditRedact").raw()?.filter(is_set) {
-        host.audit_redact(host_fn(env, "hooks.auditRedact", redact)?);
+        host.audit_redact(host_fn(env, "hooks.auditRedact", redact, false)?);
     }
     if let Some(on_drop) = hooks.get::<Unknown>("onAuditDrop").raw()?.filter(is_set) {
-        host.on_audit_drop(host_fn(env, "hooks.onAuditDrop", on_drop)?);
+        host.on_audit_drop(host_fn(env, "hooks.onAuditDrop", on_drop, false)?);
     }
     if let Some(policy) = hooks.get::<Unknown>("auditPolicy").raw()?.filter(is_set) {
         let policy = crate::parse("hooks.auditPolicy", crate::integral(json(env, policy)?)).map_err(err)?;
