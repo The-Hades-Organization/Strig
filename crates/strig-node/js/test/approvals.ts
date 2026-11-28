@@ -138,8 +138,10 @@ for (const backend of ['native', 'wasm'] as const) {
     const waiting = await flow.propose(admin('ana'), change, [adminGrant], { id: 'r1', now: T0 });
     assert.ok(waiting.ok && !waiting.applied);
     assert.deepEqual(waiting.request.mutation, change);
-    const done = await flow.approve('r1', admin('caio'), [adminGrant], { now: T0 + 1 });
+    const subjects = [admin('ana'), admin('caio'), { kind: 'user', id: 'dani' }];
+    const done = await flow.approve('r1', admin('caio'), [adminGrant], { now: T0 + 1, subjects });
     assert.ok(done.ok);
+    assert.deepEqual(done.roleDelta, { subjectKind: 'user', subjectId: 'dani', role: { role: 'admin' }, assigned: true });
     assert.deepEqual(done.subject?.roles, [{ role: 'admin' }]);
   });
 

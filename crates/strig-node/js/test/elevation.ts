@@ -133,7 +133,7 @@ for (const backend of ['native', 'wasm'] as const) {
 
   await test(`${backend}: break-glass vale na hora, fica marcado, grava forensic e a revisão a fecha outro ator`, async () => {
     const records: Array<Record<string, unknown>> = [];
-    const { flow } = await setup({ rule: rule({ breakGlass: { maxDurationMs: HOUR } }), hooks: { auditSink: (record) => void records.push(record) } });
+    const { flow } = await setup({ rule: rule({ breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' } } }), hooks: { auditSink: (record) => void records.push(record) } });
     const result = await flow.request(ask('e1', HOUR, { breakGlass: true }), current, { now: T0 });
     assert.ok(result.ok && result.applied === true);
     assert.equal(result.grants?.find((g) => g.id === 'elevation:e1')?.validUntil, T0 + HOUR);
@@ -157,7 +157,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(!no.ok && no.code === 'REFUSED');
     assert.deepEqual(no.violations.map((v) => v.invariant), ['break_glass']);
 
-    const allowed = await setup({ rule: rule({ breakGlass: { maxDurationMs: HOUR } }) });
+    const allowed = await setup({ rule: rule({ breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' } } }) });
     const long = await allowed.flow.request(ask('e2', HOUR + 1, { breakGlass: true }), current, { now: T0 });
     assert.ok(!long.ok && long.code === 'REFUSED');
     const mute = await allowed.flow.request(ask('e3', HOUR, { breakGlass: true, justification: undefined }), current, { now: T0 });
@@ -166,13 +166,13 @@ for (const backend of ['native', 'wasm'] as const) {
   });
 
   await test(`${backend}: break-glass pede auditor forensic, e um sink que falha o nega`, async () => {
-    const standard = await setup({ rule: rule({ breakGlass: { maxDurationMs: HOUR } }), level: 'standard' });
+    const standard = await setup({ rule: rule({ breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' } } }), level: 'standard' });
     const low = await standard.flow.request(ask('e1', HOUR, { breakGlass: true }), current, { now: T0 });
     assert.ok(!low.ok && low.code === 'REFUSED');
     assert.deepEqual(low.violations.map((v) => v.invariant), ['break_glass_audit']);
 
     const broken = await setup({
-      rule: rule({ breakGlass: { maxDurationMs: HOUR } }),
+      rule: rule({ breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' } } }),
       hooks: {
         auditSink: () => {
           throw new Error('sink down');
@@ -192,7 +192,7 @@ for (const backend of ['native', 'wasm'] as const) {
       invariants,
     });
     await flow.request(ask('r1', HOUR, { target: { kind: 'role', role: 'admin' } }), current, { now: T0 });
-    const done = await flow.approve('r1', admin('bia'), current, { now: T0 + 10 });
+    const done = await flow.approve('r1', admin('bia'), current, { now: T0 + 10, subjects: [ana, admin('bia')] });
     assert.ok(done.ok);
     const mutation = done.request.mutation as { assign_role?: { role: { validFrom?: number; validUntil?: number } } };
     assert.equal(mutation.assign_role?.role.validFrom, T0 + 10);
@@ -204,7 +204,7 @@ for (const backend of ['native', 'wasm'] as const) {
     const store = await openJsonStore({ path: join(dir, 'strig.json'), createIfMissing: true });
     await store.addGrant(adminGrant);
     const flow = new Elevations(new Engine(SPEC), store.pendingStore, {
-      elevation: [rule({ breakGlass: { maxDurationMs: HOUR } })],
+      elevation: [rule({ breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' } } })],
       invariants,
       audit: { level: 'forensic' },
     });

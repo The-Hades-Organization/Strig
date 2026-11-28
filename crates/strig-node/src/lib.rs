@@ -500,6 +500,36 @@ struct FlowInput {
     approval: Vec<ApprovalRule>,
     #[serde(default)]
     impact: Option<ImpactInput>,
+    /// Quem são os sujeitos agora, com os papéis que o host guarda hoje. Sem a lista, a aprovação de
+    /// mudança de papel é recusada (falha fechada).
+    #[serde(default)]
+    current_subjects: Option<Vec<Subject>>,
+}
+
+/// Os sujeitos como o host os guarda agora: a fonte em memória da chamada.
+struct MemorySubjects(Vec<Subject>);
+
+impl MemorySubjects {
+    fn find(&self, kind: &str, id: &Option<String>) -> Option<&Subject> {
+        self.0.iter().find(|s| s.kind == kind && &s.id == id)
+    }
+}
+
+impl strig::SubjectSource for MemorySubjects {
+    fn current(&self, subject: &Subject) -> Result<Subject, String> {
+        self.find(&subject.kind, &subject.id)
+            .cloned()
+            .ok_or_else(|| "subject not found among currentSubjects".to_string())
+    }
+}
+
+/// Acrescenta ao `extra` o delta de papel e o sujeito com o delta aplicado sobre os papéis atuais.
+fn role_delta_extra(extra: &mut Value, delta: Option<&strig::RoleDelta>, subjects: Option<&MemorySubjects>) {
+    let Some(delta) = delta else { return };
+    extra["roleDelta"] = to_value(delta);
+    if let Some(current) = subjects.and_then(|s| s.find(&delta.subject_kind, &delta.subject_id)) {
+        extra["subject"] = to_value(&delta.applied_to(current));
+    }
 }
 
 #[derive(Deserialize)]
@@ -1365,6 +1395,7 @@ impl EngineHandle {
         let custom = host::take_custom(&mut input)?;
         let mut input: ProposeInput = parse("propose", input)?;
         let (now, governance, capture, policy, tuples) = self.flow_parts(&mut input.flow, &custom, clock)?;
+        let subjects = input.flow.current_subjects.take().map(MemorySubjects);
         let expires_at = match &input.expires_at {
             Some(v) if !v.is_null() => Some(millis_value("expiresAt", v)?),
             _ => None,
@@ -1377,6 +1408,7 @@ impl EngineHandle {
             &store,
             input.flow.audit.as_ref(),
             impact_options.as_ref(),
+            subjects.as_ref(),
         );
         let mut review = Review::new(&self.engine, &input.flow.current, now, &input.flow.meta);
         if let Some(store) = tuples.as_ref() {
@@ -1413,6 +1445,7 @@ impl EngineHandle {
         let custom = host::take_custom(&mut input)?;
         let mut input: ResolveInput = parse("resolve", input)?;
         let (now, governance, capture, policy, tuples) = self.flow_parts(&mut input.flow, &custom, clock)?;
+        let subjects = input.flow.current_subjects.take().map(MemorySubjects);
         let id = input.request.id.clone();
         let store = MemoryPendingStore::new();
         seed(&store, std::slice::from_ref(&input.request))?;
@@ -1423,6 +1456,7 @@ impl EngineHandle {
             &store,
             input.flow.audit.as_ref(),
             impact_options.as_ref(),
+            subjects.as_ref(),
         );
         let mut review = Review::new(&self.engine, &input.flow.current, now, &input.flow.meta);
         if let Some(store) = tuples.as_ref() {
@@ -1433,9 +1467,7 @@ impl EngineHandle {
             "approve" => match approvals.approve(&review, &input.approver, &id) {
                 Ok(approved) => {
                     let mut extra = serde_json::json!({"grants": to_value(&approved.grants), "request": request_json(&approved.request)});
-                    if let Some(subject) = approved.request.mutation.subject_after() {
-                        extra["subject"] = to_value(&subject);
-                    }
+                    role_delta_extra(&mut extra, approved.role_delta.as_ref(), subjects.as_ref());
                     if let Some(proposed) = &approved.proposed_impact {
                         extra["proposedImpact"] = to_value(proposed);
                     }
@@ -1471,6 +1503,7 @@ impl EngineHandle {
         let custom = host::take_custom(&mut input)?;
         let mut input: ElevateInput = parse("elevate", input)?;
         let (now, governance, capture, _policy, tuples) = self.flow_parts(&mut input.flow, &custom, clock)?;
+        let subjects = input.flow.current_subjects.take().map(MemorySubjects);
         let policy = ElevationPolicy::from_rules(std::mem::take(&mut input.elevation));
         let store = MemoryPendingStore::new();
         let id = input.request.as_ref().map(|r| r.id.clone());
@@ -1479,6 +1512,10 @@ impl EngineHandle {
         }
         let impact_options = input.flow.impact.as_ref().map(|i| i.options(tuples.as_ref(), now));
         let flow = Elevations::new(&governance, &policy, &store);
+        let flow = match subjects.as_ref() {
+            Some(source) => flow.with_subjects(source),
+            None => flow,
+        };
         let flow = match impact_options.as_ref() {
             Some(options) => flow.with_impact(options),
             None => flow,
@@ -1512,11 +1549,11 @@ impl EngineHandle {
                         true,
                         serde_json::json!({"applied": false, "request": request_json(&pending)}),
                     ),
-                    Ok(Elevated::Active(approved)) => flow_reply(
-                        &capture,
-                        true,
-                        serde_json::json!({"applied": true, "grants": to_value(&approved.grants), "request": request_json(&approved.request)}),
-                    ),
+                    Ok(Elevated::Active(approved)) => {
+                        let mut extra = serde_json::json!({"applied": true, "grants": to_value(&approved.grants), "request": request_json(&approved.request)});
+                        role_delta_extra(&mut extra, approved.role_delta.as_ref(), subjects.as_ref());
+                        flow_reply(&capture, true, extra)
+                    }
                     Ok(_) => {
                         return Err(BindingError::invalid_input(
                             "elevate",
@@ -1529,6 +1566,7 @@ impl EngineHandle {
             "approve" => match flow.approve(&review, &who(input.by.as_ref())?, &id.clone().unwrap_or_default()) {
                 Ok(approved) => {
                     let mut extra = serde_json::json!({"grants": to_value(&approved.grants), "request": request_json(&approved.request)});
+                    role_delta_extra(&mut extra, approved.role_delta.as_ref(), subjects.as_ref());
                     if let Some(proposed) = &approved.proposed_impact {
                         extra["proposedImpact"] = to_value(proposed);
                     }
@@ -1548,11 +1586,11 @@ impl EngineHandle {
             "revoke" => {
                 let why = input.reason.as_deref();
                 match flow.revoke(&review, &who(input.by.as_ref())?, &id.clone().unwrap_or_default(), why) {
-                    Ok(revoked) => flow_reply(
-                        &capture,
-                        true,
-                        serde_json::json!({"grants": to_value(&revoked.grants), "request": request_json(&revoked.request)}),
-                    ),
+                    Ok(revoked) => {
+                        let mut extra = serde_json::json!({"grants": to_value(&revoked.grants), "request": request_json(&revoked.request)});
+                        role_delta_extra(&mut extra, revoked.role_delta.as_ref(), subjects.as_ref());
+                        flow_reply(&capture, true, extra)
+                    }
                     Err(error) => refused_reply(&capture, error, stored(&store).as_ref())?,
                 }
             }
@@ -1586,6 +1624,7 @@ impl EngineHandle {
         let custom = host::take_custom(&mut input)?;
         let mut input: RecertInput = parse("recertify", input)?;
         let (now, governance, capture, _policy, tuples) = self.flow_parts(&mut input.flow, &custom, clock)?;
+        let subjects = input.flow.current_subjects.take().map(MemorySubjects);
         let store = MemoryRecertStore::new();
         for campaign in input.campaign.iter().chain(input.campaigns.iter()) {
             store
@@ -1595,6 +1634,10 @@ impl EngineHandle {
         let id = input.campaign.as_ref().map(|c| c.id.clone()).unwrap_or_default();
         let impact_options = input.flow.impact.as_ref().map(|i| i.options(tuples.as_ref(), now));
         let flow = Recertifications::new(&governance, &store);
+        let flow = match subjects.as_ref() {
+            Some(source) => flow.with_subjects(source),
+            None => flow,
+        };
         let flow = match impact_options.as_ref() {
             Some(options) => flow.with_impact(options),
             None => flow,
@@ -1639,16 +1682,18 @@ impl EngineHandle {
                     decision,
                     input.reason.as_deref(),
                 ) {
-                    Ok(decided) => flow_reply(
-                        &capture,
-                        true,
-                        serde_json::json!({
+                    Ok(decided) => {
+                        let mut extra = serde_json::json!({
                             "grants": to_value(&decided.grants),
                             "revokedRole": decided.revoked_role.as_ref().map(to_value),
                             "campaign": to_value(&decided.campaign),
                             "item": to_value(&decided.item),
-                        }),
-                    ),
+                        });
+                        if let Some(delta) = &decided.role_delta {
+                            extra["roleDelta"] = to_value(delta);
+                        }
+                        flow_reply(&capture, true, extra)
+                    }
                     Err(error) => recert_refused(&capture, error)?,
                 }
             }
@@ -1659,6 +1704,7 @@ impl EngineHandle {
                     serde_json::json!({
                         "grants": to_value(&closed.grants),
                         "revokedRoles": to_value(&closed.revoked_roles),
+                        "roleDeltas": to_value(&closed.role_deltas),
                         "campaign": to_value(&closed.campaign),
                         "report": to_value(&closed.report),
                     }),
@@ -1699,7 +1745,7 @@ impl EngineHandle {
             limits: ImpactLimits::default(),
         });
         let options = spec.options(tuples.as_ref(), now);
-        let approvals = self.approvals(&governance, &policy, &store, None, Some(&options));
+        let approvals = self.approvals(&governance, &policy, &store, None, Some(&options), None);
         let mut review = Review::new(&self.engine, &input.flow.current, now, &input.flow.meta);
         if let Some(store) = tuples.as_ref() {
             review = review.with_tuples(store as &dyn strig::TupleStore);
@@ -1724,7 +1770,7 @@ impl EngineHandle {
         let (now, governance, capture, policy, _) = self.flow_parts(&mut input.flow, &custom, clock)?;
         let store = MemoryPendingStore::new();
         seed(&store, &input.requests)?;
-        let approvals = self.approvals(&governance, &policy, &store, input.flow.audit.as_ref(), None);
+        let approvals = self.approvals(&governance, &policy, &store, input.flow.audit.as_ref(), None, None);
         Ok(match approvals.expire_due(now, &input.flow.meta) {
             Ok(expired) => {
                 let expired: Vec<Value> = expired.iter().map(request_json).collect();
@@ -1741,8 +1787,13 @@ impl EngineHandle {
         store: &'a MemoryPendingStore,
         audit: Option<&AuditInput>,
         impact: Option<&'a ImpactOptions<'a>>,
+        subjects: Option<&'a MemorySubjects>,
     ) -> Approvals<'a> {
         let approvals = Approvals::new(governance, policy, store);
+        let approvals = match subjects {
+            Some(source) => approvals.with_subjects(source),
+            None => approvals,
+        };
         let approvals = match impact {
             Some(options) => approvals.with_impact(options),
             None => approvals,

@@ -654,6 +654,19 @@ export interface ElevationRule {
   requireJustification?: boolean;
   /** Present when the actor may elevate themselves in an emergency. */
   breakGlass?: { maxDurationMs: number };
+  /**
+   * The widest target and scope the rule covers: a request (and its approval) for a wider one is refused. A rule
+   * with `breakGlass` needs it; without it, break-glass requests are refused.
+   */
+  limit?: ElevationLimit;
+}
+
+/** The widest target and scope of an `ElevationRule`. */
+export interface ElevationLimit {
+  /** For a permission: the target must be this one or narrower. Not read for a role. */
+  target: { kind: string; id?: string };
+  /** The scope must be this one or narrower; a request with no scope is wider. */
+  scope?: { kind: string; id?: string };
 }
 
 export interface ElevationRequest {
@@ -703,7 +716,7 @@ export interface ElevateInput extends ApprovalFlowInput {
  */
 export type ElevateResult = ApprovalAudit &
   (
-    | { ok: true; request: PendingRequest; applied?: boolean; grants?: Grant[]; proposedImpact?: Impact }
+    | { ok: true; request: PendingRequest; applied?: boolean; grants?: Grant[]; roleDelta?: RoleDelta; subject?: Subject; proposedImpact?: Impact }
     | { ok: false; code: 'REFUSED'; violations: Violation[] }
     | { ok: false; code: 'EXPIRED'; request: PendingRequest }
     | { ok: false; code: 'NOT_PENDING' | 'UNKNOWN' | 'DUPLICATE' }
@@ -843,6 +856,10 @@ export type RecertifyResult = ApprovalAudit &
         grants?: Grant[];
         revokedRole?: Subject | null;
         revokedRoles?: Subject[];
+        /** The role taken by `decide`, to apply over the roles the host stores now. */
+        roleDelta?: RoleDelta;
+        /** The roles taken by `close`, to apply over the roles the host stores now. */
+        roleDeltas?: RoleDelta[];
         report?: CampaignReport;
         campaigns?: Campaign[];
       }
@@ -863,6 +880,19 @@ export interface ApprovalFlowInput {
   now?: number | bigint;
   /** Computes the impact: `propose` keeps it in the request, `resolve` recomputes it against `current`. */
   impact?: ImpactOptions;
+  /**
+   * The subjects as the host stores them now, with their current roles. An approval of a role change judges it against
+   * these; without the subject, it is refused.
+   */
+  currentSubjects?: Subject[];
+}
+
+/** One role given (`assigned: true`) or taken, to apply over the roles the host stores now. */
+export interface RoleDelta {
+  subjectKind: string;
+  subjectId?: string;
+  role: RoleAssignment;
+  assigned: boolean;
 }
 
 export interface ProposeInput extends ApprovalFlowInput {
@@ -921,7 +951,7 @@ export type ProposeResult = ApprovalAudit &
  */
 export type ResolveResult = ApprovalAudit &
   (
-    | { ok: true; request: PendingRequest; grants?: Grant[]; subject?: Subject; proposedImpact?: Impact }
+    | { ok: true; request: PendingRequest; grants?: Grant[]; roleDelta?: RoleDelta; subject?: Subject; proposedImpact?: Impact }
     | { ok: false; code: 'REFUSED'; violations: Violation[] }
     | { ok: false; code: 'EXPIRED'; request: PendingRequest }
     | { ok: false; code: 'NOT_PENDING' }
