@@ -526,6 +526,31 @@ async fn subject_search_says_when_parties_it_cannot_name_are_left_out() {
 }
 
 #[tokio::test]
+async fn subject_search_flags_a_deny_a_bare_name_cannot_settle() {
+    let request = json!({
+        "subject": {"type": "user"},
+        "action": {"name": "can_read"},
+        "resource": {"type": "account", "id": "123"}
+    });
+    let (_, plain) = send(&default_pdp(), json_post("/access/v1/search/subject", &request)).await;
+    assert!(plain.get("context").is_none_or(|c| c["incomplete"] != true));
+
+    let mut with_deny = grants();
+    with_deny.push(Grant::deny(
+        "suspended",
+        SubjectMatcher::role("suspended"),
+        "can_read",
+        TargetSelector::kind("account"),
+    ));
+    let server = serve(
+        Arc::new(MemorySource::new(Snapshot::new(engine(), with_deny))),
+        AuthzenConfig::default(),
+    );
+    let (_, answer) = send(&server, json_post("/access/v1/search/subject", &request)).await;
+    assert_eq!(answer["context"]["incomplete"], true);
+}
+
+#[tokio::test]
 async fn action_search_answers_the_example_of_the_spec() {
     let request = json!({
         "subject": {"type": "user", "id": "alice@example.com"},

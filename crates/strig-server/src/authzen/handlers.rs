@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use serde::Serialize;
 use serde_json::{Value as Json_, json};
-use strig::{AUTHENTICATED, Reason, Subject, SubjectRef};
+use strig::{AUTHENTICATED, Effect, Reason, Subject, SubjectMatcher, SubjectRef};
 
 use super::map::{self, Malformed, ResourceError};
 use super::wire::{
@@ -428,7 +428,15 @@ pub(crate) async fn search_subject(
                     });
                 }
             }
-            Ok(paging.page(results, left_out.then(incomplete)))
+            // A bare name has no roles, principals or attributes: a deny that depends on them
+            // cannot be settled here, so the page says it may list more than the real answer.
+            let unsettled_deny = snapshot.grants.iter().any(|grant| {
+                grant.effect == Effect::Deny
+                    && (grant.condition.is_some()
+                        || !matches!(&grant.subject, SubjectMatcher::User { .. } | SubjectMatcher::Any)
+                            && !matches!(&grant.subject, SubjectMatcher::Principal { name } if name == AUTHENTICATED))
+            });
+            Ok(paging.page(results, (left_out || unsettled_deny).then(incomplete)))
         })
         .await
 }
