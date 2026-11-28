@@ -386,3 +386,69 @@ async fn the_overloaded_answer_is_a_server_failure_with_its_code() {
         })
     );
 }
+
+fn answer_at(revision: Option<&str>) -> String {
+    let mut body: serde_json::Value = serde_json::from_str(&allow_body()).expect("json");
+    if let Some(revision) = revision {
+        body["revision"] = revision.into();
+    }
+    body.to_string()
+}
+
+fn client_over(outcomes: Vec<Result<RawResponse, TransportError>>) -> Client {
+    Client::new(Scripted::new(outcomes), ClientConfig::default())
+}
+
+#[tokio::test]
+async fn check_at_least_refuses_an_answer_that_does_not_prove_the_revision() {
+    let required = strig::Revision::new("tenant", 5);
+    let expected = |code| {
+        ClientDecision::Denied(Failure::Server {
+            status: 503,
+            code: Some(code),
+        })
+    };
+    for (body, code) in [
+        (answer_at(Some("tenant@1")), ErrorCode::RevisionNotReached),
+        (answer_at(None), ErrorCode::RevisionNotReached),
+        (answer_at(Some("other@9")), ErrorCode::RevisionMismatch),
+    ] {
+        let client = client_over(vec![status(200, &body)]);
+        let decision = client.check_at_least(&ask("alice", "d1"), &required).await;
+        assert!(!decision.is_allowed(), "{body}");
+        assert_eq!(format!("{decision:?}"), format!("{:?}", expected(code)), "{body}");
+    }
+    for body in [answer_at(Some("tenant@5")), answer_at(Some("tenant@9"))] {
+        let client = client_over(vec![status(200, &body)]);
+        assert!(client.check_at_least(&ask("alice", "d1"), &required).await.is_allowed());
+    }
+}
+
+#[tokio::test]
+async fn check_batch_at_least_refuses_a_batch_that_does_not_prove_the_revision() {
+    let required = strig::Revision::new("tenant", 5);
+    let batch = |batch_revision: Option<&str>, result_revision: Option<&str>| {
+        let mut result: serde_json::Value = serde_json::from_str(&answer_at(result_revision)).expect("json");
+        result["revision"] = result_revision.map_or(serde_json::Value::Null, Into::into);
+        if result_revision.is_none() {
+            result.as_object_mut().expect("object").remove("revision");
+        }
+        let mut body = serde_json::json!({"results": [result]});
+        if let Some(revision) = batch_revision {
+            body["revision"] = revision.into();
+        }
+        body.to_string()
+    };
+    for body in [
+        batch(Some("tenant@1"), None),
+        batch(None, None),
+        batch(Some("tenant@5"), Some("tenant@2")),
+    ] {
+        let client = client_over(vec![status(200, &body)]);
+        let out = client.check_batch_at_least(&[ask("alice", "d1")], &required).await;
+        assert!(out.iter().all(|d| !d.is_allowed()), "{body}");
+    }
+    let client = client_over(vec![status(200, &batch(Some("tenant@5"), Some("tenant@5")))]);
+    let out = client.check_batch_at_least(&[ask("alice", "d1")], &required).await;
+    assert!(out[0].is_allowed());
+}

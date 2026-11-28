@@ -12,8 +12,8 @@ use strig_server::envoy::{
     AttributeContext, CheckRequest, CheckResponse, HttpRequest, Metadata, Request, check_response,
 };
 use strig_server::{
-    DecisionServer, DecisionSource, EnvoyConfig, ManualClock, MemorySource, PathResolver, ResourceTemplate, RouteRule,
-    ServerConfig, Snapshot,
+    DecisionServer, DecisionSource, EnvoyConfig, ManualClock, MemorySource, PathParams, PathResolver, ResourceTemplate,
+    RouteRule, ServerConfig, Snapshot,
 };
 use support::{FailingSource, NOW, PanickingSource, SlowSource};
 use tokio::net::TcpListener;
@@ -490,4 +490,158 @@ async fn checks_are_counted_by_outcome_and_reason_without_identifying_data() {
     assert_eq!(find("deny", "no_route"), 1);
     let flat = format!("{seen:?}");
     assert!(!flat.contains("secret") && !flat.contains("alice"), "{flat}");
+}
+
+fn path_config(params: PathParams, fold_case: bool) -> EnvoyConfig {
+    EnvoyConfig::default()
+        .with_subject_header("x-user")
+        .and_then(|c| c.with_route("GET", "/public/**", RouteRule::public()))
+        .and_then(|c| {
+            c.with_route(
+                "GET",
+                "/admin/{id}",
+                RouteRule::require("document.delete", ResourceTemplate::new("document", "{id}")),
+            )
+        })
+        .map(|c| c.with_path_params(params).with_case_insensitive_paths(fold_case))
+        .expect("config")
+}
+
+#[tokio::test]
+async fn path_parameters_match_no_route_by_default() {
+    let source = || Arc::new(MemorySource::new(snapshot()));
+    let mut client = start(
+        source(),
+        ServerConfig::default(),
+        path_config(PathParams::Reject, false),
+    )
+    .await;
+    assert!(is_allowed(&check(&mut client, "GET", "/public/a", &[]).await));
+    for path in [
+        "/public/..;/admin/d1",
+        "/public/.;/x",
+        "/public;x=1/a",
+        "/public/a;b",
+        "/public/a%3Bb",
+        "/public/..%3B/admin/d1",
+    ] {
+        assert!(
+            !is_allowed(&check(&mut client, "GET", path, &[("x-user", "alice")]).await),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stripping_path_parameters_still_refuses_a_dot_segment() {
+    let mut client = start(
+        Arc::new(MemorySource::new(snapshot())),
+        ServerConfig::default(),
+        path_config(PathParams::Strip, false),
+    )
+    .await;
+    assert!(is_allowed(&check(&mut client, "GET", "/public;x=1/a", &[]).await));
+    assert!(!is_allowed(
+        &check(&mut client, "GET", "/public/..;x/admin/d1", &[]).await
+    ));
+    assert!(!is_allowed(&check(&mut client, "GET", "/public/a%3Bb", &[]).await));
+    // `/admin;x/d1` is `/admin/d1` once stripped: the admin rule decides, not a broader one.
+    let denied = check(&mut client, "GET", "/admin;x/d1", &[("x-user", "alice")]).await;
+    assert!(!is_allowed(&denied), "alice cannot delete");
+}
+
+#[tokio::test]
+async fn case_matching_is_exact_unless_asked() {
+    let source = || Arc::new(MemorySource::new(snapshot()));
+    let mut exact = start(
+        source(),
+        ServerConfig::default(),
+        path_config(PathParams::Reject, false),
+    )
+    .await;
+    assert!(!is_allowed(&check(&mut exact, "GET", "/PUBLIC/a", &[]).await));
+    let mut folded = start(source(), ServerConfig::default(), path_config(PathParams::Reject, true)).await;
+    assert!(is_allowed(&check(&mut folded, "GET", "/PUBLIC/a", &[]).await));
+    let denied = check(&mut folded, "GET", "/ADMIN/d1", &[("x-user", "alice")]).await;
+    assert!(
+        !is_allowed(&denied),
+        "the admin rule matches and alice lacks the permission"
+    );
+}
+
+#[tokio::test]
+async fn roles_from_metadata_ignore_the_roles_header() {
+    use prost_types::value::Kind;
+
+    let config = EnvoyConfig::default()
+        .with_subject_header("x-user")
+        .and_then(|c| c.with_roles_header("x-roles"))
+        .and_then(|c| c.with_roles_metadata("envoy.filters.http.jwt_authn", ["payload", "roles"]))
+        .and_then(|c| {
+            c.with_route(
+                "DELETE",
+                "/documents/{id}",
+                RouteRule::require("document.delete", ResourceTemplate::new("document", "{id}")),
+            )
+        })
+        .expect("config");
+    let mut client = start(Arc::new(MemorySource::new(snapshot())), ServerConfig::default(), config).await;
+    let value = |kind| prost_types::Value { kind: Some(kind) };
+    let metadata = |roles: Option<Kind>| Metadata {
+        filter_metadata: HashMap::from([(
+            "envoy.filters.http.jwt_authn".to_string(),
+            prost_types::Struct {
+                fields: [(
+                    "payload".to_string(),
+                    value(Kind::StructValue(prost_types::Struct {
+                        fields: roles.into_iter().map(|r| ("roles".to_string(), value(r))).collect(),
+                    })),
+                )]
+                .into(),
+            },
+        )]),
+    };
+    let list = |names: &[&str]| {
+        Kind::ListValue(prost_types::ListValue {
+            values: names
+                .iter()
+                .map(|n| value(Kind::StringValue((*n).to_string())))
+                .collect(),
+        })
+    };
+    let with = |meta: Option<Metadata>, roles_header: &str| {
+        let mut request = check_of(
+            "DELETE",
+            "/documents/d1",
+            &[("x-user", "carol"), ("x-roles", roles_header)],
+        );
+        request.attributes.as_mut().expect("attributes").metadata_context = meta;
+        request
+    };
+    let admin = call(&mut client, with(Some(metadata(Some(list(&["viewer", "admin"])))), ""))
+        .await
+        .expect("response");
+    assert!(is_allowed(&admin));
+    let one = call(
+        &mut client,
+        with(Some(metadata(Some(Kind::StringValue("admin".into())))), ""),
+    )
+    .await
+    .expect("response");
+    assert!(is_allowed(&one));
+    // The claim is missing: the client's own header must not stand in for it.
+    let missing = call(&mut client, with(Some(metadata(None)), "admin"))
+        .await
+        .expect("response");
+    assert!(!is_allowed(&missing));
+    let no_metadata = call(&mut client, with(None, "admin")).await.expect("response");
+    assert!(!is_allowed(&no_metadata));
+    let merged = call(&mut client, with(Some(metadata(Some(list(&["viewer,admin"])))), ""))
+        .await
+        .expect("response");
+    assert!(!is_allowed(&merged), "a merged value is not a role");
+    let odd = call(&mut client, with(Some(metadata(Some(Kind::NumberValue(1.0)))), "admin"))
+        .await
+        .expect("response");
+    assert!(!is_allowed(&odd));
 }

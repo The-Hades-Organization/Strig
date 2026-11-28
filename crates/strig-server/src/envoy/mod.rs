@@ -25,7 +25,7 @@ pub use proto::{
     AttributeContext, CheckRequest, CheckResponse, DeniedHttpResponse, HeaderValue, HeaderValueOption, HttpRequest,
     HttpStatus, Metadata, OkHttpResponse, Request, Status, check_response,
 };
-pub use route::{ResourceTemplate, RouteRule};
+pub use route::{PathParams, ResourceTemplate, RouteRule};
 pub use service::EnvoyService;
 
 pub(crate) use check::Verdict;
@@ -76,6 +76,7 @@ pub struct EnvoyConfig {
     pub(crate) subject_sources: Vec<SubjectSource>,
     pub(crate) subject_kind: String,
     pub(crate) roles_header: Option<HeaderName>,
+    pub(crate) roles_metadata: Option<(String, Vec<String>)>,
     pub(crate) reasons: bool,
     pub(crate) path_resolver: Option<Arc<dyn PathResolver>>,
     pub(crate) max_concurrent_streams: u32,
@@ -94,7 +95,8 @@ impl EnvoyConfig {
     /// Adds a rule: `methods` is `*` or a list such as `GET,HEAD`, `pattern` is like
     /// `/documents/{id}` (`*` for any one segment, `**` at the end for the rest). The first rule
     /// that matches decides; a request that matches none is denied. Paths are matched decoded, and
-    /// one that holds dot segments, an encoded `/` or `\`, or invalid UTF-8 matches nothing.
+    /// one that holds dot segments, an encoded `/` or `\`, a `;` path parameter (see
+    /// [`EnvoyConfig::with_path_params`]) or invalid UTF-8 matches nothing.
     ///
     /// # Errors
     ///
@@ -160,7 +162,9 @@ impl EnvoyConfig {
     }
 
     /// Reads the roles of the subject from a header, comma-separated. The same trust rule as the
-    /// subject header applies. Off by default.
+    /// subject header applies. Off by default. Envoy filters add to a header that already exists
+    /// instead of replacing it in some versions, so strip the client's copy before the JWT filter or
+    /// prefer [`EnvoyConfig::with_roles_metadata`].
     ///
     /// # Errors
     ///
@@ -170,6 +174,44 @@ impl EnvoyConfig {
             .map_err(|_| EnvoyConfigError::InvalidHeader)?;
         self.roles_header = Some(name);
         Ok(self)
+    }
+
+    /// Reads the roles of the subject from the dynamic metadata a filter put in the `CheckRequest`
+    /// (for example `envoy.filters.http.jwt_authn` with `["payload", "roles"]`): a list of strings, or
+    /// one string. Once set, the roles header is never read, and a request whose metadata has no
+    /// roles has none, so a header the client sent cannot stand in for a missing claim.
+    ///
+    /// # Errors
+    ///
+    /// [`EnvoyConfigError::InvalidSubjectSource`] when the namespace or the path is empty.
+    pub fn with_roles_metadata<I, S>(mut self, namespace: &str, path: I) -> Result<Self, EnvoyConfigError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let path: Vec<String> = path.into_iter().map(Into::into).collect();
+        if namespace.is_empty() || path.is_empty() || path.iter().any(String::is_empty) {
+            return Err(EnvoyConfigError::InvalidSubjectSource);
+        }
+        self.roles_metadata = Some((namespace.to_string(), path));
+        Ok(self)
+    }
+
+    /// What to do with `;` path parameters. Default [`PathParams::Reject`]: such a path matches no
+    /// route. Pick [`PathParams::Strip`] only when the upstream strips them too.
+    #[must_use]
+    pub fn with_path_params(mut self, params: PathParams) -> Self {
+        self.routes.options.params = params;
+        self
+    }
+
+    /// Matches the literal segments of the patterns without regard to ASCII case (`/ADMIN` matches a
+    /// rule for `/admin`). Turn it on when the upstream ignores case in paths: otherwise a request in
+    /// another case misses the rule meant for it and can fall to a broader one. Off by default.
+    #[must_use]
+    pub fn with_case_insensitive_paths(mut self, on: bool) -> Self {
+        self.routes.options.fold_case = on;
+        self
     }
 
     /// Adds [`REASON_HEADER`] to a denial, with a fixed code (`no_route`, `no_subject`, `denied`,
@@ -205,6 +247,7 @@ impl Default for EnvoyConfig {
             subject_sources: Vec::new(),
             subject_kind: Self::DEFAULT_SUBJECT_KIND.to_string(),
             roles_header: None,
+            roles_metadata: None,
             reasons: false,
             path_resolver: None,
             max_concurrent_streams: Self::DEFAULT_MAX_CONCURRENT_STREAMS,
@@ -219,6 +262,7 @@ impl fmt::Debug for EnvoyConfig {
             .field("subject_sources", &self.subject_sources)
             .field("subject_kind", &self.subject_kind)
             .field("roles_header", &self.roles_header)
+            .field("roles_metadata", &self.roles_metadata)
             .field("reasons", &self.reasons)
             .field("path_resolver", &self.path_resolver.is_some())
             .field("max_concurrent_streams", &self.max_concurrent_streams)
