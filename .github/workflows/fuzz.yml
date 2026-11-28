@@ -42,24 +42,33 @@ jobs:
           - server_wire
           - audit_chain
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Seconds per target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SECONDS: ${{ inputs.seconds }}
         run: |
-          case "${{ github.event_name }}" in
+          case "$EVENT_NAME" in
             pull_request) echo "SECONDS_PER_TARGET=45" >> "$GITHUB_ENV" ;;
             schedule) echo "SECONDS_PER_TARGET=1500" >> "$GITHUB_ENV" ;;
-            *) echo "SECONDS_PER_TARGET=${{ inputs.seconds }}" >> "$GITHUB_ENV" ;;
+            *)
+              case "$INPUT_SECONDS" in
+                ''|*[!0-9]*) echo "seconds must be a whole number" >&2; exit 1 ;;
+              esac
+              echo "SECONDS_PER_TARGET=$INPUT_SECONDS" >> "$GITHUB_ENV" ;;
           esac
       - name: Fuzz
         run: ./fuzz/run.sh ${{ matrix.target }} "$SECONDS_PER_TARGET"
       - name: Keep the crash
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fuzz-crash-${{ matrix.target }}
           path: fuzz/artifacts/${{ matrix.target }}/

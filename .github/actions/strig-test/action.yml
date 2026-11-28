@@ -17,7 +17,7 @@ inputs:
     default: ""
 
   diff-base:
-    description: Git ref to diff the policy against, such as the base of the pull request (`origin/main`). The ref must be fetched (`fetch-depth: 0`). Empty skips the diff.
+    description: "Git ref to diff the policy against, such as the base of the pull request (`origin/main`). The ref must be fetched (`fetch-depth: 0`). Empty skips the diff."
     required: false
     default: ""
   diff-fail-on:
@@ -31,7 +31,7 @@ runs:
     - name: Cache the strig binary
       if: inputs.version != ''
       id: cache
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ~/.cargo/bin/strig
         key: strig-cli-${{ runner.os }}-${{ inputs.version }}
@@ -44,6 +44,7 @@ runs:
         if [ -n "$STRIG_VERSION" ]; then
           cargo install strig-cli --locked --version "$STRIG_VERSION"
         else
+          echo "::warning::strig-cli is installed unpinned (the latest published version); set the version input"
           cargo install strig-cli --locked
         fi
     - name: Run the policy tests
