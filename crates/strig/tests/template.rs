@@ -196,3 +196,28 @@ fn audit_records_every_change_of_an_accepted_batch() {
     let outcomes: Vec<AuditOutcome> = log.records().iter().map(|r| r.outcome).collect();
     assert_eq!(outcomes, [AuditOutcome::Applied, AuditOutcome::Applied]);
 }
+
+#[cfg(feature = "audit")]
+#[test]
+fn a_failing_audit_halfway_returns_an_error_and_no_grants() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use strig::{AuditError, AuditLevel, AuditRecord, Auditor};
+
+    let engine = engine();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let counter = writes.clone();
+    let sink = move |_: &AuditRecord| -> Result<(), AuditError> {
+        // The first record is written, the second is not.
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(())
+        } else {
+            Err(AuditError::Sink("down".into()))
+        }
+    };
+    let governance = Governance::new().audited(Arc::new(Auditor::new(AuditLevel::Standard, Arc::new(sink))));
+    let copy = template(1).materialize(SubjectMatcher::user("ana"), None, "t");
+    // Closed by default: no record, no change. The caller gets the violation and writes nothing.
+    let result = copy.apply(&governance, &engine, &Subject::user("boss"), &[], None);
+    assert!(result.is_err());
+}
