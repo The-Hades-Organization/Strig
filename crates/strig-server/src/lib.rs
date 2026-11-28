@@ -31,7 +31,7 @@ pub use authzen::{AuthzenConfig, AuthzenConfigError, PathResolver, ResourceCatal
 pub use clock::{BrokenClock, Clock, ManualClock, MonotonicClock, SystemClock};
 pub use config::{MIN_REVISION_HEADER, ServerConfig, TIMEOUT_HEADER};
 #[cfg(feature = "envoy")]
-pub use envoy::{EnvoyConfig, EnvoyConfigError, EnvoyService, ResourceTemplate, RouteRule};
+pub use envoy::{EnvoyConfig, EnvoyConfigError, EnvoyService, PathParams, ResourceTemplate, RouteRule};
 pub use error::{ApiError, ErrorBody, ErrorCode, ErrorDetail};
 pub use server::DecisionServer;
 pub use source::{DecisionSource, MemorySource, Snapshot, SourceError};

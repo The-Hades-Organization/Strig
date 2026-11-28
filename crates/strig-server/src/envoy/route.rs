@@ -10,6 +10,26 @@ use super::EnvoyConfigError;
 /// Most segments of a path the adapter looks at. A longer one matches no route.
 const MAX_SEGMENTS: usize = 64;
 
+/// What the adapter does with path parameters (`/a;x=1/b`), which some upstreams (Tomcat, Spring)
+/// drop before routing, so the path they serve is not the one Envoy sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum PathParams {
+    /// A segment with a `;` (raw or encoded) matches no route, so the request is denied. Default.
+    #[default]
+    Reject,
+    /// Drops `;` and what follows it from each segment before matching, as those upstreams do. A
+    /// segment that is a dot segment once stripped (`..;x`) still matches no route.
+    Strip,
+}
+
+/// How paths are normalized before they are matched.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PathOptions {
+    pub params: PathParams,
+    pub fold_case: bool,
+}
+
 /// What a route requires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -202,14 +222,15 @@ impl Pattern {
             .collect()
     }
 
-    fn matches(&self, path: &[String]) -> Option<BTreeMap<String, String>> {
+    fn matches(&self, path: &[String], fold_case: bool) -> Option<BTreeMap<String, String>> {
         if path.len() < self.segments.len() || (!self.open_end && path.len() != self.segments.len()) {
             return None;
         }
         let mut params = BTreeMap::new();
         for (segment, actual) in self.segments.iter().zip(path) {
             match segment {
-                Segment::Literal(expected) if expected == actual => {}
+                Segment::Literal(expected)
+                    if expected == actual || (fold_case && expected.eq_ignore_ascii_case(actual)) => {}
                 Segment::Literal(_) => return None,
                 Segment::Any => {}
                 Segment::Param(name) => {
@@ -268,6 +289,7 @@ pub(crate) struct Matched<'a> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RouteTable {
     routes: Vec<Route>,
+    pub options: PathOptions,
 }
 
 impl RouteTable {
@@ -290,12 +312,13 @@ impl RouteTable {
 
     /// The first route for `method` and `path` (Envoy's `:path`, query included), or `None`.
     pub fn find(&self, method: &str, path: &str) -> Option<Matched<'_>> {
-        let segments = segments_of(path)?;
+        let segments = segments_of(path, self.options.params)?;
+        let fold_case = self.options.fold_case;
         self.routes.iter().find_map(|route| {
             if !route.methods.allows(method) {
                 return None;
             }
-            route.pattern.matches(&segments).map(|params| Matched {
+            route.pattern.matches(&segments, fold_case).map(|params| Matched {
                 rule: &route.rule,
                 params,
             })
@@ -305,8 +328,9 @@ impl RouteTable {
 
 /// The decoded segments of a request path, or `None` when it cannot be trusted: no leading `/`,
 /// an empty segment in the middle, a dot segment, an encoded `/`, `\` or NUL, invalid UTF-8, or
-/// too many segments. The query and the fragment are dropped.
-fn segments_of(raw: &str) -> Option<Vec<String>> {
+/// too many segments. A `;` in a segment is refused or stripped (see [`PathParams`]); `..;x` is a
+/// dot segment either way. The query and the fragment are dropped.
+fn segments_of(raw: &str, params: PathParams) -> Option<Vec<String>> {
     let path = raw.split(['?', '#']).next()?;
     let body = path.strip_prefix('/')?;
     let body = body.strip_suffix('/').unwrap_or(body);
@@ -318,8 +342,13 @@ fn segments_of(raw: &str) -> Option<Vec<String>> {
         if out.len() == MAX_SEGMENTS {
             return None;
         }
+        let part = match (params, part.split_once(';')) {
+            (PathParams::Reject, Some(_)) => return None,
+            (PathParams::Strip, Some((head, _))) => head,
+            _ => part,
+        };
         let decoded = percent_decode(part)?;
-        let bad = decoded.is_empty() || decoded == "." || decoded == ".." || decoded.contains(['/', '\\', '\0']);
+        let bad = decoded.is_empty() || decoded == "." || decoded == ".." || decoded.contains(['/', '\\', '\0', ';']);
         if bad {
             return None;
         }

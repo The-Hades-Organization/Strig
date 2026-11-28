@@ -4,6 +4,7 @@
 //! WebSocket, and a [`SessionControl`] to pass on the messages the client sends (WebSocket
 //! only). The framework adapter only bridges; the logic lives here.
 
+use std::fmt;
 use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +22,27 @@ use crate::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage};
 use crate::provider::CapabilityProvider;
 use strig::Revision;
 
+/// Default cap on the scopes one session watches.
+pub const DEFAULT_MAX_SCOPES: usize = 256;
+
+/// Decides whether a subject may watch a scope. See [`SessionOptions::with_scope_filter`].
+#[derive(Clone)]
+pub struct ScopeFilter(Arc<ScopePredicate>);
+
+type ScopePredicate = dyn Fn(&Subject, &Resource) -> bool + Send + Sync;
+
+impl ScopeFilter {
+    fn allows(&self, subject: &Subject, scope: &Resource) -> bool {
+        (self.0)(subject, scope)
+    }
+}
+
+impl fmt::Debug for ScopeFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ScopeFilter(..)")
+    }
+}
+
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SessionOptions {
@@ -28,6 +50,14 @@ pub struct SessionOptions {
     pub heartbeat: Option<Duration>,
     /// Messages queued for a slow client before the session waits for it.
     pub buffer: usize,
+    /// Most scopes one session watches, counting the ones it opened with. A `watch` past the cap gets a
+    /// `too_many_scopes` error and the rest of that batch is ignored.
+    pub max_scopes: usize,
+    /// Revision every set must be computed from (or later) before it is sent; for an SSE client that
+    /// reconnects asking for one.
+    pub min_revision: Option<Revision>,
+    /// Hook that authorizes the scopes a client asks to watch.
+    pub scope_filter: Option<ScopeFilter>,
 }
 
 impl SessionOptions {
@@ -42,6 +72,30 @@ impl SessionOptions {
         self.buffer = buffer;
         self
     }
+
+    /// Caps the scopes one session watches (default [`DEFAULT_MAX_SCOPES`]).
+    #[must_use]
+    pub fn with_max_scopes(mut self, max_scopes: usize) -> Self {
+        self.max_scopes = max_scopes;
+        self
+    }
+
+    /// Requires every set to come from data at `revision` or later. A set the provider cannot bring
+    /// there is replaced by an `error` with the reason code.
+    #[must_use]
+    pub fn with_min_revision(mut self, revision: Revision) -> Self {
+        self.min_revision = Some(revision);
+        self
+    }
+
+    /// Authorizes the scopes of the session: `filter(subject, scope)` runs for the scopes the session
+    /// opens with (the ones it refuses are dropped) and for every `watch` (a refused scope gets a
+    /// `scope_not_allowed` error). Without a filter every scope is accepted, as before.
+    #[must_use]
+    pub fn with_scope_filter(mut self, filter: impl Fn(&Subject, &Resource) -> bool + Send + Sync + 'static) -> Self {
+        self.scope_filter = Some(ScopeFilter(Arc::new(filter)));
+        self
+    }
 }
 
 impl Default for SessionOptions {
@@ -49,6 +103,9 @@ impl Default for SessionOptions {
         Self {
             heartbeat: Some(Duration::from_secs(25)),
             buffer: 64,
+            max_scopes: DEFAULT_MAX_SCOPES,
+            min_revision: None,
+            scope_filter: None,
         }
     }
 }
@@ -92,12 +149,20 @@ impl Session {
         let heartbeat = options
             .heartbeat
             .map(|period| interval_at(Instant::now() + period, period));
+        let mut scopes = scopes;
+        if let Some(filter) = &options.scope_filter {
+            scopes.retain(|scope| filter.allows(&subject, scope));
+        }
+        scopes.truncate(options.max_scopes);
         let worker = Worker {
             id: hub.new_session_id(),
             hub: hub.clone(),
             out,
             subject,
             scopes,
+            max_scopes: options.max_scopes,
+            min_revision: options.min_revision,
+            scope_filter: options.scope_filter,
             provider,
             deadline: None,
             #[cfg(feature = "tracing")]
@@ -118,6 +183,9 @@ struct Worker {
     out: mpsc::Sender<ServerMessage>,
     subject: Subject,
     scopes: Vec<Resource>,
+    max_scopes: usize,
+    min_revision: Option<Revision>,
+    scope_filter: Option<ScopeFilter>,
     provider: Option<Arc<dyn CapabilityProvider>>,
     /// Next validity boundary of a subject without an id: nothing narrower than "everyone" can name
     /// it on the hub, so the session waits for it itself instead of waking every session.
@@ -194,7 +262,8 @@ impl Worker {
     }
 
     async fn push(&mut self, scope: &Resource) -> bool {
-        self.push_at_least(scope, None).await
+        let required = self.min_revision.clone();
+        self.push_at_least(scope, required.as_ref()).await
     }
 
     /// Sends the capabilities of `scope`. With `required`, they are computed from data at that
@@ -216,7 +285,12 @@ impl Worker {
             }
             Err(error) => ServerMessage::Error {
                 message: match error {
-                    ConsistencyError::Source(source) => source.to_string(),
+                    ConsistencyError::Source(_source) => {
+                        // The loader's text can name drivers, hosts or tables: the client gets a fixed code.
+                        #[cfg(feature = "tracing")]
+                        tracing::warn!(error = %_source, "capability source failed");
+                        "source_unavailable".to_owned()
+                    }
                     other => other.code().to_owned(),
                 },
             },
@@ -311,6 +385,28 @@ impl Worker {
             ClientMessage::Watch { scopes } => {
                 for scope in scopes {
                     if self.scopes.contains(&scope) {
+                        continue;
+                    }
+                    if self.scopes.len() >= self.max_scopes {
+                        return self
+                            .send(ServerMessage::Error {
+                                message: "too_many_scopes".to_owned(),
+                            })
+                            .await;
+                    }
+                    if self
+                        .scope_filter
+                        .as_ref()
+                        .is_some_and(|f| !f.allows(&self.subject, &scope))
+                    {
+                        if !self
+                            .send(ServerMessage::Error {
+                                message: "scope_not_allowed".to_owned(),
+                            })
+                            .await
+                        {
+                            return false;
+                        }
                         continue;
                     }
                     self.scopes.push(scope.clone());
@@ -419,6 +515,7 @@ mod tests {
         let options = SessionOptions {
             heartbeat: Some(Duration::from_millis(30)),
             buffer: 8,
+            ..SessionOptions::default()
         };
         let (_control, mut stream) = Session::open(&hub, Subject::anonymous(), Vec::new(), None, options);
         assert!(matches!(next(&mut stream).await, ServerMessage::Hello { .. }));
@@ -448,6 +545,7 @@ mod tests {
         let options = SessionOptions {
             heartbeat: None,
             buffer: 8,
+            ..SessionOptions::default()
         };
         let scope = Resource::new("project", "p1");
         let (_control, mut stream) = Session::open(&hub, Subject::user("alice"), vec![scope], Some(provider), options);
@@ -492,6 +590,7 @@ mod tests {
         let options = SessionOptions {
             heartbeat: None,
             buffer: 8,
+            ..SessionOptions::default()
         };
         let scope = Resource::new("project", "p1");
         let (_control, mut stream) = Session::open(&hub, Subject::user("alice"), vec![scope], Some(provider), options);
@@ -528,6 +627,7 @@ mod tests {
         SessionOptions {
             heartbeat: None,
             buffer: 8,
+            ..SessionOptions::default()
         }
     }
 
@@ -589,5 +689,141 @@ mod tests {
         drop(control);
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(hub.pending_expiries(), 0, "a notice outlived its only session");
+    }
+
+    struct Failing;
+
+    #[async_trait::async_trait]
+    impl crate::provider::GrantLoader for Failing {
+        async fn load(&self, _: &Subject, _: &Resource) -> Result<Vec<Grant>, crate::provider::BoxError> {
+            Err("connection to db.internal:5432 refused".into())
+        }
+    }
+
+    async fn drain_hello(stream: &mut SessionStream) {
+        assert!(matches!(next(stream).await, ServerMessage::Hello { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_watch_past_the_cap_is_refused_and_the_rest_of_the_batch_ignored() {
+        let hub = Hub::new();
+        let options = quiet().with_max_scopes(2);
+        let (control, mut stream) = Session::open(
+            &hub,
+            Subject::user("alice"),
+            Vec::new(),
+            Some(provider(vec![])),
+            options,
+        );
+        drain_hello(&mut stream).await;
+        let scopes = (0..5).map(|i| Resource::new("project", format!("p{i}"))).collect();
+        assert!(control.send(ClientMessage::Watch { scopes }).await);
+        for _ in 0..2 {
+            assert!(matches!(next(&mut stream).await, ServerMessage::Capabilities { .. }));
+        }
+        assert_eq!(
+            next(&mut stream).await,
+            ServerMessage::Error {
+                message: "too_many_scopes".to_owned()
+            }
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), stream.next())
+                .await
+                .is_err(),
+            "the rest of the batch was processed"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_opening_scopes_count_against_the_cap() {
+        let hub = Hub::new();
+        let scopes = (0..5).map(|i| Resource::new("project", format!("p{i}"))).collect();
+        let (_control, mut stream) = Session::open(
+            &hub,
+            Subject::user("alice"),
+            scopes,
+            Some(provider(vec![])),
+            quiet().with_max_scopes(3),
+        );
+        drain_hello(&mut stream).await;
+        for _ in 0..3 {
+            assert!(matches!(next(&mut stream).await, ServerMessage::Capabilities { .. }));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), stream.next())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_scope_filter_gates_the_opening_scopes_and_every_watch() {
+        let hub = Hub::new();
+        let options =
+            quiet().with_scope_filter(|_, scope| scope.primary().is_some_and(|a| a.id.as_deref() != Some("other")));
+        let (control, mut stream) = Session::open(
+            &hub,
+            Subject::user("alice"),
+            vec![Resource::new("org", "other"), Resource::new("org", "mine")],
+            Some(provider(vec![])),
+            options,
+        );
+        drain_hello(&mut stream).await;
+        match next(&mut stream).await {
+            ServerMessage::Capabilities { scope, .. } => assert_eq!(scope, Resource::new("org", "mine")),
+            other => panic!("{other:?}"),
+        }
+        let watch = vec![Resource::new("org", "other"), Resource::new("org", "also-mine")];
+        assert!(control.send(ClientMessage::Watch { scopes: watch }).await);
+        assert_eq!(
+            next(&mut stream).await,
+            ServerMessage::Error {
+                message: "scope_not_allowed".to_owned()
+            }
+        );
+        match next(&mut stream).await {
+            ServerMessage::Capabilities { scope, .. } => assert_eq!(scope, Resource::new("org", "also-mine")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_loader_failure_reaches_the_client_as_a_fixed_code() {
+        let hub = Hub::new();
+        let engine = Arc::new(Engine::builder(view_catalog()).build().unwrap());
+        let failing: Arc<dyn CapabilityProvider> = Arc::new(EngineProvider::new(engine, Failing));
+        let (_control, mut stream) = Session::open(
+            &hub,
+            Subject::user("alice"),
+            vec![Resource::new("project", "p1")],
+            Some(failing),
+            quiet(),
+        );
+        drain_hello(&mut stream).await;
+        assert_eq!(
+            next(&mut stream).await,
+            ServerMessage::Error {
+                message: "source_unavailable".to_owned()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_opened_with_a_min_revision_that_cannot_be_reached_sends_no_set() {
+        let hub = Hub::new();
+        let options = quiet().with_min_revision(Revision::new("t", 5));
+        let (_control, mut stream) = Session::open(
+            &hub,
+            Subject::user("alice"),
+            vec![Resource::new("project", "p1")],
+            Some(provider(vec![])),
+            options,
+        );
+        drain_hello(&mut stream).await;
+        match next(&mut stream).await {
+            ServerMessage::Error { message } => assert_eq!(message, "revision_untracked"),
+            other => panic!("{other:?}"),
+        }
     }
 }

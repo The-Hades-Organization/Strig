@@ -35,7 +35,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, Stream, StreamExt};
-use strig::{Resource, Subject};
+use strig::{Resource, Revision, Subject};
 use strig_sync::{CapabilityProvider, Hub, ServerMessage, Session, SessionOptions};
 
 /// Hub, capability provider and session options shared by the routes.
@@ -80,8 +80,23 @@ impl Realtime {
         Sse::new(stream.map(|message| Ok(to_event(&message))))
     }
 
+    /// Like [`Realtime::sse`], for a client that reconnects asking for `?min_revision=`: no set is sent
+    /// until it comes from data at `min_revision` or later (the client gets the reason code instead).
+    pub fn sse_at_least(
+        &self,
+        subject: Subject,
+        scopes: Vec<Resource>,
+        min_revision: Revision,
+    ) -> Sse<impl Stream<Item = Result<Event, Infallible>> + use<>> {
+        let options = self.options.clone().with_min_revision(min_revision);
+        let (_control, stream) = Session::open(&self.hub, subject, scopes, self.provider.clone(), options);
+        Sse::new(stream.map(|message| Ok(to_event(&message))))
+    }
+
     /// Performs the upgrade and binds the socket to the session. Once connected, the client can send
-    /// `watch`, `unwatch` and `refresh`.
+    /// `watch`, `unwatch` and `refresh`. Lower the frame limit with `WebSocketUpgrade::max_message_size`
+    /// (the default is far larger than any `watch` needs), and cap the scopes with
+    /// [`SessionOptions::with_max_scopes`].
     pub fn websocket(&self, upgrade: WebSocketUpgrade, subject: Subject, scopes: Vec<Resource>) -> Response {
         let realtime = self.clone();
         upgrade

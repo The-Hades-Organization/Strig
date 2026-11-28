@@ -110,6 +110,43 @@ fn from_metadata<'a>(context: &'a AttributeContext, namespace: &str, path: &[Str
     }
 }
 
+/// The roles at `path`: a list of strings or one string. A claim of another shape yields `None`
+/// (no subject); a missing one yields no roles.
+fn roles_from_metadata<'a>(context: &'a AttributeContext, namespace: &str, path: &[String]) -> Option<Vec<&'a str>> {
+    use prost_types::value::Kind;
+
+    let Some(fields) = context
+        .metadata_context
+        .as_ref()
+        .and_then(|m| m.filter_metadata.get(namespace))
+        .map(|s| &s.fields)
+    else {
+        return Some(Vec::new());
+    };
+    let mut fields = fields;
+    let (last, parents) = path.split_last()?;
+    for step in parents {
+        match fields.get(step).and_then(|v| v.kind.as_ref()) {
+            Some(Kind::StructValue(inner)) => fields = &inner.fields,
+            None => return Some(Vec::new()),
+            Some(_) => return None,
+        }
+    }
+    match fields.get(last).and_then(|v| v.kind.as_ref()) {
+        None | Some(Kind::NullValue(_)) => Some(Vec::new()),
+        Some(Kind::StringValue(text)) => Some(identity(text).into_iter().collect()),
+        Some(Kind::ListValue(list)) => list
+            .values
+            .iter()
+            .map(|value| match value.kind.as_ref() {
+                Some(Kind::StringValue(text)) => identity(text),
+                _ => None,
+            })
+            .collect(),
+        Some(_) => None,
+    }
+}
+
 fn subject_of(config: &EnvoyConfig, context: &AttributeContext, http: &HttpRequest) -> Option<Subject> {
     let id = config.subject_sources.iter().find_map(|source| {
         let raw = match source {
@@ -119,7 +156,16 @@ fn subject_of(config: &EnvoyConfig, context: &AttributeContext, http: &HttpReque
         raw.and_then(identity)
     })?;
     let mut subject = Subject::of_kind(config.subject_kind.as_str(), id).with_principal(AUTHENTICATED);
-    if let Some(name) = &config.roles_header
+    if let Some((namespace, path)) = &config.roles_metadata {
+        // The metadata is the only source: no claim, no roles, and never the client's header.
+        let roles = roles_from_metadata(context, namespace, path)?;
+        if roles.len() > EnvoyConfig::MAX_ROLES || roles.iter().any(|r| r.len() > EnvoyConfig::MAX_IDENTITY_BYTES) {
+            return None;
+        }
+        for role in roles {
+            subject = subject.with_role(role);
+        }
+    } else if let Some(name) = &config.roles_header
         && let Some(list) = header(http, name.as_str())
     {
         let roles: Vec<&str> = list.split(',').map(str::trim).filter(|role| !role.is_empty()).collect();
