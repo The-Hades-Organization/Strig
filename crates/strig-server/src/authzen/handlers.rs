@@ -118,7 +118,7 @@ fn evaluate(
     explain: bool,
 ) -> Result<DecisionOut, Failure> {
     let subject = config.subject(item.subject)?;
-    let env = map::env(item.context)?;
+    let env = map::env(config, item.context)?;
     if item.action.name.is_empty() {
         return Err(Malformed("the action name is empty").into());
     }
@@ -392,7 +392,7 @@ pub(crate) async fn search_subject(
             let kind = config
                 .open_kind(subject, "the subject type is empty")
                 .map_err(|e| invalid(&e))?;
-            let env = map::env(request.context.as_ref()).map_err(|e| invalid(&e))?;
+            let env = map::env(&config, request.context.as_ref()).map_err(|e| invalid(&e))?;
             let resource = match config.resource(resource) {
                 Ok(resource) => resource,
                 Err(ResourceError::Malformed(error)) => return Err(invalid(&error)),
@@ -448,7 +448,7 @@ pub(crate) async fn search_action(
                 return Err(ApiError::new(ErrorCode::InvalidRequest));
             };
             let subject = config.subject(subject).map_err(|e| invalid(&e))?;
-            let env = map::env(request.context.as_ref()).map_err(|e| invalid(&e))?;
+            let env = map::env(&config, request.context.as_ref()).map_err(|e| invalid(&e))?;
             let resource = match config.resource(resource) {
                 Ok(resource) => resource,
                 Err(ResourceError::Malformed(error)) => return Err(invalid(&error)),
@@ -494,7 +494,7 @@ pub(crate) async fn search_resource(
                 return Err(ApiError::new(ErrorCode::InvalidRequest));
             };
             let subject = config.subject(subject).map_err(|e| invalid(&e))?;
-            let env = map::env(request.context.as_ref()).map_err(|e| invalid(&e))?;
+            let env = map::env(&config, request.context.as_ref()).map_err(|e| invalid(&e))?;
             let kind = config
                 .open_kind(resource, "the resource type is empty")
                 .map_err(|e| invalid(&e))?;
