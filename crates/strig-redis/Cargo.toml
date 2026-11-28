@@ -1,6 +1,7 @@
 [package]
 name = "strig-redis"
-description = "Redis pub/sub transport for the Strig change hub."
+description = "Redis pub/sub transport for the Strig change hub. Part of Strig, the RBAC, ABAC and ReBAC authorization library."
+documentation = "https://docs.rs/strig-redis"
 keywords = ["authorization", "redis", "pubsub", "realtime"]
 categories = ["authentication"]
 readme = "../../README.md"

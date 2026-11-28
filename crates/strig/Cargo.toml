@@ -1,8 +1,9 @@
 [package]
 name = "strig"
-description = "Extensible authorization engine: permission catalog, RBAC, ABAC and ReBAC in one decision, with governance and auditing of changes."
+description = "Authorization library for Rust: RBAC, ABAC and ReBAC in one decision engine, with governance and audit. Also for Node, Bun, browser, Python, Go and JVM."
+documentation = "https://docs.rs/strig"
 keywords = ["authorization", "rbac", "abac", "rebac", "permissions"]
-categories = ["authentication"]
+categories = ["authentication", "wasm"]
 readme = "../../README.md"
 version.workspace = true
 edition.workspace = true
