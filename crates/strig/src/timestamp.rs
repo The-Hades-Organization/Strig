@@ -878,9 +878,9 @@ fn chain_is_trusted(
 ) -> Result<()> {
     let mut current = signer;
     let mut visited: Vec<&[u8]> = vec![current.raw];
-    // CA certificates between the signer and the one being considered as issuer.
-    let mut below = 0i64;
-    for _ in 0..MAX_CHAIN {
+    for depth in 0..MAX_CHAIN {
+        // CA certificates between the signer and the one being considered as issuer.
+        let below = depth as i64;
         if !current.valid_at(at) {
             return Err(TimestampError::CertificateNotValid);
         }
@@ -908,7 +908,6 @@ fn chain_is_trusted(
         }
         visited.push(issuer.raw);
         current = issuer;
-        below += 1;
     }
     Err(TimestampError::UntrustedChain)
 }
