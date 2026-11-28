@@ -160,7 +160,9 @@ All bodies are JSON objects; unknown fields are ignored; a missing required fiel
 
 Nested objects in `properties` and `context` become dotted attributes (`device.managed`); arrays must hold scalars. A value
 that cannot be an attribute, or two properties that write the same attribute, is a malformed request: `400` on
-`/evaluation`, and in `/evaluations` a deny for that item with `context.error` (`status` 400).
+`/evaluation`, and in `/evaluations` a deny for that item with `context.error` (`status` 400). So is a request over
+the bounds of `AuthzenConfig`: attribute name (`with_max_attribute_key_bytes`, 256 bytes), number of attributes
+(`with_max_attributes`, 1024) and nesting depth (`with_max_attribute_depth`, 16).
 
 ### Answers
 
@@ -186,7 +188,9 @@ token is stateless and bound to the request: change an entity, the context or th
 
 * **Subject search** answers the parties `who_can_on` names that are of the requested type (`user` for users, the kind for
   `Object` parties), each one confirmed by a real decision. Roles, principals, usersets, wildcards and `anyone` are not
-  subjects of a type: when any is left out, `context.incomplete` is `true`.
+  subjects of a type: when any is left out, `context.incomplete` is `true`. The decision uses a bare name (no roles,
+  principals or attributes), so `context.incomplete` is also `true` when a `deny` depends on a role, a principal or a
+  condition: the page may then list a subject the real decision would refuse.
 * **Resource search** decides every resource the `ResourceCatalog` lists for `resource.type` (at most `max_resources`,
   inside the work budget). Strig does not enumerate resources it was never told about, so without the catalog the route is
   not served and the metadata does not list it.

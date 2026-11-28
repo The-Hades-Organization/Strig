@@ -1044,6 +1044,12 @@ impl Invariant for NoLockout {
 /// subject's id: it refuses the role if any current `allow` grant for them, or for a role they inherit,
 /// grants a forbidden permission, regardless of scope. The other matchers (principal, `any`,
 /// role, relation) do not apply to role assignment.
+///
+/// On a grant, besides a grant to the very same matcher, it also refuses a grant that reaches the
+/// forbidden subject through another matcher: a grant to `any` always, and a grant to a role when the
+/// forbidden subject is a principal (whoever holds the role is not known here, so it fails closed) or a
+/// role that is, or inherits, the granted one. A grant to a relation, or to a principal for a forbidden
+/// user, depends on data the invariant does not see and is not covered.
 pub struct Forbid {
     subject: SubjectMatcher,
     permissions: Vec<String>,
@@ -1083,8 +1089,23 @@ impl Forbid {
             .find(|p| engine.catalog().implies(permission, p))
     }
 
+    /// Whether a grant to `matcher` can reach the forbidden subject.
+    fn reaches(&self, engine: &Engine, matcher: &SubjectMatcher) -> bool {
+        if *matcher == self.subject || matches!(self.subject, SubjectMatcher::Any) {
+            return true;
+        }
+        match (matcher, &self.subject) {
+            (SubjectMatcher::Any, _) => true,
+            (SubjectMatcher::Role { .. }, SubjectMatcher::Principal { .. }) => true,
+            (SubjectMatcher::Role { id: granted }, SubjectMatcher::Role { id: forbidden }) => {
+                engine.roles().expand([forbidden.as_str()]).contains(granted)
+            }
+            _ => false,
+        }
+    }
+
     fn check_grant(&self, engine: &Engine, grant: &Grant) -> Result<(), Violation> {
-        if grant.effect != Effect::Allow || grant.subject != self.subject {
+        if grant.effect != Effect::Allow || !self.reaches(engine, &grant.subject) {
             return Ok(());
         }
         match self.forbidden_by(engine, &grant.permission) {
@@ -1536,7 +1557,9 @@ impl Bypass {
 ///
 /// The actor is evaluated against a synthetic resource built from the grant (target, scope and the
 /// scope of the assignment), with no attributes: a condition on resource attributes does not hold
-/// there, so it also fails closed. With [`NoEscalation::bypass`], whoever holds the bypass permission
+/// there, so it also fails closed. It reads grants only: access an override confers (by role, say) is
+/// not seen, so a change that hands out what an override already allows is judged as if it did not.
+/// With [`NoEscalation::bypass`], whoever holds the bypass permission
 /// is exempt.
 #[derive(Default)]
 pub struct NoEscalation {
@@ -1580,6 +1603,18 @@ impl NoEscalation {
                             }
                             HeldQuestion::Whole => format!("o ator não tem {key} onde a mudança passaria a valer"),
                         },
+                    ));
+                }
+                // The `kind:*` step is a probe, not a resource: an actor whose only grant sits on a real
+                // instance literally named `*` must not pass for holding every instance.
+                if c.grant.target.id.is_none()
+                    && !explanation
+                        .candidates()
+                        .any(|t| t.grant.effect == Effect::Allow && t.grant.target.id.is_none())
+                {
+                    return Err(Violation::new(
+                        self.name_of(),
+                        format!("o ator não tem {key} em toda instância de {}", c.grant.target.kind),
                     ));
                 }
                 let Some(grant) = carried else { continue };

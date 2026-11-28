@@ -678,6 +678,33 @@ impl<'a> Elevations<'a> {
         {
             violations.push(violation);
         }
+        if req.break_glass && req.actor.id.is_some() {
+            // A break-glass is not renewed by its own actor while the previous one stands or waits for
+            // its review. A store that cannot be read refuses.
+            match self.store.list() {
+                Ok(all) => {
+                    let key = req.target.key();
+                    let chained = all.iter().any(|r| {
+                        same_subject(&r.actor, &req.actor)
+                            && r.elevation.as_ref().is_some_and(|info| {
+                                info.break_glass
+                                    && info.target.key() == key
+                                    && (r.elevation_active(review.now) || info.review == Some(ReviewState::Pending))
+                            })
+                    });
+                    if chained {
+                        violations.push(Violation::new(
+                            BREAK_GLASS,
+                            "já há um break-glass ativo ou sem revisão deste ator para o mesmo alvo",
+                        ));
+                    }
+                }
+                Err(e) => violations.push(Violation::new(
+                    BREAK_GLASS,
+                    format!("não foi possível ler os pedidos guardados: {e}"),
+                )),
+            }
+        }
         violations
     }
 
@@ -806,6 +833,7 @@ impl<'a> Elevations<'a> {
                 &approval_rule,
             ));
         }
+        let original = request.clone();
         if !request.is_due(review.now) {
             let mut opened = request.clone();
             opened.mutation = mutation;
@@ -815,7 +843,17 @@ impl<'a> Elevations<'a> {
             self.store.update(opened)?;
         }
         let meta = elevation_meta(review.meta, id, &info);
-        approvals.approve(&Review { meta: &meta, ..*review }, approver, id)
+        let outcome = approvals.approve(&Review { meta: &meta, ..*review }, approver, id);
+        if outcome.is_err() {
+            // A refused approver or change leaves the request as it was filed.
+            if let Ok(Some(stored)) = self.store.get(id)
+                && stored.is_pending()
+                && stored != original
+            {
+                let _ = self.store.update(original);
+            }
+        }
+        outcome
     }
 
     /// `approver` refuses request `id`, with a `reason`: [`Approvals::reject`].
@@ -887,8 +925,13 @@ impl<'a> Elevations<'a> {
         }
         let mutation = match &request.mutation {
             Mutation::Add(grant) => Mutation::Remove { id: grant.id.clone() },
-            Mutation::AssignRole { subject, role } => Mutation::RevokeRole {
-                subject: subject.clone(),
+            // The stored subject is the actor before the elevation, without the role: revoke from the
+            // subject as it is after the assignment, or the governance finds no role to take.
+            Mutation::AssignRole { role, .. } => Mutation::RevokeRole {
+                subject: request
+                    .mutation
+                    .subject_after()
+                    .unwrap_or_else(|| request.actor.clone()),
                 role: role.clone(),
             },
             Mutation::Remove { .. } | Mutation::RevokeRole { .. } => {
@@ -1070,6 +1113,7 @@ impl<'a> Elevations<'a> {
             impact: self.impact,
             subjects: self.subjects,
             distinct_roles: false,
+            elevations: true,
             #[cfg(feature = "audit")]
             call_mode: self.call_mode,
         };

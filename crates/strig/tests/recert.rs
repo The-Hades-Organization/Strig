@@ -722,3 +722,41 @@ fn campaigns_survive_json() {
     let back: Campaign = serde_json::from_str(&json).unwrap();
     assert_eq!(back, campaign);
 }
+
+#[test]
+fn a_reviewer_does_not_review_a_grant_to_any_or_to_a_principal_they_hold() {
+    let mut scene = Scene::new();
+    scene.grants.push(Grant::allow(
+        "everyone-view",
+        SubjectMatcher::Any,
+        "project.view",
+        TargetSelector::exact("project", PROJECT),
+    ));
+    scene.grants.push(Grant::allow(
+        "staff-view",
+        SubjectMatcher::principal("staff"),
+        "project.view",
+        TargetSelector::exact("project", PROJECT),
+    ));
+    let (gov, _log) = audited();
+    let store = MemoryRecertStore::new();
+    let flow = Recertifications::new(&gov, &store);
+    open(&scene, &flow, spec("c1"));
+
+    let reviewer = admin("bia").with_principal("staff");
+    for item in ["grant:everyone-view", "grant:staff-view"] {
+        let error = flow
+            .decide(&scene.review(T0 + 1), &reviewer, "c1", item, RecertDecision::Keep, None)
+            .unwrap_err();
+        assert_eq!(invariants(error), ["recert_self_review"], "{item}");
+    }
+    flow.decide(
+        &scene.review(T0 + 1),
+        &admin("bia"),
+        "c1",
+        "grant:staff-view",
+        RecertDecision::Keep,
+        None,
+    )
+    .expect("a reviewer outside the principal decides it");
+}

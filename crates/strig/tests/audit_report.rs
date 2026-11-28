@@ -116,6 +116,27 @@ fn a_removed_record_is_a_broken_link() {
 }
 
 #[test]
+fn a_trail_must_open_the_chain_unless_a_start_anchor_is_given() {
+    let records = trail();
+    let start = records[0].hash.clone().unwrap();
+    let segment = &records[1..];
+
+    let report = ConformanceReport::build(segment, &Anchors::default());
+    assert!(!report.chain.ok);
+    assert!(!report.is_conforming());
+    assert_eq!(
+        (report.chain.breaks[0].index, report.chain.breaks[0].kind),
+        (0, BreakKind::NotGenesis)
+    );
+
+    let report = ConformanceReport::build(segment, &Anchors::default().start(start));
+    assert!(report.chain.ok);
+    assert!(report.is_conforming());
+
+    assert!(ConformanceReport::build(&records, &Anchors::default()).chain.ok);
+}
+
+#[test]
 fn a_trail_without_hashes_is_unchained() {
     let mut records = trail();
     for record in &mut records {
@@ -184,4 +205,27 @@ fn merkle_proofs_over_the_trail_hand_one_record_to_an_auditor() {
     let earlier = tree.root_at(2).unwrap();
     let consistency = tree.consistency_proof(2).unwrap();
     assert_eq!(merkle::verify_consistency(2, 3, &earlier, &root, &consistency), Ok(()));
+}
+
+#[test]
+fn a_line_that_is_not_the_canonical_form_is_a_break() {
+    let records = trail();
+    let lines: Vec<String> = records.iter().map(|r| serde_json::to_string(r).unwrap()).collect();
+    let canonical = lines.join("\n");
+    assert!(ConformanceReport::from_json_lines(&canonical, &Anchors::default()).is_conforming());
+    assert_eq!(strig::audit::verify_json_lines(&canonical), Ok(()));
+
+    let mut padded = lines.clone();
+    padded[1] = padded[1].replacen('{', r#"{"added_by":"someone","#, 1);
+    let padded = padded.join("\n");
+    let report = ConformanceReport::from_json_lines(&padded, &Anchors::default());
+    assert!(!report.is_conforming());
+    assert_eq!(
+        (report.chain.breaks[0].index, report.chain.breaks[0].kind),
+        (1, BreakKind::NonCanonical)
+    );
+    assert_eq!(
+        strig::audit::verify_json_lines(&padded),
+        Err(strig::ChainError::NonCanonical { index: 1 })
+    );
 }

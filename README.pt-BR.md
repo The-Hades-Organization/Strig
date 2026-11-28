@@ -194,7 +194,7 @@ Horário comercial é local, então `time_between` e `weekday_in` aceitam um fus
 
 Guarde tuplas `object#relation@subject` num `TupleStore` e descreva cada tipo num `RelationSchema` com `This`, `Computed`, `TupleToUserset`, `Union`, `Intersection` e `Exclusion`. `user:*` vale para todo usuário.
 
-Um grant com `SubjectMatcher::relation("editor")` vale para quem tem `editor` no degrau em que o alvo dele corresponde. A busca para em `max_relation_depth` (32 por padrão) e corta ciclos.
+Um grant com `SubjectMatcher::relation("editor")` vale para quem tem `editor` no degrau em que o alvo dele corresponde. A busca para em `max_relation_depth` (32 por padrão) e corta ciclos. Cada `(objeto, relação)` é avaliado uma vez por checagem, e uma checagem que precise de mais de `max_relation_nodes` nós (10000 por padrão, `EngineBuilder::max_relation_nodes`) não é decidida: o grant não vale, como quando a profundidade estoura.
 
 ## Governança
 
@@ -223,7 +223,7 @@ governance.apply_with(&engine, &actor, &current, &change, None, &request_meta)?;
 let bob = change.subject_after().expect("role change"); // persista os papéis do bob
 ```
 
-`Forbid` só se aplica a uma atribuição de papel quando ela é para um usuário, e ignora o escopo. Escreva sua própria regra implementando `Invariant`. A lista de invariantes também pode vir de JSON (`InvariantSpec`).
+`Forbid` só se aplica a uma atribuição de papel quando ela é para um usuário, e ignora o escopo. Num grant ele recusa o mesmo matcher e também um grant a `any`, ou a um papel quando o sujeito proibido é um principal (ou um papel que é ou herda esse); um grant a uma relação não é coberto. Escreva sua própria regra implementando `Invariant`. A lista de invariantes também pode vir de JSON (`InvariantSpec`).
 
 ### Aprovar uma mudança antes de aplicar
 
@@ -318,7 +318,7 @@ flow.revoke(&review, &ana, "e1", Some("terminei"))?; // antes do prazo, pelo ato
 - **Aprovação.** `approve` é o `Approvals::approve` com a janela abrindo no instante da aprovação: a elevação vira um grant allow `elevation:<id>` ou uma atribuição de papel com `valid_from` e `valid_until`, e o motor a descarta no instante, sem job. O autor nunca aprova o próprio pedido, as invariantes rodam de novo sobre `current` e o impacto (`with_impact`) fica no pedido, como em qualquer mudança. Uma política que apertou depois do pedido recusa a aprovação que passaria do novo máximo. Prazo além do máximo, justificativa ausente e papel ou permissão que a política não lista são recusados no pedido.
 - **Limite.** `limited_to(alvo, escopo)` é o alvo e o escopo mais largos que a regra cobre: um pedido, e a aprovação dele, para algo mais largo é recusado com a violação `elevation_limit`. Um alvo é igual ou mais estreito quando tem o mesmo tipo e, se o limite nomeia um id, o mesmo id; um pedido sem escopo é mais largo que um limite que tem escopo. Regra com break-glass exige o limite e recusa break-glass sem ele; regra sem break-glass segue valendo sem limite.
 - **Break-glass.** `ElevationRequest::break_glass()` só vale onde a regra tem `allowing_break_glass` e `limited_to`, com máximo próprio e mais curto e uma justificativa. O ator o aprova sozinho: vale na hora, marcado como `break_glass` e com a revisão `pending`. Exige auditor em `forensic`, e seus registros são gravados com `FailMode::Closed` seja qual for a chamada, a permissão ou o auditor: se o sink falha, a elevação é negada. Outro ator que tenha a permissão de aprovador fecha a revisão com `close_review` (registro `elevation_review`, também forensic e fechado); `pending_reviews()` lista o que está aberto. O ator não fecha a própria.
-- **Revogação e renovação.** `revoke` tira o grant ou o papel pela governança e guarda a `Revocation` no pedido. Renovar é um novo pedido.
+- **Revogação e renovação.** `revoke` tira o grant ou o papel pela governança e guarda a `Revocation` no pedido. Renovar é um novo pedido; um break-glass não é renovado pelo próprio ator enquanto o anterior para o mesmo alvo está em vigor ou espera a revisão. Uma elevação de papel é retirada do sujeito como ele fica depois da atribuição. `Approvals` recusa um pedido que carrega elevação (`elevation_policy`): decida-o com `Elevations`.
 - **Onde fica.** A elevação é o campo `elevation` do `PendingRequest`, então os stores não mudam de esquema. Um pedido já decidido recebe a revogação ou a revisão por `PendingStore::annotate` (a decisão não é tocada); implemente-o no seu store, o padrão recusa. `Elevations::active(now)` lista o que está em vigor.
 - **Tempo real.** No `strig-sync`, `hub.elevation_approved(&request, now)` publica o `Change` da elevação e agenda o aviso de expiração em `valid_until` (o mesmo mecanismo das janelas que o `CapabilityCache` acompanha); `hub.elevation_revoked(&request)` publica a revogação.
 - **Escolhas a conhecer.** A revogação é julgada pelas invariantes como quem revoga, então uma invariante como `NoSelfManagement` pode recusar a auto-revogação. Um pedido para papel ou permissão que a política não lista é tentativa de escalada: é recusado com a violação `not_in_policy` e auditado (`mutation_propose`, resultado `rejected`, `refusal: not_in_policy` nos metadados) no nível do auditor, sem precisar de regra; um sink que falha em modo `closed` vira recusa por `audit`. Um `revoke` recusado sobre um pedido que não é elevação, não está aprovado, já foi revogado ou já terminou não deixa registro. O `annotate` roda depois de o grant ser aplicado: se falhar, o grant já saiu e o pedido fica sem a marca, então o chamador guarda os grants que recebeu.
@@ -359,7 +359,7 @@ let governance = Governance::new().with(SeparationOfDuties::new());
 criaria um acúmulo que não existia, seja qual for o caminho até o membro: papel direto, herdado (`RoleGraph`), grant ou
 elevação temporária. A `Violation` nomeia o conjunto e os dois lados. Remover e revogar nunca criam conflito, então um
 conjunto já violado sempre pode ser consertado; um `deny` nunca é lido como tirar um membro. `with_subjects` acrescenta
-sujeitos contra cujas posses um grant adicionado também é julgado. O `Impact` lista em `separation` os conflitos que a
+sujeitos contra cujas posses um grant adicionado também é julgado, e `with_source` lê de um `SubjectSource` o usuário que o grant nomeia (com os papéis de agora), recusando o grant se não conseguir; `strict()` recusa um membro de conjunto de permissões para um usuário que ele não consegue ler. O `Impact` lista em `separation` os conflitos que a
 mudança criaria, com o invariante ligado ou não, e o `strig lint` aponta os conjuntos já violados (`L009`).
 
 **Dinâmica.** Uma regra `conflicting_actions` diz que quem fez uma ação `first` em um recurso não faz uma ação `then`
@@ -486,9 +486,9 @@ Os números são conferidos: os testes `estimates_match_reference_records` e `de
 
 ### Cadeia de hash
 
-No nível `forensic`, cada registro leva o hash do anterior. `audit::verify_chain` detecta um registro editado ou removido, e `Auditor::resume_chain` continua a cadeia depois de um reinício.
+No nível `forensic`, cada registro leva o hash do anterior. `audit::verify_chain` detecta um registro editado ou removido (inclusive no começo: o primeiro registro precisa abrir a cadeia, a menos que você confira com uma âncora de início, veja abaixo), e `Auditor::resume_chain` continua a cadeia depois de um reinício.
 
-Os bytes exatos de um registro e o cálculo do hash, com um vetor de teste que outra linguagem consegue reproduzir, estão em [docs/audit-format.md](docs/audit-format.md) (em inglês). A mesma página explica como pegar só os registros e encadear no seu próprio log, e como ancorar a cabeça da cadeia fora (`Auditor::chain_head`, depois `verify_chain_anchored(&records, start, head)`), que é o que pega registros cortados do fim.
+Os bytes exatos de um registro e o cálculo do hash, com um vetor de teste que outra linguagem consegue reproduzir, estão em [docs/audit-format.md](docs/audit-format.md) (em inglês). A mesma página explica como pegar só os registros e encadear no seu próprio log, e como ancorar a cabeça da cadeia fora (`Auditor::chain_head`, depois `verify_chain_anchored(&records, start, head)`), que é o que pega registros cortados do fim. Uma trilha que não começa no início da cadeia é conferida com a âncora de início (`verify_chain_anchored(&records, Some(start), head)`, `--anchor-start` no relatório).
 
 ### Verificável por terceiros
 
@@ -794,7 +794,7 @@ if client.check(&request).await.is_allowed() {
 
 ### AuthZEN
 
-`DecisionServer::new(source).with_authzen(AuthzenConfig::default())` serve também a [Authorization API 1.0 da OpenID AuthZEN](https://openid.net/specs/authorization-api-1_0.html) (Final, janeiro de 2026) ao lado do `/v1`, para que gateways e plataformas que falam o padrão consultem o Strig sem adaptador: `POST /access/v1/evaluation`, `/access/v1/evaluations` (com os três `evaluations_semantic`), `/access/v1/search/subject`, `/access/v1/search/action`, `/access/v1/search/resource` (com um `ResourceCatalog`) e `GET /.well-known/authzen-configuration` (com um issuer). As `subject.properties` viram atributos, com as propriedades `roles` e `principals` para papéis e principals; os passos mais amplos do caminho do recurso vêm de uma propriedade `path` ou de um `PathResolver` do servidor; `context` é o `env`. Falha fechado como o `/v1`: pedido malformado é `400`, permissão fora do catálogo é `{"decision": false}` e servidor que não consegue decidir responde `500`. O mapeamento e o que ficou de fora estão em [`crates/strig-server/API.md`](crates/strig-server/API.md#authzen-authorization-api).
+`DecisionServer::new(source).with_authzen(AuthzenConfig::default())` serve também a [Authorization API 1.0 da OpenID AuthZEN](https://openid.net/specs/authorization-api-1_0.html) (Final, janeiro de 2026) ao lado do `/v1`, para que gateways e plataformas que falam o padrão consultem o Strig sem adaptador: `POST /access/v1/evaluation`, `/access/v1/evaluations` (com os três `evaluations_semantic`), `/access/v1/search/subject`, `/access/v1/search/action`, `/access/v1/search/resource` (com um `ResourceCatalog`) e `GET /.well-known/authzen-configuration` (com um issuer). As `subject.properties` viram atributos, com as propriedades `roles` e `principals` para papéis e principals; os passos mais amplos do caminho do recurso vêm de uma propriedade `path` ou de um `PathResolver` do servidor; `context` é o `env`. Falha fechado como o `/v1`: pedido malformado é `400` (também o que passa dos limites de `with_max_attribute_key_bytes`, `with_max_attributes` e `with_max_attribute_depth`: 256 bytes, 1024 e 16 por padrão), permissão fora do catálogo é `{"decision": false}` e servidor que não consegue decidir responde `500`. O mapeamento e o que ficou de fora estão em [`crates/strig-server/API.md`](crates/strig-server/API.md#authzen-authorization-api).
 
 ```rust
 let config = AuthzenConfig::default()

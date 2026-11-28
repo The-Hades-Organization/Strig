@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use serde::Serialize;
 use serde_json::{Value as Json_, json};
-use strig::{AUTHENTICATED, Reason, Subject, SubjectRef};
+use strig::{AUTHENTICATED, Effect, Reason, Subject, SubjectMatcher, SubjectRef};
 
 use super::map::{self, Malformed, ResourceError};
 use super::wire::{
@@ -118,7 +118,7 @@ fn evaluate(
     explain: bool,
 ) -> Result<DecisionOut, Failure> {
     let subject = config.subject(item.subject)?;
-    let env = map::env(item.context)?;
+    let env = map::env(config, item.context)?;
     if item.action.name.is_empty() {
         return Err(Malformed("the action name is empty").into());
     }
@@ -392,7 +392,7 @@ pub(crate) async fn search_subject(
             let kind = config
                 .open_kind(subject, "the subject type is empty")
                 .map_err(|e| invalid(&e))?;
-            let env = map::env(request.context.as_ref()).map_err(|e| invalid(&e))?;
+            let env = map::env(&config, request.context.as_ref()).map_err(|e| invalid(&e))?;
             let resource = match config.resource(resource) {
                 Ok(resource) => resource,
                 Err(ResourceError::Malformed(error)) => return Err(invalid(&error)),
@@ -428,7 +428,15 @@ pub(crate) async fn search_subject(
                     });
                 }
             }
-            Ok(paging.page(results, left_out.then(incomplete)))
+            // A bare name has no roles, principals or attributes: a deny that depends on them
+            // cannot be settled here, so the page says it may list more than the real answer.
+            let unsettled_deny = snapshot.grants.iter().any(|grant| {
+                grant.effect == Effect::Deny
+                    && (grant.condition.is_some()
+                        || !matches!(&grant.subject, SubjectMatcher::User { .. } | SubjectMatcher::Any)
+                            && !matches!(&grant.subject, SubjectMatcher::Principal { name } if name == AUTHENTICATED))
+            });
+            Ok(paging.page(results, (left_out || unsettled_deny).then(incomplete)))
         })
         .await
 }
@@ -448,7 +456,7 @@ pub(crate) async fn search_action(
                 return Err(ApiError::new(ErrorCode::InvalidRequest));
             };
             let subject = config.subject(subject).map_err(|e| invalid(&e))?;
-            let env = map::env(request.context.as_ref()).map_err(|e| invalid(&e))?;
+            let env = map::env(&config, request.context.as_ref()).map_err(|e| invalid(&e))?;
             let resource = match config.resource(resource) {
                 Ok(resource) => resource,
                 Err(ResourceError::Malformed(error)) => return Err(invalid(&error)),
@@ -494,7 +502,7 @@ pub(crate) async fn search_resource(
                 return Err(ApiError::new(ErrorCode::InvalidRequest));
             };
             let subject = config.subject(subject).map_err(|e| invalid(&e))?;
-            let env = map::env(request.context.as_ref()).map_err(|e| invalid(&e))?;
+            let env = map::env(&config, request.context.as_ref()).map_err(|e| invalid(&e))?;
             let kind = config
                 .open_kind(resource, "the resource type is empty")
                 .map_err(|e| invalid(&e))?;
