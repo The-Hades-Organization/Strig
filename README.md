@@ -13,7 +13,7 @@
 
 **English** · [Português (Brasil)](README.pt-BR.md)
 
-Strig is an authorization library for Rust. You declare a permission catalog, hand the engine your grants, and ask whether a subject may do something to a resource. RBAC, ABAC and ReBAC are evaluated over the same grants. Changes to grants go through governance rules, are audited, and can be pushed in real time to other instances and to the browser.
+Strig is an authorization library for Rust, Node, Bun, the browser, Python, Go and the JVM, with one decision engine for RBAC, ABAC and ReBAC. You declare a permission catalog, hand the engine your grants, and ask whether a subject may do something to a resource. RBAC, ABAC and ReBAC are evaluated over the same grants. Changes to grants go through governance rules, are audited, and can be pushed in real time to other instances and to the browser.
 
 The core does no IO, needs no async runtime and compiles to WebAssembly. Real time, transports and the JavaScript bindings are separate, optional crates.
 

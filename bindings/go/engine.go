@@ -1,6 +1,3 @@
-// Package strig is the Go binding of the Strig authorization engine. It runs the same engine
-// compiled to WebAssembly on wazero (pure Go, no cgo), with the same JSON spec, the same
-// decisions and the same error codes as the Rust, JavaScript and Python APIs.
 package strig
 
 import (

@@ -8,16 +8,24 @@
   <version>0.10.0</version>
   <packaging>jar</packaging>
   <name>Strig</name>
-  <description>JVM binding of the Strig authorization engine: the same engine compiled to WebAssembly, run on Chicory (pure JVM, no native code).</description>
-  <url>https://github.com/The-Hades-Organization/Strig</url>
+  <description>Authorization library for the JVM: RBAC, ABAC and ReBAC in one decision engine, compiled to WebAssembly and run on Chicory (pure JVM, no native code).</description>
+  <url>https://strig.vercel.app</url>
   <licenses>
     <license>
       <name>MIT</name>
       <url>https://opensource.org/licenses/MIT</url>
     </license>
   </licenses>
+  <developers>
+    <developer>
+      <name>Hadson Ramalho</name>
+      <url>https://github.com/HadsonRamalho</url>
+    </developer>
+  </developers>
   <scm>
     <url>https://github.com/The-Hades-Organization/Strig</url>
+    <connection>scm:git:https://github.com/The-Hades-Organization/Strig.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/The-Hades-Organization/Strig.git</developerConnection>
   </scm>
 
   <properties>
