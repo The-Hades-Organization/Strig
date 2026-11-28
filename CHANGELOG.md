@@ -4,9 +4,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-11-28
+
+The public API is frozen from this release candidate: only a major version breaks it from here on. `1.0.0` is published after four weeks without an API change. The candidate goes to npm under the `next` tag and to GitHub as a pre-release; `latest` stays on 0.10.0.
+
 ### Added
 
 - Public API freeze for 1.0. CI gains `cargo semver-checks` for the published library crates (against the last release on crates.io), a snapshot of every published `.d.ts` (`crates/strig-node/js/api/strig.d.ts.snap`) and of the Python stubs (`crates/strig-python/api/strig.pyi.snap`), and frozen fixtures for the policy JSON (`DSL_SCHEMA` 5, text to JSON to text for each syntax), the audit record and chain hash, the sync protocol version 2 (one file per message) and the `strig-server` wire. `strig::audit::AUDIT_FORMAT` and `strig::dsl::DSL_SCHEMA` are public constants. `dsl.run_tests` is in the `__all__` of the Python package. `docs/versioning.md` states the promise from 1.0, the closed `errorCode` lists per surface, and which crates are not public API (`strig-node`, `strig-inspect`, `strig-lsp`). The `semver` job runs with `--release-type major` while the workspace version is `0.x` (the pre-1.0 window: it reports but does not fail on a declared break) and infers the release type from the version from `1.0.0-rc.1`, reading `Cargo.toml`. Update the fixtures with `STRIG_UPDATE_FROZEN=1`, the snapshots with `--update` (see versioning.md).
+
+### Changed
+
+- The release workflow publishes a version with a pre-release suffix (`1.0.0-rc.1`) to npm with `--tag next` (the platform packages and the main package) and creates the GitHub release with `--prerelease`, so a release candidate never becomes `latest`.
+- `SECURITY.md`, `docs/versioning.md` and the READMEs describe the release-candidate window instead of the pre-1.0 one.
 
 ### Breaking
 

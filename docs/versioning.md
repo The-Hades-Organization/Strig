@@ -128,7 +128,7 @@ the larger ones are written out in [migration.md](migration.md).
 - **From 1.0** (`x.y.z`): a major version is the only one that breaks the public API; a minor adds features and
   deprecations; a patch only fixes. Security fixes ship in a patch of every supported line (see
   [SECURITY.md](../SECURITY.md)).
-- A pre-release (`1.0.0-rc.1`) can change until the final version.
+- **Release candidates** (`1.0.0-rc.N`): the API is frozen as described above. Only fixes land between a candidate and the final `1.0.0`; a break found in that window is called out in the changelog and gets a new candidate. A candidate is published under the `next` tag on npm and as a pre-release on GitHub, so `latest` stays on the last stable version.
 
 ## Supported toolchains
 

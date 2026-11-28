@@ -23,7 +23,7 @@ What to expect:
 
 ## Supported versions
 
-Strig is pre-1.0: only the latest minor release (`0.y`) receives security fixes, as a patch release. A fix can come
+Strig is in the `1.0.0-rc` window: until `1.0.0`, only the latest minor release (`0.y`) and the latest release candidate receive security fixes, as a patch release. A fix can come
 with a breaking change when keeping the old behaviour would be unsafe; the release notes say so
 ([versioning.md](docs/versioning.md)). From 1.0, fixes ship in a patch of the latest minor and of the last minor of the
 previous major, for 12 months after the new major.

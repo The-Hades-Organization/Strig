@@ -232,10 +232,15 @@ jobs:
           cat notes.md
       - name: Create the release or refresh its assets
         run: |
+          # A version with a hyphen (1.0.0-rc.1) is a pre-release: it never becomes the latest release.
+          case "$TAG" in
+            *-*) channel="--prerelease" ;;
+            *) channel="" ;;
+          esac
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --verify-tag
+            gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --verify-tag $channel
           fi
 
   npm:
@@ -293,6 +298,12 @@ jobs:
         working-directory: crates/strig-node/js
         run: |
           version="$(node -p "require('./package.json').version")"
+          # A version with a hyphen (1.0.0-rc.1) is a pre-release: publish it under `next` so `latest` stays on the
+          # last stable version.
+          case "$version" in
+            *-*) npm_tag="next" ;;
+            *) npm_tag="latest" ;;
+          esac
           for dir in platforms/*/; do
             name="$(node -p "require('./$dir/package.json').name")"
             # A rerun after a partial publish skips what is already out.
@@ -300,12 +311,12 @@ jobs:
               echo "$name@$version is already on npm"
               continue
             fi
-            (cd "$dir" && npm publish --provenance --access public)
+            (cd "$dir" && npm publish --provenance --access public --tag "$npm_tag")
           done
           if npm view "@the-hades-organization/strig@$version" version >/dev/null 2>&1; then
             echo "main package $version is already on npm"
           else
-            npm publish --provenance --access public
+            npm publish --provenance --access public --tag "$npm_tag"
           fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
