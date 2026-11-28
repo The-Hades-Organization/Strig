@@ -373,6 +373,12 @@ export interface PermissionClientOptions {
      * later. Until they are, every decision is a deny (fail closed). Raise it with `requireRevision`.
      */
     minRevision?: string;
+    /**
+     * Drops a connection that has been silent this long (the server's `ping` counts) and reconnects,
+     * so a half-open socket cannot hold revocations back for ever. Default 60000 (about 2.4 times the
+     * server's default 25 s heartbeat); `0` turns it off. Set it above your server's heartbeat.
+     */
+    idleTimeoutMs?: number;
 }
 type HelloMessage = Extract<ServerMessage, {
     type: 'hello';
@@ -397,7 +403,14 @@ export declare class PermissionClient<P extends string = string> {
     private closed;
     private abort?;
     private socket?;
+    private readonly idleMs;
+    private idleTimer?;
+    private dropSocket?;
+    /** Set when this client ends the connection itself (to watch another scope), so the entries stay. */
+    private restarting;
     constructor(options: PermissionClientOptions);
+    private touch;
+    private restartSse;
     on(type: 'open', listener: (message: HelloMessage) => void): () => void;
     on(type: 'capabilities', listener: (message: CapabilitiesMessage) => void): () => void;
     on(type: 'change', listener: (change: Change) => void): () => void;
@@ -2722,7 +2735,15 @@ export interface SessionOptions {
     revision?: (scope: Resource) => Promise<string | undefined> | string | undefined;
     /** A revision the session must reach before it sends any capabilities (the `min_revision` the client asked for). */
     minRevision?: string;
+    /** Most scopes the session watches, counting the ones it opened with. A `watch` past it gets `too_many_scopes`. Default 256. */
+    maxScopes?: number;
+    /** Authorizes the scopes of the session: refused ones are dropped on open and answered `scope_not_allowed` on `watch`. Without it every scope is accepted. */
+    scopeFilter?: (subject: Subject, scope: Resource) => boolean;
+    /** Receives the detail of a provider failure; the client only gets `source_unavailable`. */
+    onError?: (error: unknown) => void;
 }
+/** Default of `SessionOptions.maxScopes`. */
+export declare const DEFAULT_MAX_SCOPES = 256;
 export interface Session {
     ready: Promise<void>;
     handle(message: string | ClientMessage): Promise<void>;
@@ -2750,7 +2771,7 @@ export declare class Hub {
  * Sessão de um cliente. `send` recebe cada mensagem do servidor (objeto). Para WebSocket, repasse
  * o texto recebido em `handle`.
  */
-export declare function openSession({ hub, subject, scopes, provider, heartbeatMs, revision, minRevision, send, }: SessionOptions & {
+export declare function openSession({ hub, subject, scopes, provider, heartbeatMs, revision, minRevision, maxScopes, scopeFilter, onError, send, }: SessionOptions & {
     send: (message: ServerMessage) => void;
 }): Session;
 /** `Response` de SSE (Bun.serve, Deno, Hono, qualquer runtime com Fetch API). */
