@@ -116,14 +116,41 @@ impl<'de> Deserialize<'de> for Strict {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Strict, A::Error> {
                 let _level = Level::enter()?;
                 let mut fields = Map::new();
-                while let Some((key, Strict(value))) = map.next_entry::<String, Strict>()? {
-                    fields.insert(key, value);
+                // An entry whose value is `undefined` is an absent attribute, exactly as the native binding and
+                // `JSON.stringify` see it; mapping it to `null` would change what a condition decides.
+                while let Some((key, Entry(value))) = map.next_entry::<String, Entry>()? {
+                    if let Some(value) = value {
+                        fields.insert(key, value);
+                    }
                 }
                 Ok(Strict(Value::Object(fields)))
             }
         }
 
-        deserializer.deserialize_any(Walk)
+        // `serde-wasm-bindgen` hands `undefined` and `null` to the visitor as the same unit, so the raw value is
+        // taken first. A bare `undefined` is refused, as in the native binding.
+        let raw: JsValue = serde_wasm_bindgen::preserve::deserialize(deserializer)?;
+        if raw.is_undefined() {
+            return Err(serde::de::Error::custom("undefined cannot be represented as JSON"));
+        }
+        serde_wasm_bindgen::Deserializer::from(raw)
+            .deserialize_any(Walk)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// The value of an object entry: `None` when it is `undefined`, so the entry is dropped.
+struct Entry(Option<Value>);
+
+impl<'de> Deserialize<'de> for Entry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw: JsValue = serde_wasm_bindgen::preserve::deserialize(deserializer)?;
+        if raw.is_undefined() {
+            return Ok(Entry(None));
+        }
+        Strict::deserialize(serde_wasm_bindgen::Deserializer::from(raw))
+            .map(|strict| Entry(Some(strict.0)))
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -239,7 +266,11 @@ impl WasmContext {
 }
 
 /// A JavaScript function the engine calls back, synchronously, from inside a call of the host.
-struct WasmFn(js_sys::Function);
+struct WasmFn {
+    function: js_sys::Function,
+    /// Set for the audit sink: it must have finished writing when it returns, so a Promise is a refusal.
+    sync_only: bool,
+}
 
 // SAFETY: wasm32 here is single-threaded; the function is never touched from another thread.
 unsafe impl Send for WasmFn {}
@@ -252,10 +283,25 @@ fn thrown(error: JsValue) -> String {
     }
 }
 
+/// A Promise or any object with a callable `then`: a result that is not there yet, so it cannot count as done.
+fn is_thenable(answer: &JsValue) -> bool {
+    if !answer.is_object() {
+        return false;
+    }
+    // A `then` that cannot be read is treated as one: the value is not trusted as a finished write.
+    match js_sys::Reflect::get(answer, &JsValue::from_str("then")) {
+        Ok(then) => then.is_function(),
+        Err(_) => true,
+    }
+}
+
 impl HostFn for WasmFn {
     fn call(&self, arg: Value) -> Result<Value, String> {
         let arg = to_js(&arg).map_err(thrown)?;
-        let answer = self.0.call1(&JsValue::UNDEFINED, &arg).map_err(thrown)?;
+        let answer = self.function.call1(&JsValue::UNDEFINED, &arg).map_err(thrown)?;
+        if self.sync_only && is_thenable(&answer) {
+            return Err("the function must be synchronous; it returned a Promise".to_string());
+        }
         if answer.is_undefined() {
             return Ok(Value::Null);
         }
@@ -263,10 +309,10 @@ impl HostFn for WasmFn {
     }
 }
 
-fn host_fn(what: &str, value: JsValue) -> Result<Arc<dyn HostFn>, JsFailure> {
+fn host_fn(what: &str, value: JsValue, sync_only: bool) -> Result<Arc<dyn HostFn>, JsFailure> {
     value
         .dyn_into::<js_sys::Function>()
-        .map(|f| Arc::new(WasmFn(f)) as Arc<dyn HostFn>)
+        .map(|function| Arc::new(WasmFn { function, sync_only }) as Arc<dyn HostFn>)
         .map_err(|_| err(BindingError::invalid_argument(what, "esperado uma função")))
 }
 
@@ -299,7 +345,7 @@ fn hooks_of(hooks: &JsValue) -> Result<HostCallbacks, JsFailure> {
     let conditions = field(hooks, "conditions")?;
     if set(&conditions) {
         for (name, f) in entries_of("hooks.conditions", &conditions)? {
-            host.condition(name.clone(), host_fn(&format!("hooks.conditions.{name}"), f)?);
+            host.condition(name.clone(), host_fn(&format!("hooks.conditions.{name}"), f, false)?);
         }
     }
     let overrides = field(hooks, "overrides")?;
@@ -319,27 +365,27 @@ fn hooks_of(hooks: &JsValue) -> Result<HostCallbacks, JsFailure> {
             host.override_rule(
                 name,
                 except,
-                host_fn("hooks.overrides[].evaluate", field(&rule, "evaluate")?)?,
+                host_fn("hooks.overrides[].evaluate", field(&rule, "evaluate")?, false)?,
             );
         }
     }
     let invariants = field(hooks, "invariants")?;
     if set(&invariants) {
         for (name, f) in entries_of("hooks.invariants", &invariants)? {
-            host.invariant(name.clone(), host_fn(&format!("hooks.invariants.{name}"), f)?);
+            host.invariant(name.clone(), host_fn(&format!("hooks.invariants.{name}"), f, false)?);
         }
     }
     let sink = field(hooks, "auditSink")?;
     if set(&sink) {
-        host.audit_sink(host_fn("hooks.auditSink", sink)?);
+        host.audit_sink(host_fn("hooks.auditSink", sink, true)?);
     }
     let redact = field(hooks, "auditRedact")?;
     if set(&redact) {
-        host.audit_redact(host_fn("hooks.auditRedact", redact)?);
+        host.audit_redact(host_fn("hooks.auditRedact", redact, false)?);
     }
     let on_drop = field(hooks, "onAuditDrop")?;
     if set(&on_drop) {
-        host.on_audit_drop(host_fn("hooks.onAuditDrop", on_drop)?);
+        host.on_audit_drop(host_fn("hooks.onAuditDrop", on_drop, false)?);
     }
     let policy = field(hooks, "auditPolicy")?;
     if set(&policy) {

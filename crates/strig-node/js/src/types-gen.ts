@@ -9,7 +9,7 @@ export interface CatalogInput {
   }>;
 }
 
-const quote = (text: string) => `'${text.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n')}'`;
+const quote = (text: string) => `'${text.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`;
 const byKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const sorted = <T>(entries: Array<[string, T]>) => entries.sort(([a], [b]) => byKey(a, b));
 

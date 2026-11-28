@@ -532,7 +532,7 @@ let auditor = Auditor::new(AuditLevel::Forensic, sink)
 
 `with_redactor` masks attributes before the record is hashed and written, so the hash covers the masked version.
 
-In JS the sink is a synchronous function; a throw is a failure of the sink:
+In JS the sink is a synchronous function; a throw is a failure of the sink, and so is returning a Promise (an `async` function): a write still pending cannot count as done, so `closed` mode refuses the change. Write synchronously, or queue the record yourself and fail the sink when the queue is full:
 
 ```js
 const engine = new Engine(spec, {
@@ -1190,7 +1190,7 @@ await load({ wasm }); // once, at boot
 const strig = loaded(); // Strig | undefined
 ```
 
-**Synchronous load, optional.** If you already hold the module, `loadSync({ wasm })` takes a `WebAssembly.Module` or the bytes, fetches nothing and returns the engine. Invalid input throws and leaves nothing loaded. The `.wasm` is not embedded in the bundle by default, and `loadSync` is not the default path:
+**Synchronous load, optional.** If you already hold the module, `loadSync({ wasm })` takes a `WebAssembly.Module` or the bytes, fetches nothing and returns the engine. Invalid input throws and leaves nothing loaded, and so does calling it while a `load()` is still in flight (await that `load()` instead; a second `load()` joins the one in flight). The `.wasm` is not embedded in the bundle by default, and `loadSync` is not the default path:
 
 | Path | Use it when | Cost |
 | --- | --- | --- |

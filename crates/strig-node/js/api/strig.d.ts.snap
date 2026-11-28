@@ -295,7 +295,8 @@ export declare function load(options?: {
 }): Promise<Strig>;
 /**
  * Synchronous load for callers that already hold the module: `WebAssembly.Module` or the bytes. It never fetches.
- * Invalid input throws and leaves nothing loaded. Compiling bytes blocks the thread, and browsers limit synchronous
+ * Invalid input throws and leaves nothing loaded, and so does calling it while `load()` is still in flight (await it
+ * instead: two instances would serve each other's objects). Compiling bytes blocks the thread, and browsers limit synchronous
  * compilation on the main thread; pass a `WebAssembly.Module` compiled elsewhere when the `.wasm` is large.
  */
 export declare function loadSync(options: {
@@ -1728,6 +1729,8 @@ export interface EngineHooks {
   /**
    * Where `apply` and `applyTemplate` write each audit record (the JSON of `audit`), synchronously.
    * A throw is a failure of the sink and applies the failure mode. The record is still returned.
+   * It must have finished writing when it returns: a function that returns a Promise (an `async` one) is refused as a
+   * failure of the sink, since a write that is still pending cannot be counted as done.
    */
   auditSink?: (record: Record<string, unknown>) => void;
   /**
@@ -3139,3 +3142,11 @@ export declare function requirePeer(peer: string, subpath: string, load?: (id: s
  */
 export declare function createAuthorizer<Req = any>(options: AuthorizerOptions<Req>): (request: Req, override?: Override<Req>) => Promise<Outcome>;
 export {};
+
+// ===== well-formed.d.ts =====
+/**
+ * The binding with every function and class that takes values refusing text that is not well-formed. Prototypes are
+ * patched in place (idempotent); the result is a new object. Apply it before `installFastPaths`, so the string fast
+ * path (whose JSON escapes a lone surrogate and is refused by the engine) is not walked a second time.
+ */
+export declare function guardText<T extends object>(binding: T): T;

@@ -15,6 +15,8 @@ const scenarios = [
   'load-wrong-mime',
   'load-bytes',
   'load-after-sync-returns-same',
+  'load-in-flight-then-sync-refused',
+  'load-failed-in-flight-then-sync-works',
   'node-entry',
 ];
 for (const scenario of scenarios) {
