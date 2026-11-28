@@ -100,3 +100,43 @@ mod rebac {
         assert!(start.elapsed().as_secs() < 5);
     }
 }
+
+#[cfg(feature = "dsl")]
+mod dsl {
+    use std::time::{Duration, Instant};
+    use strig::dsl::parse;
+
+    fn permission(key: &str, implied_by: Option<&str>) -> String {
+        let implied = implied_by.map(|p| format!("  implied_by = [{p}]\n")).unwrap_or_default();
+        format!("\npermission {key} {{\n  targets = [project]\n{implied}}}\n")
+    }
+
+    /// A chain deeper than a small thread stack could follow recursively, parsed off the main thread.
+    #[test]
+    fn a_long_implied_by_chain_is_validated_without_overflowing() {
+        let handle = std::thread::Builder::new()
+            .stack_size(192 * 1024)
+            .spawn(|| {
+                let mut text = String::from("language blocks\n\ntarget_kinds = [project]\n");
+                for i in 0..2_000 {
+                    text.push_str(&permission(&format!("p.k{i}"), Some(&format!("p.k{}", i + 1))));
+                }
+                text.push_str(&permission("p.k2000", None));
+                assert!(parse("chain.strig", &text).is_ok());
+            })
+            .unwrap();
+        handle.join().expect("no overflow");
+    }
+
+    #[test]
+    fn many_unknown_references_validate_in_bounded_time() {
+        let mut text = String::from("language blocks\n\ntarget_kinds = [project]\n");
+        for i in 0..8_000 {
+            text.push_str(&permission(&format!("p.k{i}"), Some(&format!("p.ghost{i}"))));
+        }
+        let start = Instant::now();
+        let result = parse("ghosts.strig", &text);
+        assert!(result.is_err());
+        assert!(start.elapsed() < Duration::from_secs(10), "took {:?}", start.elapsed());
+    }
+}
