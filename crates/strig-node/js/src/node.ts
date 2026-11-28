@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { makeDsl, type DslBinding } from './dsl.js';
 import { installFastPaths } from './fast.js';
+import { guardWasm } from './wasm-guard.js';
 import type { Strig } from './index.js';
 
 type Backend = 'auto' | 'native' | 'wasm';
@@ -34,7 +35,7 @@ function wrap(mod: Binding, backend: 'native' | 'wasm'): Strig {
 async function loadWasm(): Promise<Strig> {
   const glue = await import('../wasm/strig.js');
   glue.initSync({ module: readFileSync(new URL('../wasm/strig_bg.wasm', import.meta.url)) });
-  return wrap(glue as unknown as Binding, 'wasm');
+  return wrap(guardWasm(glue) as unknown as Binding, 'wasm');
 }
 
 function remember(strig: Strig): Strig {

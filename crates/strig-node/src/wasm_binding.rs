@@ -23,6 +23,36 @@ fn err(error: BindingError) -> JsFailure {
 /// `now`, apagaria o instante).
 struct Strict(Value);
 
+/// How deep a JavaScript value may nest, the same bound `serde_json` applies to text. The conversion recurses
+/// through the host on every level, so an unbounded one can overflow the JavaScript stack in the middle of wasm
+/// frames; refusing here keeps it an ordinary `INVALID_ARGUMENT`.
+const MAX_DEPTH: usize = 128;
+
+thread_local! {
+    static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One level of nesting entered; leaving it (also on an error) gives it back.
+struct Level;
+
+impl Level {
+    fn enter<E: serde::de::Error>() -> Result<Level, E> {
+        DEPTH.with(|depth| {
+            if depth.get() >= MAX_DEPTH {
+                return Err(E::custom("Exceeded maximum JSON nesting depth"));
+            }
+            depth.set(depth.get() + 1);
+            Ok(Level)
+        })
+    }
+}
+
+impl Drop for Level {
+    fn drop(&mut self) {
+        DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
 impl<'de> Deserialize<'de> for Strict {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Walk;
@@ -75,6 +105,7 @@ impl<'de> Deserialize<'de> for Strict {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Strict, A::Error> {
+                let _level = Level::enter()?;
                 let mut items = Vec::new();
                 while let Some(Strict(item)) = seq.next_element()? {
                     items.push(item);
@@ -83,6 +114,7 @@ impl<'de> Deserialize<'de> for Strict {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Strict, A::Error> {
+                let _level = Level::enter()?;
                 let mut fields = Map::new();
                 while let Some((key, Strict(value))) = map.next_entry::<String, Strict>()? {
                     fields.insert(key, value);

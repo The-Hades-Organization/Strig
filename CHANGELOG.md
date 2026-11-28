@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- Hardening of the HTTP route table and the bindings. The Fastify table (and Nest on Fastify) decides on the route the router resolved, so router options no longer change which rule applies, and a request with no resolved route is denied (it was matched on its raw URL and got a 404 or a looser rule). The Express table (and Nest on Express) refuses a request whose rewritten URL lands on a different rule than the original one. The wasm backend bounds the nesting of the values it converts (128 levels, as for JSON text) and refuses deeper ones with `INVALID_ARGUMENT`, and after a trap or stack overflow the instance fails closed on every call until it is reloaded. The N-API backend turns a Rust panic into an `INTERNAL` error, and a context or exclusive handle that panicked in the middle of a change refuses every later use.
 - Capability sets include the role `deny` grants a subject holds in a narrower scope than the one preloaded, so a set preloaded for an organization decides like the grants it came from for the resources below it. The `CapabilityCache` key now covers the full subject (kind, id, role assignments with scope and window, principals and attributes) and escapes every component, so two subjects no longer share an entry.
 
 ### Breaking
