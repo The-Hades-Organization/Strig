@@ -577,7 +577,9 @@ impl<'a> Certificate<'a> {
                     critical = extension.next()?.content == [0xff];
                 }
                 if critical_extension_is_refused(oid, critical) {
-                    return Err(TimestampError::Malformed("certificate has an unknown critical extension"));
+                    return Err(TimestampError::Malformed(
+                        "certificate has an unknown critical extension",
+                    ));
                 }
                 let value = extension.expect(0x04, "extension value")?.content;
                 if oid == OID_BASIC_CONSTRAINTS {
