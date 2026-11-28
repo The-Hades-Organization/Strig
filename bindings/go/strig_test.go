@@ -1,6 +1,7 @@
 package strig_test
 
 import (
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -81,6 +82,17 @@ func TestCheckDecideExplain(t *testing.T) {
 	many, err := engine.CheckMany(ctx, []any{request("project.view", "p1"), request("project.view", "p2")})
 	if err != nil || len(many) != 2 || !many[0] || many[1] {
 		t.Fatalf("checkMany: %v %v", many, err)
+	}
+}
+
+func TestDecisionReadsThePolicyStamp(t *testing.T) {
+	var d strig.Decision
+	raw := `{"effect":"allow","reason":{"kind":"no_applicable_grant"},"policyHash":"ab","policyVersion":"v7"}`
+	if err := json.Unmarshal([]byte(raw), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.PolicyHash != "ab" || d.PolicyVersion != "v7" || !d.Allowed() {
+		t.Fatalf("stamp not read: %+v", d)
 	}
 }
 

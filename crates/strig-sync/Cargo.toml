@@ -1,6 +1,7 @@
 [package]
 name = "strig-sync"
-description = "Real time for Strig: permission change hub, transport trait, SSE/WebSocket sessions and capability cache."
+description = "Real time for Strig: permission change hub, transport trait, SSE/WebSocket sessions and capability cache. Part of Strig, the RBAC, ABAC and ReBAC authorization library."
+documentation = "https://docs.rs/strig-sync"
 keywords = ["authorization", "realtime", "sse", "websocket", "permissions"]
 categories = ["authentication", "asynchronous"]
 readme = "../../README.md"

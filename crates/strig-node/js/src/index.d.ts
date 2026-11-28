@@ -167,6 +167,10 @@ export interface Decision {
   reason: Reason;
   matched?: string[];
   warnings?: string[];
+  /** Hash of the policy the engine decided with; present when the engine was built with `hooks.policyHash`. */
+  policyHash?: string;
+  /** The application's version of the policy; present when the engine was built with `hooks.policyVersion`. */
+  policyVersion?: string;
 }
 
 export interface Explanation {
@@ -654,6 +658,19 @@ export interface ElevationRule {
   requireJustification?: boolean;
   /** Present when the actor may elevate themselves in an emergency. */
   breakGlass?: { maxDurationMs: number };
+  /**
+   * The widest target and scope the rule covers: a request (and its approval) for a wider one is refused. A rule
+   * with `breakGlass` needs it; without it, break-glass requests are refused.
+   */
+  limit?: ElevationLimit;
+}
+
+/** The widest target and scope of an `ElevationRule`. */
+export interface ElevationLimit {
+  /** For a permission: the target must be this one or narrower. Not read for a role. */
+  target: { kind: string; id?: string };
+  /** The scope must be this one or narrower; a request with no scope is wider. */
+  scope?: { kind: string; id?: string };
 }
 
 export interface ElevationRequest {
@@ -703,7 +720,7 @@ export interface ElevateInput extends ApprovalFlowInput {
  */
 export type ElevateResult = ApprovalAudit &
   (
-    | { ok: true; request: PendingRequest; applied?: boolean; grants?: Grant[]; proposedImpact?: Impact }
+    | { ok: true; request: PendingRequest; applied?: boolean; grants?: Grant[]; roleDelta?: RoleDelta; subject?: Subject; proposedImpact?: Impact }
     | { ok: false; code: 'REFUSED'; violations: Violation[] }
     | { ok: false; code: 'EXPIRED'; request: PendingRequest }
     | { ok: false; code: 'NOT_PENDING' | 'UNKNOWN' | 'DUPLICATE' }
@@ -843,6 +860,10 @@ export type RecertifyResult = ApprovalAudit &
         grants?: Grant[];
         revokedRole?: Subject | null;
         revokedRoles?: Subject[];
+        /** The role taken by `decide`, to apply over the roles the host stores now. */
+        roleDelta?: RoleDelta;
+        /** The roles taken by `close`, to apply over the roles the host stores now. */
+        roleDeltas?: RoleDelta[];
         report?: CampaignReport;
         campaigns?: Campaign[];
       }
@@ -863,6 +884,19 @@ export interface ApprovalFlowInput {
   now?: number | bigint;
   /** Computes the impact: `propose` keeps it in the request, `resolve` recomputes it against `current`. */
   impact?: ImpactOptions;
+  /**
+   * The subjects as the host stores them now, with their current roles. An approval of a role change judges it against
+   * these; without the subject, it is refused.
+   */
+  currentSubjects?: Subject[];
+}
+
+/** One role given (`assigned: true`) or taken, to apply over the roles the host stores now. */
+export interface RoleDelta {
+  subjectKind: string;
+  subjectId?: string;
+  role: RoleAssignment;
+  assigned: boolean;
 }
 
 export interface ProposeInput extends ApprovalFlowInput {
@@ -921,7 +955,7 @@ export type ProposeResult = ApprovalAudit &
  */
 export type ResolveResult = ApprovalAudit &
   (
-    | { ok: true; request: PendingRequest; grants?: Grant[]; subject?: Subject; proposedImpact?: Impact }
+    | { ok: true; request: PendingRequest; grants?: Grant[]; roleDelta?: RoleDelta; subject?: Subject; proposedImpact?: Impact }
     | { ok: false; code: 'REFUSED'; violations: Violation[] }
     | { ok: false; code: 'EXPIRED'; request: PendingRequest }
     | { ok: false; code: 'NOT_PENDING' }
@@ -1116,6 +1150,8 @@ export interface EngineHooks {
   /**
    * Where `apply` and `applyTemplate` write each audit record (the JSON of `audit`), synchronously.
    * A throw is a failure of the sink and applies the failure mode. The record is still returned.
+   * It must have finished writing when it returns: a function that returns a Promise (an `async` one) is refused as a
+   * failure of the sink, since a write that is still pending cannot be counted as done.
    */
   auditSink?: (record: Record<string, unknown>) => void;
   /**
@@ -1127,6 +1163,16 @@ export interface EngineHooks {
   /** Called with a record that a full retry queue dropped. */
   onAuditDrop?: (record: Record<string, unknown>) => void;
   auditPolicy?: AuditPolicy;
+  /**
+   * A label of your own for the policy (a release tag, a commit). Every decision then carries it as
+   * `policyVersion`, and so does the audit record of the decision (`policy.version`).
+   */
+  policyVersion?: string;
+  /**
+   * Stamps every decision with the canonical hash of `spec` as `policyHash` (SHA-256 of its
+   * canonical JSON, see docs/audit-format.md) and the audit record of the decision with `policy.hash`.
+   */
+  policyHash?: boolean;
 }
 
 export declare class Context {
@@ -1569,3 +1615,13 @@ export interface NativeStrig extends Strig, NativePolicyLanguageApi {
 
 export function load(options: { backend: 'native' }): Promise<NativeStrig>;
 export function load(options?: { backend?: 'auto' | 'native' | 'wasm'; wasm?: unknown }): Promise<Strig>;
+
+/**
+ * Synchronous load. In the browser entry, `{ wasm }` is a `WebAssembly.Module` or the `.wasm` bytes: nothing is fetched,
+ * invalid input throws and leaves nothing loaded. In Node it loads the native module and `{ wasm }` throws.
+ * Compiling bytes blocks the thread, and browsers limit synchronous compilation on the main thread.
+ */
+export function loadSync(options?: { backend?: 'auto' | 'native'; wasm?: BufferSource | WebAssembly.Module }): Strig;
+
+/** The engine once `load()` resolved or `loadSync()` returned, `undefined` before that. Never allows anything early. */
+export function loaded(): Strig | undefined;

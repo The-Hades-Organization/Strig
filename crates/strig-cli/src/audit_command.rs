@@ -133,6 +133,19 @@ pub fn human(report: &ConformanceReport) -> String {
             writeln!(text, "  (no invariant): {}", report.refusals_without_invariant).ok();
         }
     }
+    if !report.policies.is_empty() {
+        writeln!(text, "\npolicies:").ok();
+        for policy in &report.policies {
+            writeln!(
+                text,
+                "  version {} hash {}: {} records",
+                policy.version.as_deref().unwrap_or("-"),
+                policy.hash.as_deref().unwrap_or("-"),
+                policy.records
+            )
+            .ok();
+        }
+    }
     let chain = &report.chain;
     writeln!(text, "\nchain: {}", if chain.ok { "intact" } else { "BROKEN" }).ok();
     if let Some(head) = &chain.head {

@@ -1421,13 +1421,27 @@ impl Engine {
         }
         if let Some(id) = &target.id {
             let object = ObjectRef::new(target.kind.clone(), id.clone());
-            return match schema.check(tuples, &object, relation, &who, self.max_relation_depth) {
+            return match schema.check_bounded(
+                tuples,
+                &object,
+                relation,
+                &who,
+                self.max_relation_depth,
+                self.max_relation_nodes,
+            ) {
                 Ok(true) => Some(Expr::True),
                 Ok(false) => None,
                 Err(error) => problem(filter, &error.to_string()),
             };
         }
-        let (holds, failed) = schema.objects_with(tuples, &target.kind, relation, &who, self.max_relation_depth);
+        let (holds, failed) = schema.objects_with_bounded(
+            tuples,
+            &target.kind,
+            relation,
+            &who,
+            self.max_relation_depth,
+            self.max_relation_nodes,
+        );
         let mut ids: BTreeSet<String> = holds.into_iter().map(|o| o.id).collect();
         if !failed.is_empty() {
             filter.warnings.push(format!(
@@ -1534,9 +1548,23 @@ impl WhoCan {
 
     /// Whether the subject is one of the parties (and not in an excepted pair).
     pub fn admits(&self, engine: &Engine, tuples: Option<&dyn TupleStore>, subject: &Subject) -> bool {
-        let is = |party: &SubjectRef| self.is_party(engine, tuples, subject, party);
+        self.admits_at(engine, tuples, subject, None)
+    }
+
+    /// [`WhoCan::admits`] at the instant `now`, checking the validity windows of role assignments
+    /// against it. Without an instant (`None`), an assignment with a window does not make the
+    /// subject a party, but it does count on the denying side of a pair, as in `check`.
+    pub fn admits_at(
+        &self,
+        engine: &Engine,
+        tuples: Option<&dyn TupleStore>,
+        subject: &Subject,
+        now: Option<u64>,
+    ) -> bool {
+        let is = |party: &SubjectRef| self.is_party(engine, tuples, subject, party, now, false);
+        let denies = |party: &SubjectRef| self.is_party(engine, tuples, subject, party, now, true);
         self.entries.iter().any(|entry| is(&entry.subject))
-            && !self.except.iter().any(|pair| is(&pair.allowed) && is(&pair.with))
+            && !self.except.iter().any(|pair| is(&pair.allowed) && denies(&pair.with))
     }
 
     fn is_party(
@@ -1545,6 +1573,8 @@ impl WhoCan {
         tuples: Option<&dyn TupleStore>,
         subject: &Subject,
         party: &SubjectRef,
+        now: Option<u64>,
+        denying: bool,
     ) -> bool {
         match party {
             SubjectRef::User { id } => subject.id.as_deref() == Some(id.as_str()),
@@ -1552,7 +1582,14 @@ impl WhoCan {
             SubjectRef::Role { id } => {
                 let empty = Resource::global();
                 let resource = self.resource.as_ref().unwrap_or(&empty);
-                engine.roles.expand(subject.roles_for(resource)).contains(id)
+                if denying {
+                    engine
+                        .roles
+                        .expand(subject.roles_for_denial(resource, now))
+                        .contains(id)
+                } else {
+                    engine.roles.expand(subject.roles_at(resource, now)).contains(id)
+                }
             }
             SubjectRef::Principal { name } => subject.has_principal(name),
             SubjectRef::Anyone => true,
@@ -1563,7 +1600,14 @@ impl WhoCan {
                     return false;
                 };
                 schema
-                    .check(store, object, relation, &who, engine.max_relation_depth)
+                    .check_bounded(
+                        store,
+                        object,
+                        relation,
+                        &who,
+                        engine.max_relation_depth,
+                        engine.max_relation_nodes,
+                    )
                     .unwrap_or(false)
             }
         }
@@ -1745,13 +1789,13 @@ impl Engine {
                     match self.relation_parties(ctx, anchor.object_ref(), relation) {
                         Ok(parties) => parties,
                         // A deny that cannot be read must not drop its parties from the answer.
-                        Err(RebacError::DepthExceeded(_)) if grant.effect == Effect::Deny => {
+                        Err(_) if grant.effect == Effect::Deny => {
                             return Err(QueryError::RelationDepthExceeded {
                                 grant_id: grant.id.clone(),
                             });
                         }
                         // An allow that cannot be read grants nothing, as in `check`.
-                        Err(RebacError::DepthExceeded(_)) => continue,
+                        Err(_) => continue,
                     }
                 }
             };

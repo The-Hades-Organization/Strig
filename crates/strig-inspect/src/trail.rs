@@ -70,6 +70,17 @@ impl Trail {
         if chained.is_empty() {
             return ChainStatus::Absent;
         }
+        // A record below `forensic` after the chain began is outside it: it would show in the trail
+        // under a seal that does not cover it.
+        let first = self.records.iter().position(|r| r.level == AuditLevel::Forensic);
+        if let Some(index) = first.and_then(|first| {
+            self.records[first..]
+                .iter()
+                .position(|r| r.level != AuditLevel::Forensic)
+                .map(|offset| first + offset)
+        }) {
+            return ChainStatus::Broken(ChainError::Unchained { index });
+        }
         match verify_chain(&chained) {
             Ok(()) => ChainStatus::Intact { records: chained.len() },
             Err(error) => ChainStatus::Broken(error),

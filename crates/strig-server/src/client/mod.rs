@@ -24,6 +24,21 @@ use crate::wire::{
     WhoResponse,
 };
 
+/// Whether an answer's revision proves the one the caller required. An answer without one, behind
+/// it or from another scope proves nothing: the call is a 503 with the matching code, as the server
+/// itself would have answered.
+fn proves(required: &Revision, have: Option<&Revision>) -> Result<(), Failure> {
+    let code = match have.map(|have| have.reaches(required)) {
+        Some(strig::Reached::Yes) => return Ok(()),
+        Some(strig::Reached::OtherScope) => ErrorCode::RevisionMismatch,
+        _ => ErrorCode::RevisionNotReached,
+    };
+    Err(Failure::Server {
+        status: 503,
+        code: Some(code),
+    })
+}
+
 /// Why a call produced no answer from the server.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -74,6 +89,10 @@ impl Failure {
 /// The outcome of a check: what the server decided, or the deny the client made up for it.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "boxing the answer would change the public variant; the value is short-lived"
+)]
 pub enum ClientDecision {
     /// The server's answer, allow or deny.
     Remote(CheckResponse),
@@ -185,7 +204,13 @@ impl Client {
     pub async fn check_at_least(&self, request: &CheckRequest, min_revision: &Revision) -> ClientDecision {
         let mut request = request.clone();
         request.min_revision = Some(min_revision.clone());
-        self.check(&request).await
+        match self.check(&request).await {
+            ClientDecision::Remote(answer) => match proves(min_revision, answer.revision.as_ref()) {
+                Ok(()) => ClientDecision::Remote(answer),
+                Err(failure) => ClientDecision::Denied(failure),
+            },
+            denied => denied,
+        }
     }
 
     /// Like [`Client::check_batch`], with the same `min_revision` guarantee for every check.
@@ -223,7 +248,20 @@ impl Client {
             )
             .await
         {
-            Ok(answer) if answer.results.len() == requests.len() => Ok(answer.results),
+            Ok(answer) if answer.results.len() == requests.len() => match min_revision {
+                // A server that ignores `min_revision` cannot talk the client past it: the batch
+                // and every answer that carries a revision must prove it.
+                Some(required) => proves(required, answer.revision.as_ref())
+                    .and_then(|()| {
+                        answer
+                            .results
+                            .iter()
+                            .filter_map(|result| result.revision.as_ref())
+                            .try_for_each(|have| proves(required, Some(have)))
+                    })
+                    .map(|()| answer.results),
+                None => Ok(answer.results),
+            },
             Ok(_) => Err(Failure::InvalidResponse),
             Err(failure) => Err(failure),
         };

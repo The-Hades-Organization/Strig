@@ -160,7 +160,9 @@ All bodies are JSON objects; unknown fields are ignored; a missing required fiel
 
 Nested objects in `properties` and `context` become dotted attributes (`device.managed`); arrays must hold scalars. A value
 that cannot be an attribute, or two properties that write the same attribute, is a malformed request: `400` on
-`/evaluation`, and in `/evaluations` a deny for that item with `context.error` (`status` 400).
+`/evaluation`, and in `/evaluations` a deny for that item with `context.error` (`status` 400). So is a request over
+the bounds of `AuthzenConfig`: attribute name (`with_max_attribute_key_bytes`, 256 bytes), number of attributes
+(`with_max_attributes`, 1024) and nesting depth (`with_max_attribute_depth`, 16).
 
 ### Answers
 
@@ -186,7 +188,9 @@ token is stateless and bound to the request: change an entity, the context or th
 
 * **Subject search** answers the parties `who_can_on` names that are of the requested type (`user` for users, the kind for
   `Object` parties), each one confirmed by a real decision. Roles, principals, usersets, wildcards and `anyone` are not
-  subjects of a type: when any is left out, `context.incomplete` is `true`.
+  subjects of a type: when any is left out, `context.incomplete` is `true`. The decision uses a bare name (no roles,
+  principals or attributes), so `context.incomplete` is also `true` when a `deny` depends on a role, a principal or a
+  condition: the page may then list a subject the real decision would refuse.
 * **Resource search** decides every resource the `ResourceCatalog` lists for `resource.type` (at most `max_resources`,
   inside the work budget). Strig does not enumerate resources it was never told about, so without the catalog the route is
   not served and the metadata does not list it.
@@ -212,9 +216,9 @@ skipped, so newer Envoys decode. An example Envoy configuration is `examples/env
 
 | `CheckRequest` | Strig |
 | --- | --- |
-| `attributes.request.http.method` and `path` | The first route whose methods and pattern match decides. The query and fragment are dropped, segments are percent-decoded; a path with dot segments, an empty segment in the middle, an encoded `/`, `\` or NUL, invalid UTF-8 or more than 64 segments matches no route. |
+| `attributes.request.http.method` and `path` | The first route whose methods and pattern match decides. The query and fragment are dropped, segments are percent-decoded; a path with dot segments, an empty segment in the middle, an encoded `/`, `\` or NUL, a `;` path parameter (unless `with_path_params(PathParams::Strip)`), invalid UTF-8 or more than 64 segments matches no route. Literals match exactly (`with_case_insensitive_paths(true)` to ignore ASCII case). |
 | A header (`with_subject_header`) or a string in the filter metadata (`with_subject_metadata("envoy.filters.http.jwt_authn", ["payload", "sub"])`) | The subject id, of the kind `with_subject_kind` (default `user`), with the `authenticated` principal. Sources are tried in order. A value that is empty, longer than 512 bytes or holds a comma is no subject. |
-| A header (`with_roles_header`), comma-separated | The roles of the subject, up to 64 of at most 512 bytes; past that there is no subject. |
+| A header (`with_roles_header`), comma-separated, or a string or list of strings in the filter metadata (`with_roles_metadata`) | The roles of the subject, up to 64 of at most 512 bytes; past that there is no subject. With `with_roles_metadata` the header is never read and a missing claim is no roles. |
 | The route's `RouteRule::require(permission, ResourceTemplate::new(kind, id))` | The permission and the resource; `{param}` in `kind` and `id` is filled from the path parameters, and a template that names a parameter the pattern lacks fails at configuration. |
 | `with_path_resolver` | The broader steps of the resource, as for AuthZEN. A resolver that does not know the resource makes the answer a deny. |
 
@@ -222,7 +226,7 @@ Patterns start with `/`; a segment is a literal, `{name}` (one segment, captured
 rest). Methods are `*` or a list such as `GET,HEAD`. Rules are tried in the order they were added.
 
 The adapter trusts the subject and roles it reads. Envoy must set those headers itself and overwrite what the client sent
-(for example `claim_to_headers` of the JWT filter), or read them from the metadata of a filter that validated the token.
+(for example `claim_to_headers` of the JWT filter), or read them from the metadata of a filter that validated the token. Strip `x-user` and `x-roles` from the client request before the JWT filter: some Envoy versions append to a header that exists instead of replacing it, and a comma-separated list cannot tell a merged value from a real one.
 
 ### Answers
 

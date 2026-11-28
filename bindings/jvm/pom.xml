@@ -8,23 +8,31 @@
   <version>1.0.0</version>
   <packaging>jar</packaging>
   <name>Strig</name>
-  <description>JVM binding of the Strig authorization engine: the same engine compiled to WebAssembly, run on Chicory (pure JVM, no native code).</description>
-  <url>https://github.com/The-Hades-Organization/Strig</url>
+  <description>Authorization library for the JVM: RBAC, ABAC and ReBAC in one decision engine, compiled to WebAssembly and run on Chicory (pure JVM, no native code).</description>
+  <url>https://strig.vercel.app</url>
   <licenses>
     <license>
       <name>MIT</name>
       <url>https://opensource.org/licenses/MIT</url>
     </license>
   </licenses>
+  <developers>
+    <developer>
+      <name>Hadson Ramalho</name>
+      <url>https://github.com/HadsonRamalho</url>
+    </developer>
+  </developers>
   <scm>
     <url>https://github.com/The-Hades-Organization/Strig</url>
+    <connection>scm:git:https://github.com/The-Hades-Organization/Strig.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/The-Hades-Organization/Strig.git</developerConnection>
   </scm>
 
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <chicory.version>1.7.5</chicory.version>
-    <jackson.version>2.17.2</jackson.version>
+    <jackson.version>2.21.7</jackson.version>
     <!-- The engine module built by scripts/build-wasi.sh; it ships inside the jar as /strig.wasm. -->
     <strig.wasm.dir>${project.basedir}/wasm</strig.wasm.dir>
   </properties>

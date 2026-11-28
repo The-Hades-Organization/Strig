@@ -1,14 +1,13 @@
-// Package strig is the Go binding of the Strig authorization engine. It runs the same engine
-// compiled to WebAssembly on wazero (pure Go, no cgo), with the same JSON spec, the same
-// decisions and the same error codes as the Rust, JavaScript and Python APIs.
 package strig
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tetratelabs/wazero/api"
 )
@@ -27,6 +26,7 @@ type Engine struct {
 	closed bool
 	broken bool
 	opts   options
+	policy engineOptions
 }
 
 // Context holds the grants, tuples, environment and instant of the decisions of one Engine.
@@ -50,17 +50,40 @@ func WithNow(t time.Time) Option {
 	return func(o *options) { o.now = &ms }
 }
 
+type engineOptions struct {
+	policyVersion *string
+	policyHash    bool
+}
+
+// EngineOption changes how an engine is built.
+type EngineOption func(*engineOptions)
+
+// WithPolicyVersion stamps every decision with a version of the policy of your own (a release tag, a
+// commit): Decision.PolicyVersion, and the audit record of the decision.
+func WithPolicyVersion(version string) EngineOption {
+	return func(o *engineOptions) { o.policyVersion = &version }
+}
+
+// WithPolicyHash stamps every decision with the canonical hash of the spec (Decision.PolicyHash).
+func WithPolicyHash() EngineOption {
+	return func(o *engineOptions) { o.policyHash = true }
+}
+
 // NewEngine builds an engine from spec, anything encoding/json turns into the EngineSpec JSON
 // (a map, a struct, a json.RawMessage).
-func NewEngine(spec any) (*Engine, error) {
+func NewEngine(spec any, opts ...EngineOption) (*Engine, error) {
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		return nil, &Error{Code: "INVALID_ARGUMENT", Message: "spec is not JSON: " + err.Error()}
 	}
-	return newEngine(raw)
+	var o engineOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return newEngine(raw, o)
 }
 
-func newEngine(spec json.RawMessage) (*Engine, error) {
+func newEngine(spec json.RawMessage, policy engineOptions) (*Engine, error) {
 	ctx := context.Background()
 	rt, module, err := load(ctx)
 	if err != nil {
@@ -71,14 +94,22 @@ func newEngine(spec json.RawMessage) (*Engine, error) {
 		return nil, fmt.Errorf("strig: instantiate module: %w", err)
 	}
 	e := &Engine{
-		spec:  spec,
-		mod:   mod,
-		alloc: mod.ExportedFunction("strig_alloc"),
-		free:  mod.ExportedFunction("strig_free"),
-		call:  mod.ExportedFunction("strig_call"),
+		spec:   spec,
+		mod:    mod,
+		alloc:  mod.ExportedFunction("strig_alloc"),
+		free:   mod.ExportedFunction("strig_free"),
+		call:   mod.ExportedFunction("strig_call"),
+		policy: policy,
+	}
+	args := map[string]any{"spec": spec}
+	if policy.policyVersion != nil {
+		args["policyVersion"] = *policy.policyVersion
+	}
+	if policy.policyHash {
+		args["policyHash"] = true
 	}
 	var handle uint64
-	if err := e.invoke("engine.new", map[string]any{"spec": spec}, &handle); err != nil {
+	if err := e.invoke("engine.new", args, &handle); err != nil {
 		_ = mod.Close(ctx)
 		return nil, err
 	}
@@ -89,7 +120,7 @@ func newEngine(spec json.RawMessage) (*Engine, error) {
 // Fork returns an independent engine over the same spec, with its own instance and no shared
 // state, for another goroutine.
 func (e *Engine) Fork() (*Engine, error) {
-	return newEngine(e.spec)
+	return newEngine(e.spec, e.policy)
 }
 
 // Close releases the instance. Contexts of the engine become unusable.
@@ -219,6 +250,10 @@ type Decision struct {
 	Reason   json.RawMessage `json:"reason"`
 	Matched  []string        `json:"matched,omitempty"`
 	Warnings []string        `json:"warnings,omitempty"`
+	// PolicyHash and PolicyVersion say which policy decided, when the engine was built with
+	// WithPolicyHash or WithPolicyVersion.
+	PolicyHash    string `json:"policyHash,omitempty"`
+	PolicyVersion string `json:"policyVersion,omitempty"`
 }
 
 // Allowed reports whether the effect is allow.
@@ -342,6 +377,10 @@ func (e *Engine) invoke(op string, args map[string]any, out any) error {
 	if op != "engine.new" {
 		args["engine"] = e.handle
 	}
+	// json.Marshal swaps invalid UTF-8 for U+FFFD without an error, which would make two different ids the same one.
+	if !validText(reflect.ValueOf(args), 0) {
+		return &Error{Code: "INVALID_ARGUMENT", Message: "argument: text is not valid UTF-8"}
+	}
 	body, err := json.Marshal(args)
 	if err != nil {
 		return &Error{Code: "INVALID_ARGUMENT", Message: "argument is not JSON: " + err.Error()}
@@ -422,4 +461,40 @@ func (e *Engine) release(ctx context.Context, ptr, length uint64) {
 	if _, err := e.free.Call(ctx, ptr, length); err != nil {
 		e.broken = true
 	}
+}
+
+// validText reports whether every string reachable from v (values, map keys, struct fields) is valid UTF-8.
+// Past the depth json.Marshal itself would refuse, it stops and leaves the error to the marshaller.
+func validText(v reflect.Value, depth int) bool {
+	if depth > 1000 || !v.IsValid() {
+		return true
+	}
+	switch v.Kind() {
+	case reflect.String:
+		return utf8.ValidString(v.String())
+	case reflect.Interface, reflect.Pointer:
+		return v.IsNil() || validText(v.Elem(), depth+1)
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 {
+			return true
+		}
+		for i := 0; i < v.Len(); i++ {
+			if !validText(v.Index(i), depth+1) {
+				return false
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			if !validText(it.Key(), depth+1) || !validText(it.Value(), depth+1) {
+				return false
+			}
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() && !validText(v.Field(i), depth+1) {
+				return false
+			}
+		}
+	}
+	return true
 }

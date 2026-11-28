@@ -9,7 +9,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/The-Hades-Organization/Strig"
-homepage = "https://github.com/The-Hades-Organization/Strig"
+homepage = "https://strig.vercel.app"
 authors = ["Hadson Ramalho"]
 
 [workspace.dependencies]

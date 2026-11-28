@@ -75,8 +75,8 @@ pub use attr::{Attributes, Value};
 pub use audit::{
     AUDIT_FORMAT, AuditAction, AuditError, AuditLevel, AuditOutcome, AuditRecord, AuditSink, AuditStats, AuditStatus,
     Auditor, ChainError, DropHook, DroppedRecord, Emitted, FailMode, JsonLinesAudit, MemoryAuditLog, PendingQueue,
-    PendingRef, RecertRef, Redactor, RetryPolicy, RoleChange, chain_head, mask_attributes, verify_chain,
-    verify_chain_anchored,
+    PendingRef, PolicyRef, RecertRef, Redactor, RetryPolicy, RoleChange, chain_head, mask_attributes, verify_chain,
+    verify_chain_anchored, verify_json_lines,
 };
 pub use catalog::{
     ActionConflict, Catalog, CatalogBuilder, CatalogError, CatalogErrors, CatalogExport, CatalogRule, ExclusiveKind,
@@ -109,12 +109,12 @@ pub use overrides::{
     FnOverride, Override, OverrideGate, OverrideReach, PermissionHolder, ReachRequest, ResourceOwner, SubjectsRequest,
 };
 pub use pending::elevation::{
-    BreakGlassRule, Elevated, ElevationInfo, ElevationKey, ElevationPolicy, ElevationRequest, ElevationRule,
-    ElevationTarget, Elevations, ReviewState, Revocation, Revoked,
+    BreakGlassRule, Elevated, ElevationInfo, ElevationKey, ElevationLimit, ElevationPolicy, ElevationRequest,
+    ElevationRule, ElevationTarget, Elevations, ReviewState, Revocation, Revoked,
 };
 pub use pending::{
     ApprovalError, ApprovalPolicy, ApprovalRule, Approvals, Approved, ImpactReview, MemoryPendingStore, PendingError,
-    PendingRequest, PendingStatus, PendingStore, Proposed, Review,
+    PendingRequest, PendingStatus, PendingStore, Proposed, Review, RoleDelta, SubjectSource,
 };
 pub use query::{
     AccessFilter, AccessVia, CheckAnswer, Expr, FilterOutcome, FilterResidual, FilterResolution, FilterShape,

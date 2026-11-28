@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -61,7 +62,16 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
     /// Like [`TtlCache::insert`], but the entry lives for the shorter of the cache TTL and
     /// `max_age`. For a value that stops being valid at a known instant.
     pub fn insert_for(&self, key: K, value: V, max_age: Duration) {
+        self.insert_for_if(key, value, max_age, || true);
+    }
+
+    /// Like [`TtlCache::insert_for`], but `admit` runs under the cache lock and the value is dropped
+    /// when it returns `false`. Returns whether the value was stored.
+    fn insert_for_if(&self, key: K, value: V, max_age: Duration, admit: impl FnOnce() -> bool) -> bool {
         let mut entries = self.lock();
+        if !admit() {
+            return false;
+        }
         let now = Instant::now();
         if entries.len() >= self.capacity && !entries.contains_key(&key) {
             entries.retain(|_, entry| entry.is_live(now));
@@ -82,6 +92,7 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
                 expires_at: now.checked_add(self.ttl.min(max_age)),
             },
         );
+        true
     }
 
     pub fn invalidate(&self, key: &K) {
@@ -126,22 +137,37 @@ struct CachedSet {
 /// read covers that and a clock step.
 pub struct CapabilityCache {
     inner: TtlCache<String, CachedSet>,
+    /// Counts the changes seen. A set computed before a change must not be stored after it.
+    generation: AtomicU64,
 }
 
 impl CapabilityCache {
     pub fn new(ttl: Duration, capacity: usize) -> Self {
         Self {
             inner: TtlCache::new(ttl, capacity),
+            generation: AtomicU64::new(0),
         }
     }
 
+    /// Number of changes the cache has seen. Read it before loading the grants and store the result
+    /// with [`CapabilityCache::insert_revised_at`], which drops it if a change arrived in between.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Entry key: the whole subject (kind, id, role assignments with scope and window, principals,
+    /// attributes) and the scope path. Everything goes through `Debug`, which quotes and escapes
+    /// every string, so no value can run into its neighbour; roles and principals are sorted so
+    /// the order they were listed in does not split an entry.
     fn key(subject: &Subject, scope: &Resource) -> String {
-        let path: Vec<String> = scope.path.iter().map(ToString::to_string).collect();
+        let mut roles: Vec<String> = subject.roles.iter().map(|r| format!("{r:?}")).collect();
+        roles.sort_unstable();
+        let mut principals: Vec<&String> = subject.principals.iter().collect();
+        principals.sort_unstable();
+        let path: Vec<(&str, Option<&str>)> = scope.path.iter().map(|a| (a.kind.as_str(), a.id.as_deref())).collect();
         format!(
-            "{}:{}|{}",
-            subject.kind,
-            subject.id.as_deref().unwrap_or("-"),
-            path.join("/")
+            "{:?}",
+            (&subject.kind, &subject.id, roles, principals, &subject.attrs, path)
         )
     }
 
@@ -257,7 +283,40 @@ impl CapabilityCache {
         now_ms: u64,
         revision: Option<Revision>,
     ) {
-        self.inner.insert_for(
+        self.store(subject, scope, set, next_boundary, now_ms, revision, || true);
+    }
+
+    /// Like [`CapabilityCache::insert_revised`], but only stores the set if no change has reached the
+    /// cache since `generation` was read. Returns whether it was stored. Without this, a load that
+    /// started before a revocation could put the old set back after the change had cleared the entry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_revised_at(
+        &self,
+        generation: u64,
+        subject: &Subject,
+        scope: &Resource,
+        set: CapabilitySet,
+        next_boundary: Option<u64>,
+        now_ms: u64,
+        revision: Option<Revision>,
+    ) -> bool {
+        self.store(subject, scope, set, next_boundary, now_ms, revision, || {
+            self.generation.load(Ordering::SeqCst) == generation
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn store(
+        &self,
+        subject: &Subject,
+        scope: &Resource,
+        set: CapabilitySet,
+        next_boundary: Option<u64>,
+        now_ms: u64,
+        revision: Option<Revision>,
+        admit: impl FnOnce() -> bool,
+    ) -> bool {
+        self.inner.insert_for_if(
             Self::key(subject, scope),
             CachedSet {
                 subject: subject.id.clone(),
@@ -267,7 +326,8 @@ impl CapabilityCache {
                 revision,
             },
             max_age(next_boundary, now_ms),
-        );
+            admit,
+        )
     }
 
     pub fn len(&self) -> usize {
@@ -295,6 +355,9 @@ fn max_age(next_boundary: Option<u64>, now_ms: u64) -> Duration {
 
 impl ChangeSink for CapabilityCache {
     fn on_change(&self, change: &Change) {
+        // Before the sweep: an insert that checks the generation under the cache lock either lands
+        // before the sweep (and is swept) or sees the new number and is refused.
+        self.generation.fetch_add(1, Ordering::SeqCst);
         if change.kind == ChangeKind::Resync {
             self.inner.clear();
             return;
@@ -308,6 +371,76 @@ impl ChangeSink for CapabilityCache {
 mod tests {
     use super::*;
     use strig::{Anchor, Grant, SubjectMatcher, TargetSelector};
+
+    fn stored(cache: &CapabilityCache, subject: &Subject, scope: &Resource) {
+        cache.insert_with_boundary(
+            subject,
+            scope,
+            CapabilitySet::new(subject.clone(), Vec::new()),
+            None,
+            now_ms(),
+        );
+    }
+
+    #[test]
+    fn key_covers_the_whole_subject() {
+        let scope = Resource::new("project", "p1");
+        let plain = Subject::user("alice");
+        let others = [
+            Subject::user("alice").with_role("admin"),
+            Subject::user("alice").with_attr("mfa", true),
+            Subject::user("alice").with_principal("staff"),
+            Subject::user("alice").with_role_in("admin", Anchor::new("org", "o1")),
+            Subject::user("alice").with_assignment(strig::RoleAssignment::new("admin").valid_until(10)),
+        ];
+        let cache = CapabilityCache::new(Duration::from_secs(60), 10);
+        stored(&cache, &plain, &scope);
+        for other in &others {
+            assert!(cache.get(other, &scope).is_none(), "{other:?} shared an entry");
+        }
+        let reordered = Subject::user("alice").with_role("a").with_role("b");
+        let swapped = Subject::user("alice").with_role("b").with_role("a");
+        stored(&cache, &reordered, &scope);
+        assert!(cache.get(&swapped, &scope).is_some());
+    }
+
+    #[test]
+    fn anonymous_subjects_with_different_attributes_do_not_share() {
+        let scope = Resource::new("project", "p1");
+        let cache = CapabilityCache::new(Duration::from_secs(60), 10);
+        stored(&cache, &Subject::anonymous().with_attr("ip", "10.0.0.1"), &scope);
+        assert!(
+            cache
+                .get(&Subject::anonymous().with_attr("ip", "10.0.0.2"), &scope)
+                .is_none()
+        );
+        assert!(cache.get(&Subject::anonymous(), &scope).is_none());
+        assert!(
+            cache
+                .get(&Subject::anonymous().with_attr("ip", "10.0.0.1"), &scope)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn separators_inside_ids_do_not_collide() {
+        let cache = CapabilityCache::new(Duration::from_secs(60), 10);
+        let a = Subject::user("a|b");
+        let b = Subject::user("a");
+        stored(&cache, &a, &Resource::new("project", "x"));
+        assert!(cache.get(&b, &Resource::new("project", "b|project:x")).is_none());
+        assert!(cache.get(&b, &Resource::new("b|project", "x")).is_none());
+
+        let deep = Resource::new("project", "p1/doc:d");
+        let split = Resource::new("project", "p1").within("doc", "d");
+        let alice = Subject::user("alice");
+        stored(&cache, &alice, &deep);
+        assert!(cache.get(&alice, &split).is_none());
+        let long = Subject::of_kind("svc", "x|y");
+        let short = Subject::of_kind("svc|x", "y");
+        stored(&cache, &long, &deep);
+        assert!(cache.get(&short, &deep).is_none());
+    }
 
     #[test]
     fn expires_and_evicts() {
@@ -445,5 +578,37 @@ mod tests {
         assert!(cache.get(&alice, &p2).is_some());
         cache.on_change(&Change::roles("alice", Anchor::new("org", "o2")));
         assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn a_set_loaded_before_a_change_is_not_stored_after_it() {
+        let cache = CapabilityCache::new(Duration::from_secs(60), 10);
+        let (alice, scope) = (Subject::user("alice"), Resource::new("project", "p1"));
+        let generation = cache.generation();
+        // The change is published while the grants are still loading: nothing to sweep yet.
+        cache.on_change(&Change::grants(Anchor::new("project", "p1")));
+        let stored = cache.insert_revised_at(
+            generation,
+            &alice,
+            &scope,
+            CapabilitySet::new(alice.clone(), Vec::new()),
+            None,
+            now_ms(),
+            None,
+        );
+        assert!(!stored);
+        assert!(cache.get(&alice, &scope).is_none());
+        // A load that starts after the change is stored.
+        let generation = cache.generation();
+        assert!(cache.insert_revised_at(
+            generation,
+            &alice,
+            &scope,
+            CapabilitySet::new(alice.clone(), Vec::new()),
+            None,
+            now_ms(),
+            None
+        ));
+        assert!(cache.get(&alice, &scope).is_some());
     }
 }

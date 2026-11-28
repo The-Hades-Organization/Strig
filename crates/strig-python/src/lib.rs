@@ -47,6 +47,17 @@ fn invalid(py: Python<'_>, what: &str, cause: &str) -> PyErr {
 /// A Python value as JSON. What is not JSON (`nan`, `inf`, a function, a set, a non-text key) is
 /// `INVALID_ARGUMENT`; nothing is coerced.
 fn from_py(value: &Bound<'_, PyAny>) -> Result<Value, String> {
+    from_py_at(value, 0)
+}
+
+/// How deep a Python value may nest, the bound `serde_json` applies to text. A list that contains itself, or a
+/// structure hundreds of thousands of levels deep, is refused instead of overflowing the native stack.
+const MAX_DEPTH: usize = 128;
+
+fn from_py_at(value: &Bound<'_, PyAny>, depth: usize) -> Result<Value, String> {
+    if depth > MAX_DEPTH {
+        return Err("Exceeded maximum JSON nesting depth".to_string());
+    }
     if value.is_none() {
         return Ok(Value::Null);
     }
@@ -74,14 +85,14 @@ fn from_py(value: &Bound<'_, PyAny>) -> Result<Value, String> {
     if let Ok(list) = value.cast::<PyList>() {
         return list
             .iter()
-            .map(|item| from_py(&item))
+            .map(|item| from_py_at(&item, depth + 1))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array);
     }
     if let Ok(tuple) = value.cast::<PyTuple>() {
         return tuple
             .iter()
-            .map(|item| from_py(&item))
+            .map(|item| from_py_at(&item, depth + 1))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array);
     }
@@ -93,7 +104,7 @@ fn from_py(value: &Bound<'_, PyAny>) -> Result<Value, String> {
                 .map_err(|_| "an object key must be text".to_string())?
                 .extract::<String>()
                 .map_err(|e| e.to_string())?;
-            map.insert(key, from_py(&item)?);
+            map.insert(key, from_py_at(&item, depth + 1)?);
         }
         return Ok(Value::Object(map));
     }
@@ -382,7 +393,7 @@ struct PyEngine {
 #[pymethods]
 impl PyEngine {
     #[new]
-    #[pyo3(signature = (spec, *, conditions=None, overrides=None, invariants=None, audit_sink=None, audit_redact=None, on_audit_drop=None, audit_policy=None))]
+    #[pyo3(signature = (spec, *, conditions=None, overrides=None, invariants=None, audit_sink=None, audit_redact=None, on_audit_drop=None, audit_policy=None, policy_version=None, policy_hash=false))]
     #[allow(
         clippy::too_many_arguments,
         reason = "one keyword per hook, as in the JavaScript `hooks`"
@@ -397,8 +408,10 @@ impl PyEngine {
         audit_redact: Option<&Bound<'_, PyAny>>,
         on_audit_drop: Option<&Bound<'_, PyAny>>,
         audit_policy: Option<&Bound<'_, PyAny>>,
+        policy_version: Option<String>,
+        policy_hash: bool,
     ) -> PyResult<Self> {
-        let host = hooks_of(
+        let mut host = hooks_of(
             py,
             conditions,
             overrides,
@@ -408,6 +421,10 @@ impl PyEngine {
             on_audit_drop,
             audit_policy,
         )?;
+        if let Some(version) = policy_version {
+            host.set_policy_version(version);
+        }
+        host.set_policy_hash(policy_hash);
         let inner = EngineHandle::with_host(json(py, "spec", spec)?, host).map_err(|e| fail(py, e))?;
         Ok(Self { inner })
     }

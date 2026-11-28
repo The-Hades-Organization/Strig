@@ -12,6 +12,8 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,7 @@ use crate::engine::{Context, Engine};
 use crate::governance::{Invariant, Mutation, PROBE_ID, Proposal, Violation, matcher_subject, standing_roles};
 use crate::grant::{Effect, Grant, SubjectMatcher};
 use crate::overrides::{Override, OverrideReach, ReachRequest};
+use crate::pending::SubjectSource;
 use crate::resource::{Anchor, Resource};
 use crate::subject::Subject;
 
@@ -208,9 +211,26 @@ pub fn clashes_of(engine: &Engine, subject: &Subject, grants: &[Grant], now: Opt
 /// holding only what the grant's matcher selects (a role that confers both members by itself is a
 /// clash). A grant's condition is not evaluated (the clash is counted), and a `deny` never lifts
 /// a member: both fail on the side of refusing.
-#[derive(Debug, Clone, Default)]
+///
+/// A grant to a user is judged with the roles that user holds only if the invariant can read them:
+/// the user is among the `subjects`, or a [`SubjectSource`] is set with [`with_source`](Self::with_source)
+/// (a source that fails refuses the grant). With [`strict`](Self::strict), a grant that carries a member
+/// of a set of permissions to a user the invariant cannot read is refused.
+#[derive(Clone, Default)]
 pub struct SeparationOfDuties {
     subjects: Vec<Subject>,
+    source: Option<Arc<dyn SubjectSource>>,
+    strict: bool,
+}
+
+impl fmt::Debug for SeparationOfDuties {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SeparationOfDuties")
+            .field("subjects", &self.subjects)
+            .field("source", &self.source.is_some())
+            .field("strict", &self.strict)
+            .finish()
+    }
 }
 
 impl SeparationOfDuties {
@@ -224,6 +244,57 @@ impl SeparationOfDuties {
     pub fn with_subjects<I: IntoIterator<Item = Subject>>(mut self, subjects: I) -> Self {
         self.subjects.extend(subjects);
         self
+    }
+
+    /// Reads the roles of a user named by an added grant from `source`, so the grant is judged for the
+    /// subject as it stands and not for a bare user.
+    #[must_use]
+    pub fn with_source(mut self, source: impl SubjectSource + 'static) -> Self {
+        self.source = Some(Arc::new(source));
+        self
+    }
+
+    /// Refuses an added grant that carries a member of a set of permissions to a user this invariant
+    /// cannot read (not among the `subjects`, no source): without their roles the clash cannot be ruled out.
+    #[must_use]
+    pub fn strict(mut self) -> Self {
+        self.strict = true;
+        self
+    }
+
+    /// The user named by `grant`, as it stands, or the violation that refuses the grant.
+    fn named_user(&self, engine: &Engine, grant: &Grant) -> Result<Option<Subject>, Violation> {
+        let SubjectMatcher::User { id } = &grant.subject else {
+            return Ok(None);
+        };
+        if self.subjects.iter().any(|s| s.id.as_deref() == Some(id.as_str())) {
+            return Ok(None);
+        }
+        if let Some(source) = &self.source {
+            let bare = Subject::user(id.clone());
+            return match source.current(&bare) {
+                Ok(now) if now.id == bare.id => Ok(Some(now)),
+                Ok(_) => Err(Violation::new(self.name(), "a fonte devolveu outro sujeito")),
+                Err(e) => Err(Violation::new(
+                    self.name(),
+                    format!("não foi possível ler {id} para julgar o grant: {e}"),
+                )),
+            };
+        }
+        let in_a_set = engine
+            .catalog()
+            .mutual_exclusions()
+            .iter()
+            .filter(|set| set.of == ExclusiveKind::Permissions)
+            .flat_map(|set| &set.members)
+            .any(|m| engine.catalog().implies(&grant.permission, m));
+        if self.strict && in_a_set {
+            return Err(Violation::new(
+                self.name(),
+                format!("não há como ler os papéis de {id} para julgar o grant"),
+            ));
+        }
+        Ok(None)
     }
 
     fn new_clashes(
@@ -267,7 +338,8 @@ impl Invariant for SeparationOfDuties {
                 self.new_clashes(engine, proposal, subject, &after)
             }
             Mutation::Add(grant) if grant.effect == Effect::Allow => {
-                let probe = matcher_subject(&grant.subject);
+                let named = self.named_user(engine, grant)?;
+                let probe = named.or_else(|| matcher_subject(&grant.subject));
                 let mut candidates: Vec<Cow<'_, Subject>> = self.subjects.iter().map(Cow::Borrowed).collect();
                 candidates.push(Cow::Borrowed(proposal.actor));
                 candidates.extend(probe.map(Cow::Owned));

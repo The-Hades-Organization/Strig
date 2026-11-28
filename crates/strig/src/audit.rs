@@ -169,6 +169,23 @@ pub struct DecisionSummary {
     pub warnings: Vec<String>,
 }
 
+/// The policy a decision was made with, kept from [`AuditLevel::Standard`] upward: the canonical
+/// hash of the loaded policy and the version the application gave it, either of which may be absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PolicyRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+impl PolicyRef {
+    pub fn new(hash: Option<String>, version: Option<String>) -> Self {
+        Self { hash, version }
+    }
+}
+
 fn path_text(resource: &Resource) -> String {
     resource
         .path
@@ -300,6 +317,11 @@ pub struct AuditRecord {
     /// The campaign of a recertification record, from `standard` upward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recert: Option<RecertRef>,
+    /// The policy a decision was made with (`policy_hash`, `policy_version`), from `standard` upward,
+    /// when the engine stamped one. Absent from every other record, so their canonical form and
+    /// hash do not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicyRef>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_grant: Option<Grant>,
@@ -666,8 +688,10 @@ pub type Observer = Arc<dyn Fn(&AuditRecord, AuditStatus) + Send + Sync>;
 
 /// A [`Redactor`] that replaces the value of the attributes named in `keys` by `mask`, in the
 /// request metadata, in the actor's and the resource's attributes, and in the same copies inside a
-/// decision trace. Keys are matched exactly. Digests (`before_digest`, `after_digest`) are not
-/// touched: they carry no attribute.
+/// decision trace. The values also come out of the free text that quotes them (the label and the
+/// error of a condition trace, the problems of a grant, the warnings). Keys are matched exactly.
+/// Digests (`before_digest`, `after_digest`) are not touched: they carry no attribute, and neither
+/// is `env`, which is not part of the record.
 pub fn mask_attributes<I, S>(keys: I, mask: impl Into<crate::attr::Value>) -> Redactor
 where
     I: IntoIterator<Item = S>,
@@ -675,6 +699,8 @@ where
 {
     let keys: Vec<String> = keys.into_iter().map(Into::into).collect();
     let mask = mask.into();
+    let keys_for_text = keys.clone();
+    let mask_for_text = mask.clone();
     let apply = move |attrs: &mut Attributes| {
         for key in &keys {
             if let Some(value) = attrs.get_mut(key) {
@@ -683,6 +709,7 @@ where
         }
     };
     Arc::new(move |record: &mut AuditRecord| {
+        let secrets = Secrets::collect(record, &keys_for_text, &mask_for_text);
         apply(&mut record.meta);
         if let Some(actor) = &mut record.actor_detail {
             apply(&mut actor.attrs);
@@ -694,8 +721,102 @@ where
             apply(&mut explanation.subject.attrs);
             apply(&mut explanation.resource.attrs);
         }
+        secrets.scrub_record(record);
         Ok(())
     })
+}
+
+/// The original values of the masked attributes, to take out of the text that quotes them.
+struct Secrets {
+    /// Replaced wherever they appear.
+    anywhere: Vec<(String, String)>,
+    /// Replaced only as `attr (value)`, the form of a trace label.
+    labelled: Vec<(String, String)>,
+}
+
+impl Secrets {
+    fn collect(record: &AuditRecord, keys: &[String], mask: &crate::attr::Value) -> Self {
+        let shown_mask = serde_json::to_string(mask).unwrap_or_default();
+        let mut found: Vec<(&str, crate::attr::Value)> = Vec::new();
+        let mut take = |attrs: &Attributes| {
+            for key in keys {
+                if let Some(value) = attrs.get(key) {
+                    found.push((key.as_str(), value.clone()));
+                }
+            }
+        };
+        take(&record.meta);
+        if let Some(actor) = &record.actor_detail {
+            take(&actor.attrs);
+        }
+        if let Some(resource) = &record.resource {
+            take(&resource.attrs);
+        }
+        if let Some(explanation) = &record.explanation {
+            take(&explanation.subject.attrs);
+            take(&explanation.resource.attrs);
+        }
+        let mut anywhere = Vec::new();
+        let mut labelled = Vec::new();
+        for (key, value) in found {
+            let shown = serde_json::to_string(&value).unwrap_or_default();
+            if shown.is_empty() || shown == shown_mask {
+                continue;
+            }
+            anywhere.push((format!("{value:?}"), shown_mask.clone()));
+            if matches!(value, crate::attr::Value::Str(_)) {
+                anywhere.push((shown.clone(), shown_mask.clone()));
+            }
+            for scope in ["subject", "resource", "env"] {
+                labelled.push((
+                    format!("{scope}.{key} ({shown})"),
+                    format!("{scope}.{key} ({shown_mask})"),
+                ));
+            }
+            labelled.push((format!("{key} ({shown})"), format!("{key} ({shown_mask})")));
+        }
+        Self { anywhere, labelled }
+    }
+
+    fn scrub(&self, text: &mut String) {
+        for (from, to) in self.labelled.iter().chain(&self.anywhere) {
+            if text.contains(from.as_str()) {
+                *text = text.replace(from.as_str(), to);
+            }
+        }
+    }
+
+    fn scrub_trace(&self, trace: &mut crate::explain::ConditionTrace) {
+        self.scrub(&mut trace.label);
+        if let crate::explain::TraceResult::Error(detail) = &mut trace.result {
+            self.scrub(detail);
+        }
+        for child in &mut trace.children {
+            self.scrub_trace(child);
+        }
+    }
+
+    fn scrub_record(&self, record: &mut AuditRecord) {
+        if self.anywhere.is_empty() {
+            return;
+        }
+        if let Some(decision) = &mut record.decision {
+            decision.warnings.iter_mut().for_each(|w| self.scrub(w));
+        }
+        if let Some(explanation) = &mut record.explanation {
+            explanation.decision.warnings.iter_mut().for_each(|w| self.scrub(w));
+            for trace in &mut explanation.grants {
+                if let Some(condition) = &mut trace.condition {
+                    self.scrub_trace(condition);
+                }
+                match &mut trace.verdict {
+                    crate::explain::Verdict::CandidateFailSafe { problem }
+                    | crate::explain::Verdict::ConditionUnresolved { problem } => self.scrub(problem),
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 /// In-memory records, for tests and for callers who drain the trail themselves.
@@ -890,6 +1011,7 @@ impl Auditor {
             decision: None,
             pending: None,
             recert: None,
+            policy: None,
             full_grant: None,
             resource: None,
             explanation: None,
@@ -902,6 +1024,30 @@ impl Auditor {
             prev_hash: None,
             hash: None,
         }
+    }
+
+    /// Like [`Auditor::decide`], but an allow is only returned when its record was accepted: if the
+    /// record is refused (a sink failing in [`FailMode::Closed`], a failing redactor), the answer
+    /// is a deny with a warning, so "no record, no access" holds without the caller checking the
+    /// second element. A deny stays a deny. The error is still returned.
+    pub fn decide_closed(
+        &self,
+        engine: &Engine,
+        ctx: &Context<'_>,
+        request: &Request<'_>,
+        meta: &Attributes,
+    ) -> (Decision, Result<AuditRecord, AuditError>) {
+        let (mut decision, record) = self.decide(engine, ctx, request, meta);
+        if record.is_err() && decision.is_allowed() {
+            let (hash, version) = (decision.policy_hash.take(), decision.policy_version.take());
+            decision = Decision::deny(Reason::NoApplicableGrant);
+            decision.policy_hash = hash;
+            decision.policy_version = version;
+            decision
+                .warnings
+                .push("audit: the record was refused, access denied".to_string());
+        }
+        (decision, record)
     }
 
     /// Decides and records. At the `forensic` level it uses [`Engine::explain`] and keeps the trace; at
@@ -970,6 +1116,12 @@ impl Auditor {
         let object = format!("{permission}@{path}");
         let mut record = self.base(subject, AuditAction::Decision, object, outcome);
         if self.level >= AuditLevel::Standard {
+            if decision.policy_hash.is_some() || decision.policy_version.is_some() {
+                record.policy = Some(PolicyRef {
+                    hash: decision.policy_hash.clone(),
+                    version: decision.policy_version.clone(),
+                });
+            }
             record.decision = Some(DecisionSummary {
                 permission: permission.to_string(),
                 resource: path,
@@ -1339,10 +1491,41 @@ pub enum ChainError {
     AnchorMismatch,
     #[error("a cadeia não termina na âncora publicada")]
     HeadMismatch,
+    #[error("o primeiro registro continua outro: a cadeia não abre aqui, informe a âncora de início")]
+    NotGenesis,
+    #[error("registro {index}: a linha não é a forma canônica do registro")]
+    NonCanonical { index: usize },
 }
 
-/// Checks a sequence of forensic records, in the order they were written.
+/// Checks a trail kept as JSON Lines text: every line must be the canonical serialization of its
+/// record, as [`JsonLinesAudit`] writes it, and the records must form a chain from genesis. A
+/// reader that works on the raw line (another language, `jq`) then sees what the hash covers.
+pub fn verify_json_lines(text: &str) -> Result<(), ChainError> {
+    let mut records = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let index = records.len();
+        let record: AuditRecord = serde_json::from_str(line).map_err(|_| ChainError::NonCanonical { index })?;
+        if serde_json::to_string(&record).ok().as_deref() != Some(line.strip_suffix('\r').unwrap_or(line)) {
+            return Err(ChainError::NonCanonical { index });
+        }
+        records.push(record);
+    }
+    verify_chain(&records)
+}
+
+/// Checks a sequence of forensic records, in the order they were written. The first record must
+/// open the chain (no `prev_hash`); a sequence that starts further in is [`ChainError::NotGenesis`]
+/// unless it is checked against its start anchor with [`verify_chain_anchored`].
 pub fn verify_chain(records: &[AuditRecord]) -> Result<(), ChainError> {
+    verify_links(records)?;
+    if records.first().is_some_and(|first| first.prev_hash.is_some()) {
+        return Err(ChainError::NotGenesis);
+    }
+    Ok(())
+}
+
+/// The links and hashes of `records`, without asking where the sequence starts.
+fn verify_links(records: &[AuditRecord]) -> Result<(), ChainError> {
     let mut previous: Option<&str> = None;
     for (index, record) in records.iter().enumerate() {
         let Some(hash) = record.hash.as_deref() else {
@@ -1374,7 +1557,7 @@ pub fn verify_chain_anchored(
     start: Option<&str>,
     head: Option<&str>,
 ) -> Result<(), ChainError> {
-    verify_chain(records)?;
+    verify_links(records)?;
     if let Some(first) = records.first()
         && first.prev_hash.as_deref() != start
     {
@@ -1519,6 +1702,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn decision_record_carries_the_policy_and_the_chain_covers_it() {
+        let auditor = Auditor::new(AuditLevel::Forensic, Arc::new(MemoryAuditLog::new())).with_clock(|| 1);
+        let catalog = crate::catalog::Catalog::builder()
+            .target_kinds(["doc"])
+            .permission(crate::catalog::PermissionDef::new("doc.view").targets(["doc"]))
+            .build()
+            .unwrap();
+        let engine = Engine::builder(catalog)
+            .policy_hash("ab".repeat(32))
+            .policy_version("v7")
+            .build()
+            .unwrap();
+        let grants: Vec<Grant> = Vec::new();
+        let subject = Subject::user("u");
+        let resource = Resource::new("doc", "d");
+        let (decision, record) = auditor.decide(
+            &engine,
+            &Context::new(&grants),
+            &Request::new(&subject, "doc.view", &resource),
+            &Attributes::new(),
+        );
+        assert_eq!(decision.policy_version.as_deref(), Some("v7"));
+        let record = record.unwrap();
+        let policy = record.policy.clone().expect("the record names the policy");
+        assert_eq!(policy.version.as_deref(), Some("v7"));
+        assert_eq!(policy.hash.as_deref(), Some("ab".repeat(32).as_str()));
+        let line = serde_json::to_string(&record).unwrap();
+        assert!(line.contains(r#""policy":{"hash":"#));
+        verify_chain(std::slice::from_ref(&record)).expect("a record with a policy verifies");
+        // The field is under the hash: editing it breaks the record.
+        let mut forged = record.clone();
+        forged.policy.as_mut().unwrap().version = Some("v1".into());
+        assert!(verify_chain(&[forged]).is_err());
+        // An engine that stamps nothing leaves the field out of the canonical form.
+        let plain = reference_decision_record(AuditLevel::Forensic);
+        assert!(plain.policy.is_none());
+        assert!(!serde_json::to_string(&plain).unwrap().contains("policy"));
+    }
+
+    #[test]
     fn decision_estimates_match_reference_records() {
         let report: Vec<(AuditLevel, u64, u64)> = AuditLevel::ALL
             .into_iter()
@@ -1623,6 +1846,14 @@ pub(crate) mod tests {
         let mut removed = records.clone();
         removed.remove(1);
         assert_eq!(verify_chain(&removed), Err(ChainError::Broken { index: 1 }));
+
+        let start = records[0].hash.clone().unwrap();
+        assert_eq!(verify_chain(&records[1..]), Err(ChainError::NotGenesis));
+        assert_eq!(verify_chain_anchored(&records[1..], Some(&start), None), Ok(()));
+        assert_eq!(
+            verify_chain_anchored(&records[1..], None, None),
+            Err(ChainError::AnchorMismatch)
+        );
     }
 
     #[test]

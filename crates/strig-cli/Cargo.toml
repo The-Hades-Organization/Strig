@@ -1,6 +1,7 @@
 [package]
 name = "strig-cli"
-description = "The `strig` command: runs the tests of a Strig policy (`strig test`) and reports them for people and for CI."
+description = "The `strig` command: runs the tests of a Strig policy (`strig test`) and reports them for people and for CI. Part of Strig, the RBAC, ABAC and ReBAC authorization library."
+documentation = "https://docs.rs/strig-cli"
 keywords = ["authorization", "permissions", "cli", "testing", "policy"]
 categories = ["authentication", "command-line-utilities", "development-tools::testing"]
 readme = "README.md"

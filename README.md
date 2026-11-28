@@ -13,7 +13,7 @@
 
 **English** · [Português (Brasil)](README.pt-BR.md)
 
-Strig is an authorization library for Rust. You declare a permission catalog, hand the engine your grants, and ask whether a subject may do something to a resource. RBAC, ABAC and ReBAC are evaluated over the same grants. Changes to grants go through governance rules, are audited, and can be pushed in real time to other instances and to the browser.
+Strig is an authorization library for Rust, Node, Bun, the browser, Python, Go and the JVM, with one decision engine for RBAC, ABAC and ReBAC. You declare a permission catalog, hand the engine your grants, and ask whether a subject may do something to a resource. RBAC, ABAC and ReBAC are evaluated over the same grants. Changes to grants go through governance rules, are audited, and can be pushed in real time to other instances and to the browser.
 
 The core does no IO, needs no async runtime and compiles to WebAssembly. Real time, transports and the JavaScript bindings are separate, optional crates.
 
@@ -21,6 +21,9 @@ The core does no IO, needs no async runtime and compiles to WebAssembly. Real ti
 
 > [!NOTE]
 > Strig is at 1.0: the public API is frozen, so from here only a major version breaks it, and CI checks the Rust API (`cargo semver-checks`), the `.d.ts` and `.pyi` snapshots, the policy JSON, the audit format and the wire protocol against frozen fixtures. Versions before 1.0 could change the API between minor versions. Versions up to 0.5.0 were published as Themis. The [versioning and deprecation policy](docs/versioning.md) says what counts as public API and what breaks it, [migration.md](docs/migration.md) shows what to change when you upgrade, and [benchmarks](docs/benchmarks.md) has the numbers.
+
+> [!IMPORTANT]
+> **What 1.0 guarantees.** The stable core is the Rust engine (`strig` and its integration crates), the JSON spec, the policy language, the audit format and the npm package. The Python package, the Go module, the Java and Kotlin package, the Wasm ABI and the `strig-cli`, `strig-lsp` and `strig-inspect` applications are **experimental**: they can change in a minor version until [versioning.md](docs/versioning.md#what-10-guarantees-and-what-is-experimental) says otherwise.
 
 ## Install
 
@@ -121,8 +124,8 @@ All crates except `strig-inspect`, `strig-node`, `strig-python`, `strig-wasi` an
 
 ```toml
 [dependencies]
-strig = "0.6"
-strig-sync = "0.6"
+strig = "1.0"
+strig-sync = "1.0"
 ```
 
 ## Concepts
@@ -194,7 +197,7 @@ Office hours are local, so `time_between` and `weekday_in` take an optional IANA
 
 Store `object#relation@subject` tuples in a `TupleStore` and describe each type in a `RelationSchema` with `This`, `Computed`, `TupleToUserset`, `Union`, `Intersection` and `Exclusion`. `user:*` stands for every user.
 
-A grant with `SubjectMatcher::relation("editor")` applies to whoever holds `editor` on the step its target matched. The search stops at `max_relation_depth` (32 by default) and cuts cycles.
+A grant with `SubjectMatcher::relation("editor")` applies to whoever holds `editor` on the step its target matched. The search stops at `max_relation_depth` (32 by default) and cuts cycles. Each `(object, relation)` is evaluated once per check, and a check that needs more than `max_relation_nodes` nodes (10000 by default, `EngineBuilder::max_relation_nodes`) is not decided: the grant does not apply, as when the depth is exceeded.
 
 ## Governance
 
@@ -215,7 +218,7 @@ let next = governance.apply_with(&engine, &actor, &current, &Mutation::Add(grant
 // persist `next`
 ```
 
-Assigning or revoking a role goes through the same invariants and is audited as `role_assign` or `role_revoke`. The grant set comes back unchanged; the subject to persist comes from `Mutation::subject_after`.
+Assigning or revoking a role goes through the same invariants and is audited as `role_assign` or `role_revoke`. The grant set comes back unchanged; the subject to persist comes from `Mutation::subject_after`, for a change applied on the spot over a subject you just read. A change that waited for approval does not use it (the subject it holds may be old): see `Approved::role_delta` below.
 
 ```rust
 let change = Mutation::AssignRole { subject: bob, role: RoleAssignment::in_scope("editor", org) };
@@ -223,7 +226,7 @@ governance.apply_with(&engine, &actor, &current, &change, None, &request_meta)?;
 let bob = change.subject_after().expect("role change"); // persist bob's roles
 ```
 
-`Forbid` applies to a role assignment only when the assignment targets a user, and it ignores scope. Write your own rule by implementing `Invariant`. The invariant list can also come from JSON (`InvariantSpec`).
+`Forbid` applies to a role assignment only when the assignment targets a user, and it ignores scope. On a grant it refuses the same matcher and also a grant to `any`, or to a role when the forbidden subject is a principal (or a role that is or inherits it); a grant to a relation is not covered. Write your own rule by implementing `Invariant`. The invariant list can also come from JSON (`InvariantSpec`).
 
 ### Approving a change before it applies
 
@@ -246,6 +249,8 @@ let Proposed::Pending(request) = flow.propose(&review, &ana, &Mutation::Add(gran
 let approved = flow.approve(&review, &caio, &request.id)?;
 // persist `approved.grants`
 ```
+
+A role change is judged against who the actor and the subject are *now*, not as the request froze them. Give the flow a source of subjects with `with_subjects(&source)` (a closure `Fn(&Subject) -> Result<Subject, String>` over wherever you keep the roles works): on approval it rereads the actor and the target, runs the invariants over those, and returns `Approved::role_delta`, the one role given or taken, to apply over the roles you store (`RoleDelta::apply_to`) instead of writing a stored subject back. Without a source, or when the source cannot read the subject, approving a role change is refused with the violation `current_subject` and the request stays pending; a change to grants needs no source. `Elevations` and `Recertifications` take the same `with_subjects`.
 
 An approver who is the author, lacks the permission, or meets invariants that now refuse gets `ApprovalError::Refused` and the request stays pending; `reject(&review, &caio, id, "reason")` closes it with a reason, and `expire_due(now, &meta)` closes the ones whose expiry came (approving a due request closes it too). With an auditor on the governance, every step is a record (`mutation_propose`, `mutation_approve`, `mutation_reject`, `mutation_expire`; see [`docs/audit-format.md`](docs/audit-format.md)), and the approval record is written before the change is applied. The crate keeps no clock and no database: pass the instant, and serialise approvals of one request when several processes share a store. Not covered: several approvers (quorum) and the author withdrawing their own request.
 
@@ -301,6 +306,7 @@ let target = ElevationTarget::permission("project.edit", TargetSelector::exact("
 let policy = ElevationPolicy::new().with(
     ElevationRule::new(target.key(), 4 * HOUR, "org.approve", org_resource)
         .requiring_justification()
+        .limited_to(TargetSelector::exact("project", "p1"), Some(org())) // the widest target and scope it covers
         .allowing_break_glass(HOUR), // never longer than the rule's own maximum
 );
 let flow = Elevations::new(&governance, &policy, &store); // + .with_impact(&options)
@@ -313,8 +319,9 @@ flow.revoke(&review, &ana, "e1", Some("done"))?;    // early, by the actor or by
 ```
 
 - **Approval.** `approve` is `Approvals::approve` with the window opening at the instant of the approval: the elevation becomes an allow grant `elevation:<id>` or a role assignment with `valid_from` and `valid_until`, so the engine drops it at the instant, with no job. The author never approves their own request, the invariants run again over `current` and the impact (`with_impact`) is in the request, as for any change. A policy tightened after the request refuses an approval that would go past the new maximum. A duration over the maximum, a missing justification and a role or permission the policy does not list are refused when asked.
-- **Break-glass.** `ElevationRequest::break_glass()` is allowed only where the rule has `allowing_break_glass`, with its own, shorter maximum and a justification. The actor approves it themselves: it is in force at once, marked `break_glass` and with a review `pending`. It needs an auditor at `forensic`, and its records are written with `FailMode::Closed` whatever the call, the permission or the auditor say: if the sink fails, the elevation is denied. Another actor who holds the approver permission closes the review with `close_review` (`elevation_review` record, also forensic and closed); `pending_reviews()` lists what is open. The actor cannot close their own.
-- **Revocation and renewal.** `revoke` takes the grant or the role back through the governance and keeps the `Revocation` in the request. Renewing is a new request.
+- **Limit.** `limited_to(target, scope)` is the widest target and scope the rule covers: a request, and its approval, for a wider one is refused with the violation `elevation_limit`. A target is equal or narrower when it has the same kind and, if the limit names an id, the same id; a request with no scope is wider than a limit that has one. A rule with break-glass needs the limit and refuses break-glass requests without it; a rule without break-glass keeps working with no limit.
+- **Break-glass.** `ElevationRequest::break_glass()` is allowed only where the rule has `allowing_break_glass` and `limited_to`, with its own, shorter maximum and a justification. The actor approves it themselves: it is in force at once, marked `break_glass` and with a review `pending`. It needs an auditor at `forensic`, and its records are written with `FailMode::Closed` whatever the call, the permission or the auditor say: if the sink fails, the elevation is denied. Another actor who holds the approver permission closes the review with `close_review` (`elevation_review` record, also forensic and closed); `pending_reviews()` lists what is open. The actor cannot close their own.
+- **Revocation and renewal.** `revoke` takes the grant or the role back through the governance and keeps the `Revocation` in the request. Renewing is a new request; a break-glass is not renewed by its own actor while the previous one for the same target is in force or waits for its review. A role elevation is taken back from the subject as it is after the assignment. `Approvals` refuses a request that carries an elevation (`elevation_policy`): decide it with `Elevations`.
 - **Where it is kept.** The elevation is the `elevation` field of the `PendingRequest`, so the stores need no schema change. A decided request is annotated with the revocation or the review through `PendingStore::annotate` (the decision is not touched); implement it in your own store, the default refuses. `Elevations::active(now)` lists what is in force.
 - **Real time.** In `strig-sync`, `hub.elevation_approved(&request, now)` publishes the `Change` of the elevation and schedules the expiry notice at `valid_until` (the same mechanism as the windows the `CapabilityCache` follows); `hub.elevation_revoked(&request)` publishes the revocation.
 - **Choices to know.** Revocation is judged by the invariants as the one who revokes, so an invariant such as `NoSelfManagement` can refuse a self-revocation. A request for a role or permission the policy does not list is an attempt to escalate: it is refused with the violation `not_in_policy` and audited (`mutation_propose`, outcome `rejected`, `refusal: not_in_policy` in the metadata) at the auditor's level, with no rule needed; a failing sink in `closed` mode turns it into an `audit` refusal. A refused `revoke` on a request that is not an elevation, not approved, already revoked or already over leaves no record. `annotate` runs after the grant was applied: if it fails the grant is already gone and the request lacks the mark, so the caller keeps the grants it was given.
@@ -323,7 +330,7 @@ In JavaScript, `Elevations` (`@the-hades-organization/strig/approvals`) keeps th
 
 ```js
 const flow = new Elevations(engine, store.pendingStore, {
-  elevation: [{ key: { permission: 'project.edit' }, maxDurationMs: 4 * HOUR, approverPermission: 'org.approve', approverResource: orgResource, requireJustification: true, breakGlass: { maxDurationMs: HOUR } }],
+  elevation: [{ key: { permission: 'project.edit' }, maxDurationMs: 4 * HOUR, approverPermission: 'org.approve', approverResource: orgResource, requireJustification: true, breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' }, scope: org } }],
   invariants,
   audit: { level: 'forensic' },
 });
@@ -355,7 +362,7 @@ to clash only inside the same anchor. The `SeparationOfDuties` invariant refuses
 accumulation that did not exist, whichever way the member is reached: a direct role, an inherited one (`RoleGraph`), a
 grant or a temporary elevation. The `Violation` names the set and both sides. Removing and revoking never create a clash,
 so a set that is already violated can always be repaired; a `deny` is never read as taking a member away. `with_subjects`
-adds subjects whose holdings an added grant is also judged against. `Impact` lists the clashes a change would create in
+adds subjects whose holdings an added grant is also judged against, and `with_source` reads the user a grant names (with the roles they hold now) from a `SubjectSource`, refusing the grant if it cannot; `strict()` refuses a permission-set member for a user it cannot read. `Impact` lists the clashes a change would create in
 `separation` whether or not the invariant is on, and `strig lint` reports the sets already violated (`L009`).
 
 **Dynamic.** A `conflicting_actions` rule says that whoever did a `first` action on a resource does not do a `then`
@@ -431,7 +438,7 @@ let closed = flow.close(&review, &bia, "2026-q4")?; // from the deadline on: the
 ```
 
 - **Campaign.** The scope (an anchor, permissions, roles, subject kinds), the reviewer (whoever holds a permission on a resource, a role, or one declared subject, with `ReviewerRoute`s that send a permission or role to another rule), the deadline, the period a kept item stays certified and the default action. Opening is refused when the opener is anonymous, the deadline is not in the future, the period is zero, an escalation default has no reviewer or nothing falls in the scope. With `with_impact` each item carries what revoking it would take from others.
-- **Decision.** `Keep` certifies the access for the period (the grant is not changed: the certification is the item). `Revoke` becomes a `Mutation` (`Remove` or `RevokeRole`) through the governance with the reviewer as the actor, so the invariants and the audit apply; persist the `grants` and `revoked_role` it returns. `Delegate` hands the item to someone who holds the reviewer permission, with a reason. The reviewer needs the campaign's permission, never reviews their own access, and separation of duties applies to them: a reviewer who has a clash is refused. Nobody decides from the deadline on.
+- **Decision.** `Keep` certifies the access for the period (the grant is not changed: the certification is the item). `Revoke` becomes a `Mutation` (`Remove` or `RevokeRole`) through the governance with the reviewer as the actor, so the invariants and the audit apply; persist the `grants` it returns and the `role_delta` (or the `role_deltas` of `close`), applied over the roles you store; with `with_subjects` they land on the roles held now, never on the roles at the opening. `Delegate` hands the item to someone who holds the reviewer permission, with a reason. The reviewer needs the campaign's permission, never reviews their own access, and separation of duties applies to them: a reviewer who has a clash is refused. Nobody decides from the deadline on.
 - **Closing.** From `due_at`, `close` runs the default action over the items nobody reviewed: `Expire` revokes them through the governance (an item the governance refuses to expire is `Flagged` with the reason), `Flag` leaves them marked and `Escalate` hands them to another reviewer rule. Flagged and escalated items stay in the report as `unresolved`. `Campaign::report()` counts the campaign by outcome and by reviewer.
 - **Audit.** Opening, each decision and the closing are `recert_open`, `recert_decide` and `recert_close` records with the campaign, item, decision and target in the `recert` field (see `docs/audit-format.md`).
 - **Where it is kept.** `RecertStore` is `MemoryRecertStore`, `PgRecertStore` (`strig-postgres`, migration 5 adds `strig_recert`) or `JsonFileStore.recertStore` in JavaScript. A write carries the campaign's `revision`: a stale write is refused, so two reviewers of the same campaign do not overwrite each other; a host with several processes also serialises per campaign before it applies the grants.
@@ -482,16 +489,31 @@ The numbers are checked: the `estimates_match_reference_records` and `decision_e
 
 ### Hash chain
 
-At the `forensic` level each record carries the hash of the previous one. `audit::verify_chain` detects an edited or removed record, and `Auditor::resume_chain` continues the chain after a restart.
+At the `forensic` level each record carries the hash of the previous one. `audit::verify_chain` detects an edited or removed record (including the ones at the start: the first record must open the chain unless you check against a start anchor, see below), and `Auditor::resume_chain` continues the chain after a restart.
 
-The exact bytes of a record and the hash computation, with a test vector another language can reproduce, are in [docs/audit-format.md](docs/audit-format.md). The same page explains how to take only the records and chain them in your own log, and how to anchor the head of the chain outside (`Auditor::chain_head`, then `verify_chain_anchored(&records, start, head)`), which is what catches records cut off the end.
+The exact bytes of a record and the hash computation, with a test vector another language can reproduce, are in [docs/audit-format.md](docs/audit-format.md). The same page explains how to take only the records and chain them in your own log, and how to anchor the head of the chain outside (`Auditor::chain_head`, then `verify_chain_anchored(&records, start, head)`), which is what catches records cut off the end. A trail that does not begin at the start of the chain is checked with its start anchor (`verify_chain_anchored(&records, Some(start), head)`, `--anchor-start` in the report).
+
+### Policy version and hash in decisions
+
+To re-evaluate a stored decision against the policy that was in force, the decision says which policy decided. Build the engine to stamp it:
+
+```rust
+let engine = spec.stamped_builder(Some("2026.11.1"))?.build()?; // hash of the spec + your version
+let decision = engine.decide(&ctx, &request);
+decision.policy_hash;    // Some("4815476502ac…"), SHA-256 of the canonical JSON of the spec
+decision.policy_version; // Some("2026.11.1"), the label you gave, not interpreted
+```
+
+Or set them one by one with `EngineBuilder::policy_version` and `EngineBuilder::policy_hash`; `EngineSpec::policy_hash()` computes the hash without building an engine, so you can store it next to each release of the policy. The hash covers the catalog, roles, relations, strategy, overrides and the relation depth, and changes when any of them does; the same spec gives the same hash on every platform. It does not cover grants, tuples, invariants or your functions. In JavaScript pass `new Engine(spec, { policyVersion: '2026.11.1', policyHash: true })` (`decision.policyHash`, `decision.policyVersion`); in Python `Engine(spec, policy_version='2026.11.1', policy_hash=True)`; in Go `NewEngine(spec, WithPolicyVersion("2026.11.1"), WithPolicyHash())`; in Java `new Engine(spec, "2026.11.1", true)`. Without these, decisions carry no stamp and nothing changes.
+
+From `standard` upward the audit record of a decision carries `policy: { hash, version }` (each only when set), under the hash of the chain, and a record without it keeps its canonical form: trails written before still verify. `strig audit report` lists the policies found in the trail, with the records and the period of each. The definition of the hash is in [docs/audit-format.md](docs/audit-format.md).
 
 ### Verifiable by third parties
 
 A hash chain proves the log is intact to whoever holds all of it. Three additions let an auditor check the trail without trusting the host, and none changes the record or its hash:
 
 - **Merkle proofs** (`strig::merkle`, feature `audit`): the records are the leaves of an RFC 6962 / RFC 9162 tree. `MerkleTree::from_records(&records)` gives the root, an inclusion proof for one record and a consistency proof between two heads, so you can hand one record or one stretch to an auditor without the rest. `verify_inclusion` and `verify_consistency` are pure; in JS, `verifyMerkleInclusion({ record, index, size, proof, root })` and `verifyMerkleConsistency({ first, second, firstRoot, secondRoot, proof })`.
-- **RFC 3161 time stamps** (feature `timestamp`, off by default; the core without it gains no dependency): `TimestampRequest::for_chain_head(head, nonce)` builds the request for the head, you send it to a TSA, and `timestamp::verify_response` (JS: `verifyTimestamp({ response, head, roots, nonce? })`, no network) checks the imprint, nonce, policy, signature and the certificate chain against the roots **you** supply. Without a root it refuses everything. `examples/timestamp_http.rs` sends the request with `curl`.
+- **RFC 3161 time stamps** (feature `timestamp`, off by default; the core without it gains no dependency): `TimestampRequest::for_chain_head(head, nonce)` builds the request for the head, you send it to a TSA, and `timestamp::verify_response` (JS: `verifyTimestamp({ response, head, roots, nonce? })`, no network) checks the imprint, nonce, policy, signature and the certificate chain against the roots **you** supply. Without a root it refuses everything. It also requires strict DER, the ESS `signingCertificate` to name the signer, `keyCertSign` and `pathLenConstraint` on issuers (`nameConstraints` are refused as unsupported), and a signer with a critical `id-kp-timeStamping`-only extended key usage; the conformance report fails a stamp dated before the latest record. `examples/timestamp_http.rs` sends the request with `curl`.
 - **Conformance report**: `strig audit report trail.jsonl --anchor-head <hash> --timestamp head.tsr --root ca.pem [--json]` summarizes the period, records per action and outcome, changes per actor, refusals per invariant, chain breaks, anchors and stamps, and exits `1` when the trail does not conform. The same data is `strig::audit_report::ConformanceReport`.
 
 The tree, the stamp and their test vectors, reproducible in another language, are in [docs/audit-format.md](docs/audit-format.md).
@@ -510,7 +532,7 @@ let auditor = Auditor::new(AuditLevel::Forensic, sink)
 
 `with_redactor` masks attributes before the record is hashed and written, so the hash covers the masked version.
 
-In JS the sink is a synchronous function; a throw is a failure of the sink:
+In JS the sink is a synchronous function; a throw is a failure of the sink, and so is returning a Promise (an `async` function): a write still pending cannot count as done, so `closed` mode refuses the change. Write synchronously, or queue the record yourself and fail the sink when the queue is full:
 
 ```js
 const engine = new Engine(spec, {
@@ -729,6 +751,12 @@ An instance that is behind reloads (or waits for the `Change`) until the timeout
 - **Decision server.** `/v1` accepts the token in the `x-strig-min-revision` header on every route, and in the `min_revision` field of `check` and `check/batch`. A source behind it answers `503` with `revision_not_reached` (or `revision_mismatch` for another scope); the answers carry the `revision` they were made from. These refusals do not count against the client's circuit breaker. In Rust: `Client::check_at_least` and `check_batch_at_least`; `Snapshot::with_revision` on the source.
 - **JavaScript.** `new PermissionClient({ ..., minRevision: 'tenant@42' })` or `client.requireRevision(rev)` after a write: until the capabilities reach it every decision denies (`client.behind()`, `client.revision(scope)`). The React and Angular bindings expose it: `useStrigStatus().behind` and `useRequireRevision()`, `StrigService.status().behind` and `requireRevision()`. `RemoteClient` takes `minRevision` in its options, per `check` or per `checkBatch(requests, { minRevision })`, sends the header, and denies an answer that does not prove the revision, so a server that ignores it cannot talk the client past it. `openSession` takes `revision` (what this instance has loaded) and `minRevision`.
 
+### Limits on a session
+
+A client that can open the real-time endpoint can send `watch`. A session keeps at most `SessionOptions::with_max_scopes` scopes (default 256, counting the ones it opened with); a `watch` past it gets an `error` with `too_many_scopes` and the rest of that batch is ignored. `with_scope_filter(|subject, scope| ...)` is the hook where the application authorizes the scopes a client asks to watch (the ones refused when the session opens are dropped, a refused `watch` gets `scope_not_allowed`): without it every scope is accepted, so check the tenant of the scope there. `with_min_revision` (and `Realtime::sse_at_least`) makes the SSE endpoint honor `?min_revision=`. An `error` never carries the text of the loader: it is the fixed code `source_unavailable`, and the detail goes to the log. Lower `WebSocketUpgrade::max_message_size` too, since a `watch` is small. `CapabilityCache` counts the changes it sees, and `EngineProvider` stores a set only if none arrived while it was loading, so a revoked grant is not put back by a slow load.
+
+In JavaScript, `openSession` takes `maxScopes` (default 256), `scopeFilter` and `onError`, answers a message of the wrong shape with `invalid_message`, and handles one message at a time per session, so the newest data is the last the client receives. `PermissionClient` takes `idleTimeoutMs` (default 60000, `0` off): a connection silent for that long is dropped and reopened, the capabilities it held are forgotten, and `can()` denies until the new connection sends fresh ones. Set it above your server's heartbeat.
+
 ## Postgres storage
 
 `strig-postgres` also keeps the data in Postgres: grants, ReBAC tuples, role assignments and pending requests, behind the same traits the engine already reads (`GrantSource`, `GrantIndex`, `TupleStore`, `TupleIndex`, `PendingStore`).
@@ -768,6 +796,8 @@ axum::serve(listener, router).await?;
 
 The router serves `POST /v1/check`, `/v1/check/batch`, `/v1/list`, `/v1/who` and `/v1/access`, plus `GET /health/live` and `/health/ready`. Grants come from a `DecisionSource`; `MemorySource` holds a `Snapshot` you can `replace`. Decisions use the server's clock. The full contract is in [`crates/strig-server/API.md`](crates/strig-server/API.md).
 
+> **The server does not authenticate and has no rate limit.** `/v1/list`, `/v1/who` and `/v1/access` tell whoever reaches the port who can do what. Bind it to a private interface (the example uses `127.0.0.1`) and put it behind a gateway or a service mesh that authenticates the caller and limits the rate, as [`API.md`](crates/strig-server/API.md) describes.
+
 The client fails closed. Only a `200` counts as an answer: a timeout, a refused connection, a `503` or an unreadable body becomes `ClientDecision::Denied` with the reason, and a circuit breaker stops calling a server that keeps failing.
 
 ```rust
@@ -784,7 +814,7 @@ if client.check(&request).await.is_allowed() {
 
 ### AuthZEN
 
-`DecisionServer::new(source).with_authzen(AuthzenConfig::default())` also serves the [OpenID AuthZEN Authorization API 1.0](https://openid.net/specs/authorization-api-1_0.html) (Final, January 2026) next to `/v1`, so gateways and platforms that speak the standard query Strig with no adapter: `POST /access/v1/evaluation`, `/access/v1/evaluations` (with the three `evaluations_semantic`s), `/access/v1/search/subject`, `/access/v1/search/action`, `/access/v1/search/resource` (with a `ResourceCatalog`) and `GET /.well-known/authzen-configuration` (with an issuer). `subject.properties` become attributes, with `roles` and `principals` properties for roles and principals; the broader steps of the resource path come from a `path` property or from a `PathResolver` the server owns; `context` is `env`. It fails closed like `/v1`: a malformed request is a `400`, a permission that is not in the catalog is `{"decision": false}`, and a server that cannot decide answers `500`. The mapping and what is left out are in [`crates/strig-server/API.md`](crates/strig-server/API.md#authzen-authorization-api).
+`DecisionServer::new(source).with_authzen(AuthzenConfig::default())` also serves the [OpenID AuthZEN Authorization API 1.0](https://openid.net/specs/authorization-api-1_0.html) (Final, January 2026) next to `/v1`, so gateways and platforms that speak the standard query Strig with no adapter: `POST /access/v1/evaluation`, `/access/v1/evaluations` (with the three `evaluations_semantic`s), `/access/v1/search/subject`, `/access/v1/search/action`, `/access/v1/search/resource` (with a `ResourceCatalog`) and `GET /.well-known/authzen-configuration` (with an issuer). `subject.properties` become attributes, with `roles` and `principals` properties for roles and principals; the broader steps of the resource path come from a `path` property or from a `PathResolver` the server owns; `context` is `env`. It fails closed like `/v1`: a malformed request is a `400` (so is one whose attribute names, attribute count or nesting go past `with_max_attribute_key_bytes`, `with_max_attributes` and `with_max_attribute_depth`; 256 bytes, 1024 and 16 by default), a permission that is not in the catalog is `{"decision": false}`, and a server that cannot decide answers `500`. The mapping and what is left out are in [`crates/strig-server/API.md`](crates/strig-server/API.md#authzen-authorization-api).
 
 ```rust
 let config = AuthzenConfig::default()
@@ -810,13 +840,15 @@ let service = DecisionServer::new(source).envoy_service(envoy);
 service.serve(TcpListener::bind("127.0.0.1:9191").await?, shutdown).await?;
 ```
 
+Hardening of the mapping: a path segment with a `;` (a path parameter, raw or encoded, `..;` included) matches no route by default, because some upstreams (Tomcat, Spring) drop it and would serve another path; `with_path_params(PathParams::Strip)` strips it as they do, and `..;x` stays a dot segment. Literals match exactly; `with_case_insensitive_paths(true)` is for an upstream that ignores case. Roles can come from the filter metadata with `with_roles_metadata("envoy.filters.http.jwt_authn", ["payload", "roles"])` (a list of strings or one string): then the roles header is never read and a missing claim means no roles. If you use the roles header, remove `x-user` and `x-roles` from the request before the JWT filter (some Envoy versions append to a header instead of replacing it). The decision server also caps the requests that wait for a `min_revision` (`ServerConfig::with_max_revision_waiters`, default 64): past it, with the data still behind, the answer is `503 overloaded` at once. `Client::check_at_least` and `check_batch_at_least` deny an answer whose `revision` does not prove the one required.
+
 ## Observability
 
 Every crate has an optional `tracing` feature, off by default. It adds spans through [`tracing`](https://docs.rs/tracing) and metrics through the [`metrics`](https://docs.rs/metrics) facade, so you pick the backend: Prometheus, OpenTelemetry or your own recorder. The features chain (`strig-sync/tracing` turns on `strig/tracing`, `strig-postgres/tracing` and `strig-redis/tracing` turn on `strig-sync/tracing`, `strig-server/tracing` turns on `strig/tracing`).
 
 ```toml
-strig = { version = "0.8", features = ["tracing"] }
-strig-server = { version = "0.8", features = ["tracing"] }
+strig = { version = "1.0", features = ["tracing"] }
+strig-server = { version = "1.0", features = ["tracing"] }
 ```
 
 With the feature off nothing is compiled in: the instrumented entry points are the plain calls. With it on and no subscriber or recorder installed, a decision costs about 110 ns more (`decide/simple`: 518 ns off, 630 ns on, against 517 ns before the feature existed; the bigger operations are within noise). The core still does no IO and still compiles to WebAssembly with and without the feature; there the decision latency histogram is not recorded, because `std::time::Instant` is not available on `wasm32-unknown-unknown`. The JavaScript binding is not instrumented yet.
@@ -1040,6 +1072,7 @@ app.use(authorizeRoutes({ subject, local: { engine, context }, routes })); // be
 Paths use the framework syntax: literal segments, `:name` for one segment, a trailing `*` for one or more. The first matching rule decides, so write the specific ones first; `HEAD` falls under `GET` rules, and `*` as the method means any. The table matches the way the framework routes, so no request can slip past a protected rule into a broader public one: every segment is percent-decoded before the comparison (`/%61dmin/1` is `/admin/1`; `%2F` stays inside its segment; a malformed escape matches nothing), and literals ignore case with `caseSensitive: false`. The default is the framework's own: Express ignores case, Fastify is case sensitive (set `caseSensitive` on the table if you changed the Fastify option), Nest follows its platform. Pass `{ caseSensitive: false }` to `assertRoutesCovered` for an Express app. Each rule has `permission` or `public: true` (a bad table throws at startup). `resource` receives the request and the matched `params`: at app level Express has not filled `req.params` yet.
 
 - **Express** (`/express`) and **Fastify** (`/fastify`): `authorizeRoutes(options)` is a global middleware or `onRequest` hook (`fastify.addHook('onRequest', ...)`). It also answers 403 for URLs with no route, and a CORS preflight needs a rule or has to be answered before it.
+  Fastify (and Nest on Fastify) decides on the route the router resolved (its pattern with the params filled in), so router options such as `useSemicolonDelimiter` or `caseSensitive` cannot send a request to a handler through a looser rule; a request with no resolved route is denied. Express (and Nest on Express) matches `originalUrl` and also what the router will see (`baseUrl` + `url`) and refuses the request when the two land on different rules, so mount the table before any rewrite or `method-override` middleware.
 - **NestJS** (`/nestjs`): `{ provide: APP_GUARD, useValue: new StrigRouteGuard(options) }`. The table decides first. If it allows, a `@Can` on the handler adds a second check that must also pass: `@Can` narrows, it never opens what the table denies (and it applies on a `public` rule too). A handler without `@Can` needs nothing else.
 
 Put the table under test so it cannot drift from the app (`/testing`):
@@ -1121,6 +1154,58 @@ The route guard waits for the first capabilities (`waitMs`, default 5000 ms) so 
 
 React and Angular are optional peer dependencies and are imported statically, so your bundler resolves its own copy (a copy loaded behind its back could be a second React and break the hooks). A missing peer therefore fails at module resolution with the loader's own error naming the package, not with `MissingPeerError` as the Express, Fastify and NestJS integrations do. The package ships Angular as partial Ivy output for the Angular linker. Vue and Svelte can follow the same way: the bridge in `client-bridge.ts` is framework-neutral and each binding is about a hundred lines.
 
+### Next.js and Tauri
+
+Nothing here is required: `load()`, `useCan` and `PermissionClient` work as before. This section is for the two places where the browser engine needs a little care. The runnable versions are in `examples/nextjs` (App Router, a Server Component and a Client Component) and `examples/tauri` (Vite frontend with `await load()` at boot).
+
+**The engine loads on the client only.** `StrigEngineProvider` calls `load()` in an effect, so the server never touches the `.wasm`. It renders the same thing on the server and on the first client render (engine `loading`, every check denies), so hydration cannot diverge. Once the engine is ready it builds your client with `create(strig)` and provides it to the same `useCan`, `<Can>` and `useStrigStatus`:
+
+```tsx
+'use client';
+import { PermissionClient } from '@the-hades-organization/strig/client';
+import { StrigEngineProvider, useCanState, useStrigEngine } from '@the-hades-organization/strig/react';
+
+const create = (strig) =>
+  new PermissionClient({ url: '/strig/stream', scopes: [project], strig, engine: new strig.Engine(spec) });
+
+<StrigEngineProvider create={create}>
+  <Edit />
+</StrigEngineProvider>;
+
+function Edit() {
+  const { allowed, ready } = useCanState('document.edit', doc); // useCan keeps its signature and stays synchronous
+  const engine = useStrigEngine(); // { status: 'loading' | 'ready' | 'error', strig, error }
+  if (!ready) return <Spinner />; // not "denied": no final answer yet
+  return allowed ? <Editor /> : <ReadOnly />;
+}
+```
+
+`useCan` denies while the engine loads, on the server and when the load fails; `useCanState` adds `ready`, which is `false` until capabilities are in. A failed load is `ready: true, allowed: false` for good, with the error in `useStrigEngine()`, so the screen does not wait forever. Decisions computed on the server and passed as an initial value are not offered: a value the client has not confirmed is a value to distrust, and the deny-first render costs one frame.
+
+**Outside React.** After `await load()` resolves, `loaded()` returns the engine (or `undefined` before that) for synchronous code. Nothing is allowed before the load:
+
+```ts
+import { load, loaded } from '@the-hades-organization/strig';
+await load({ wasm }); // once, at boot
+const strig = loaded(); // Strig | undefined
+```
+
+**Synchronous load, optional.** If you already hold the module, `loadSync({ wasm })` takes a `WebAssembly.Module` or the bytes, fetches nothing and returns the engine. Invalid input throws and leaves nothing loaded, and so does calling it while a `load()` is still in flight (await that `load()` instead; a second `load()` joins the one in flight). The `.wasm` is not embedded in the bundle by default, and `loadSync` is not the default path:
+
+| Path | Use it when | Cost |
+| --- | --- | --- |
+| `load()` (async) | Most apps: the browser, Next.js, Tauri with the `.wasm` as an asset | One extra request for the `.wasm` (6.6 MB, about 1.5 MB gzip) |
+| `loadSync({ wasm: bytes })` | The bytes are already in memory: Tauri with the file embedded or read from disk, tests | Compiles on the calling thread (about 5 ms warm in Chromium 159 on the author's machine; a cold compile is slower), and browsers limit synchronous compilation of large modules on the main thread, so check the limit of the browsers you support |
+| `loadSync({ wasm: module })` | A `WebAssembly.Module` compiled elsewhere (a worker with `WebAssembly.compile`, a previous `load`) | Instantiation only |
+
+In Node, `loadSync()` loads the native module and `loadSync({ wasm })` throws; use `load({ backend: 'wasm' })` there.
+
+**The `.wasm` asset.** `@the-hades-organization/strig/wasm` points at the file. Let the bundler resolve the URL, or copy it to `public/`, and pass it to `load({ wasm })` (a URL, `Response`, bytes or `WebAssembly.Module`). Next.js (webpack) and Vite emit the asset on their own when the browser entry is imported; the `wasm` option is for when you want to choose the URL. If the server answers with the wrong MIME type, `instantiateStreaming` fails and the load falls back to reading the bytes: it resolves, it never hangs, and a `.wasm` that is missing rejects without allowing anything. A rejected `load()` is not cached, so calling it again retries.
+
+**Next.js.** `dist/react.js` starts with `'use client'`, so a Server Component can import `Can` and the provider without a wrapper file. The `node` condition of `exports` resolves the native addon for the server bundle, and `next build` of `examples/nextjs` passes without `serverExternalPackages`, because the engine is only imported by code that runs in the browser. If you import `@the-hades-organization/strig` itself from server code, that is the native addon: keep it out of Client Components.
+
+**Tauri.** The webview serves your files from its own protocol (`tauri://localhost`, `http://tauri.localhost`, WebKitGTK on Linux). Import the `.wasm` as a URL (`?url` in Vite), `await load({ wasm })` before the first render and call `loaded()` after. Add `'wasm-unsafe-eval'` to `script-src` in the CSP. The example ran in headless Chromium; `tauri build` itself was not run in the repository's checks.
+
 ### Filtering a listing in Prisma, Drizzle and Kysely
 
 `engine.list(...)` says what a subject can reach in a kind; `/prisma`, `/drizzle` and `/kysely` turn that answer into the `where` of your ORM, with the same meaning as `PgTables` has in Rust. Each takes the `list` result and a mapping of where the resource keeps what the filter reads, and returns `{ permission, where, settled?, residual }`. Drizzle and Kysely are optional peers (Kysely is never imported: its builder arrives as the callback argument); Prisma needs none, since the `where` is a plain object.
@@ -1201,8 +1286,10 @@ To build it from the repository: `pip install maturin && cd crates/strig-python 
 `github.com/The-Hades-Organization/Strig/bindings/go` is the Go binding over the same engine and the same JSON `EngineSpec` as the other APIs. It runs the engine compiled to WebAssembly (`crates/strig-wasi`, a plain C ABI with JSON in and out) on [wazero](https://wazero.io), pure Go with no cgo, and the module is embedded with `go:embed`. Go 1.22 or later.
 
 ```sh
-go get github.com/The-Hades-Organization/Strig/bindings/go@<tag>   # a release tag of this repository
+go get github.com/The-Hades-Organization/Strig/bindings/go@v1.0.0
 ```
+
+The module lives in a subdirectory, so Go resolves its versions from tags prefixed with that directory: each release creates `bindings/go/vX.Y.Z` next to `vX.Y.Z` (the module proxy cannot see the plain `vX.Y.Z` for it). Ask for the same `X.Y.Z` as the other packages; `go get ...@latest` finds the newest one.
 
 ```go
 import strig "github.com/The-Hades-Organization/Strig/bindings/go"

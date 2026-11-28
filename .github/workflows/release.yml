@@ -9,13 +9,28 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The release toolchain is pinned (1.99.0) so a rerun builds the same binaries; keep it in sync with
+  # WASI_TOOLCHAIN in bindings/scripts/build-wasi.sh.
 
 jobs:
   verify:
     name: tag matches version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: The tagged commit is on main and its CI passed
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          passed="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
+          echo "successful CI runs for $GITHUB_SHA: $passed"
+          test "$passed" -ge 1
       - name: Compare tag, workspace and npm versions
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -32,12 +47,24 @@ jobs:
     name: crates.io
     needs: verify
     runs-on: ubuntu-latest
-    env:
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    # The environment holds the reviewers and the tag-only deployment policy; the secret below is a fallback
+    # for as long as crates.io trusted publishing is not configured for this workflow.
+    environment: crates
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.99.0
+      - name: Exchange the OIDC token for a short-lived crates.io token (trusted publishing)
+        id: auth
+        continue-on-error: true
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           for crate in strig strig-macros strig-sync strig-redis strig-postgres strig-axum strig-server strig-cli; do
@@ -84,9 +111,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: 1.99.0
           targets: ${{ matrix.target }}
       - name: Build the N-API module
         run: cargo build -p strig-node --features napi --release --locked --target ${{ matrix.target }}
@@ -94,7 +122,7 @@ jobs:
         run: |
           mkdir -p native
           cp "target/${{ matrix.target }}/release/${{ matrix.lib }}" "native/strig.${{ matrix.platform }}.node"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-${{ matrix.platform }}
           path: native/strig.${{ matrix.platform }}.node
@@ -105,16 +133,17 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: 1.99.0
           targets: wasm32-unknown-unknown
       - name: Install wasm-bindgen-cli (same version as the crate dependency)
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - name: Build the WebAssembly package
         working-directory: crates/strig-node
         run: sh scripts/build.sh wasm
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: wasm
           path: crates/strig-node/js/wasm/
@@ -125,28 +154,53 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: 1.99.0
           targets: wasm32-unknown-unknown
-      - name: The Go module at this tag embeds this engine
-        run: sh bindings/scripts/build-wasi.sh check
+      - name: The Go module at this tag embeds this engine, byte for byte
+        run: |
+          sh bindings/scripts/build-wasi.sh check
+          sh bindings/scripts/build-wasi.sh verify
       - name: Build the C-ABI WebAssembly module
         run: sh bindings/scripts/build-wasi.sh jvm
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: wasi
           path: bindings/jvm/wasm/strig.wasm
           if-no-files-found: error
+
+  go-tag:
+    name: go module tag
+    needs: [verify, wasi]
+    runs-on: ubuntu-latest
+    # The Go module is in bindings/go, so the proxy only serves it from a tag with that prefix.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Tag bindings/go at the release commit
+        run: |
+          tag="bindings/go/$GITHUB_REF_NAME"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists"
+            test "$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)" = "$GITHUB_SHA"
+          else
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
+          fi
 
   sbom:
     name: SBOM
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.99.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
       - name: Generate the CycloneDX documents
@@ -160,7 +214,7 @@ jobs:
             npm sbom --sbom-format cyclonedx --omit dev --omit peer > "../../../sbom/strig-$version-npm.cdx.json")
           ls -l sbom
           test "$(ls sbom | wc -l)" -ge 2
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom
           path: sbom/
@@ -170,27 +224,30 @@ jobs:
     name: GitHub release
     needs: [native, wasm, wasi, sbom]
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: native-*
           path: native
           merge-multiple: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: wasm
           path: wasm
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: wasi
           path: wasi
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: sbom
           path: sbom
@@ -208,6 +265,10 @@ jobs:
           test "$(ls dist/*.node | wc -l)" -eq 5
           (cd dist && sha256sum * > SHA256SUMS)
           ls -l dist
+      - name: Attest the build provenance of the assets (verify with gh attestation verify)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: dist/*
       - name: Take the notes from the CHANGELOG
         run: |
           version="${TAG#v}"
@@ -225,7 +286,11 @@ jobs:
           npm install @the-hades-organization/strig@$version
           \`\`\`
 
-          The \`.node\` files are the N-API modules, each shipped in its own npm package (\`@the-hades-organization/strig-<platform>\`); \`SHA256SUMS\` lists their hashes and the \`*.cdx.json\` files are the CycloneDX SBOMs of the crates and of the npm package.
+          \`\`\`sh
+          go get github.com/The-Hades-Organization/Strig/bindings/go@v$version
+          \`\`\`
+
+          The \`.node\` files are the N-API modules, each shipped in its own npm package (\`@the-hades-organization/strig-<platform>\`); \`SHA256SUMS\` lists their hashes (check the files with \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`, see SECURITY.md) and the \`*.cdx.json\` files are the CycloneDX SBOMs of the crates and of the npm package.
 
           [crates.io](https://crates.io/crates/strig/$version) · [docs.rs](https://docs.rs/strig/$version) · [npm](https://www.npmjs.com/package/@the-hades-organization/strig/v/$version)
           EOF
@@ -247,28 +312,32 @@ jobs:
     name: npm
     needs: [native, wasm]
     runs-on: ubuntu-latest
+    # See the crates job: the token is a fallback until npm trusted publishing is configured.
+    environment: npm
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - uses: actions/download-artifact@v8
+      - name: npm with trusted publishing support (11.5.1 or later)
+        run: npm install -g npm@^11.5.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: native-*
           path: crates/strig-node/js/native
           merge-multiple: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: wasm
           path: crates/strig-node/js/wasm
       - name: Compile the TypeScript sources
         working-directory: crates/strig-node/js
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run build:ts
       - name: Add the README
         run: |
@@ -347,15 +416,15 @@ jobs:
             target: x64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Build the abi3 wheel (one wheel covers Python 3.9 and later)
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           command: build
           args: --release --locked --out dist -m crates/strig-python/Cargo.toml
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-wheel-${{ matrix.platform }}
           path: dist/*.whl
@@ -366,12 +435,12 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: PyO3/maturin-action@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           command: sdist
           args: --out dist -m crates/strig-python/Cargo.toml
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: python-sdist
           path: dist/*.tar.gz
@@ -381,21 +450,23 @@ jobs:
     name: PyPI
     needs: [python-wheels, python-sdist]
     # Off unless the repository variable PYPI_PUBLISH is "true". Publishes with the PYPI_API_TOKEN secret of
-    # the pypi environment. The wheels above are built on every tag either way.
+    # the pypi environment, or by trusted publishing once it is configured on PyPI (an empty password makes the
+    # action use the OIDC token and upload the PEP 740 attestations). The wheels above are built on every tag either way.
     if: vars.PYPI_PUBLISH == 'true'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       contents: read
+      id-token: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: python-*
           path: dist
           merge-multiple: true
       - run: ls -l dist && test "$(ls dist/*.whl | wc -l)" -eq 5 && test "$(ls dist/*.tar.gz | wc -l)" -eq 1
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
           packages-dir: dist

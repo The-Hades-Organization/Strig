@@ -23,6 +23,36 @@ fn err(error: BindingError) -> JsFailure {
 /// `now`, apagaria o instante).
 struct Strict(Value);
 
+/// How deep a JavaScript value may nest, the same bound `serde_json` applies to text. The conversion recurses
+/// through the host on every level, so an unbounded one can overflow the JavaScript stack in the middle of wasm
+/// frames; refusing here keeps it an ordinary `INVALID_ARGUMENT`.
+const MAX_DEPTH: usize = 128;
+
+thread_local! {
+    static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One level of nesting entered; leaving it (also on an error) gives it back.
+struct Level;
+
+impl Level {
+    fn enter<E: serde::de::Error>() -> Result<Level, E> {
+        DEPTH.with(|depth| {
+            if depth.get() >= MAX_DEPTH {
+                return Err(E::custom("Exceeded maximum JSON nesting depth"));
+            }
+            depth.set(depth.get() + 1);
+            Ok(Level)
+        })
+    }
+}
+
+impl Drop for Level {
+    fn drop(&mut self) {
+        DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
 impl<'de> Deserialize<'de> for Strict {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Walk;
@@ -75,6 +105,7 @@ impl<'de> Deserialize<'de> for Strict {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Strict, A::Error> {
+                let _level = Level::enter()?;
                 let mut items = Vec::new();
                 while let Some(Strict(item)) = seq.next_element()? {
                     items.push(item);
@@ -83,15 +114,43 @@ impl<'de> Deserialize<'de> for Strict {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Strict, A::Error> {
+                let _level = Level::enter()?;
                 let mut fields = Map::new();
-                while let Some((key, Strict(value))) = map.next_entry::<String, Strict>()? {
-                    fields.insert(key, value);
+                // An entry whose value is `undefined` is an absent attribute, exactly as the native binding and
+                // `JSON.stringify` see it; mapping it to `null` would change what a condition decides.
+                while let Some((key, Entry(value))) = map.next_entry::<String, Entry>()? {
+                    if let Some(value) = value {
+                        fields.insert(key, value);
+                    }
                 }
                 Ok(Strict(Value::Object(fields)))
             }
         }
 
-        deserializer.deserialize_any(Walk)
+        // `serde-wasm-bindgen` hands `undefined` and `null` to the visitor as the same unit, so the raw value is
+        // taken first. A bare `undefined` is refused, as in the native binding.
+        let raw: JsValue = serde_wasm_bindgen::preserve::deserialize(deserializer)?;
+        if raw.is_undefined() {
+            return Err(serde::de::Error::custom("undefined cannot be represented as JSON"));
+        }
+        serde_wasm_bindgen::Deserializer::from(raw)
+            .deserialize_any(Walk)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// The value of an object entry: `None` when it is `undefined`, so the entry is dropped.
+struct Entry(Option<Value>);
+
+impl<'de> Deserialize<'de> for Entry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw: JsValue = serde_wasm_bindgen::preserve::deserialize(deserializer)?;
+        if raw.is_undefined() {
+            return Ok(Entry(None));
+        }
+        Strict::deserialize(serde_wasm_bindgen::Deserializer::from(raw))
+            .map(|strict| Entry(Some(strict.0)))
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -207,7 +266,11 @@ impl WasmContext {
 }
 
 /// A JavaScript function the engine calls back, synchronously, from inside a call of the host.
-struct WasmFn(js_sys::Function);
+struct WasmFn {
+    function: js_sys::Function,
+    /// Set for the audit sink: it must have finished writing when it returns, so a Promise is a refusal.
+    sync_only: bool,
+}
 
 // SAFETY: wasm32 here is single-threaded; the function is never touched from another thread.
 unsafe impl Send for WasmFn {}
@@ -220,10 +283,25 @@ fn thrown(error: JsValue) -> String {
     }
 }
 
+/// A Promise or any object with a callable `then`: a result that is not there yet, so it cannot count as done.
+fn is_thenable(answer: &JsValue) -> bool {
+    if !answer.is_object() {
+        return false;
+    }
+    // A `then` that cannot be read is treated as one: the value is not trusted as a finished write.
+    match js_sys::Reflect::get(answer, &JsValue::from_str("then")) {
+        Ok(then) => then.is_function(),
+        Err(_) => true,
+    }
+}
+
 impl HostFn for WasmFn {
     fn call(&self, arg: Value) -> Result<Value, String> {
         let arg = to_js(&arg).map_err(thrown)?;
-        let answer = self.0.call1(&JsValue::UNDEFINED, &arg).map_err(thrown)?;
+        let answer = self.function.call1(&JsValue::UNDEFINED, &arg).map_err(thrown)?;
+        if self.sync_only && is_thenable(&answer) {
+            return Err("the function must be synchronous; it returned a Promise".to_string());
+        }
         if answer.is_undefined() {
             return Ok(Value::Null);
         }
@@ -231,10 +309,10 @@ impl HostFn for WasmFn {
     }
 }
 
-fn host_fn(what: &str, value: JsValue) -> Result<Arc<dyn HostFn>, JsFailure> {
+fn host_fn(what: &str, value: JsValue, sync_only: bool) -> Result<Arc<dyn HostFn>, JsFailure> {
     value
         .dyn_into::<js_sys::Function>()
-        .map(|f| Arc::new(WasmFn(f)) as Arc<dyn HostFn>)
+        .map(|function| Arc::new(WasmFn { function, sync_only }) as Arc<dyn HostFn>)
         .map_err(|_| err(BindingError::invalid_argument(what, "esperado uma função")))
 }
 
@@ -267,7 +345,7 @@ fn hooks_of(hooks: &JsValue) -> Result<HostCallbacks, JsFailure> {
     let conditions = field(hooks, "conditions")?;
     if set(&conditions) {
         for (name, f) in entries_of("hooks.conditions", &conditions)? {
-            host.condition(name.clone(), host_fn(&format!("hooks.conditions.{name}"), f)?);
+            host.condition(name.clone(), host_fn(&format!("hooks.conditions.{name}"), f, false)?);
         }
     }
     let overrides = field(hooks, "overrides")?;
@@ -287,31 +365,39 @@ fn hooks_of(hooks: &JsValue) -> Result<HostCallbacks, JsFailure> {
             host.override_rule(
                 name,
                 except,
-                host_fn("hooks.overrides[].evaluate", field(&rule, "evaluate")?)?,
+                host_fn("hooks.overrides[].evaluate", field(&rule, "evaluate")?, false)?,
             );
         }
     }
     let invariants = field(hooks, "invariants")?;
     if set(&invariants) {
         for (name, f) in entries_of("hooks.invariants", &invariants)? {
-            host.invariant(name.clone(), host_fn(&format!("hooks.invariants.{name}"), f)?);
+            host.invariant(name.clone(), host_fn(&format!("hooks.invariants.{name}"), f, false)?);
         }
     }
     let sink = field(hooks, "auditSink")?;
     if set(&sink) {
-        host.audit_sink(host_fn("hooks.auditSink", sink)?);
+        host.audit_sink(host_fn("hooks.auditSink", sink, true)?);
     }
     let redact = field(hooks, "auditRedact")?;
     if set(&redact) {
-        host.audit_redact(host_fn("hooks.auditRedact", redact)?);
+        host.audit_redact(host_fn("hooks.auditRedact", redact, false)?);
     }
     let on_drop = field(hooks, "onAuditDrop")?;
     if set(&on_drop) {
-        host.on_audit_drop(host_fn("hooks.onAuditDrop", on_drop)?);
+        host.on_audit_drop(host_fn("hooks.onAuditDrop", on_drop, false)?);
     }
     let policy = field(hooks, "auditPolicy")?;
     if set(&policy) {
         host.set_audit_policy(crate::parse("hooks.auditPolicy", from_js(policy)?).map_err(err)?);
+    }
+    let version = field(hooks, "policyVersion")?;
+    if set(&version) {
+        host.set_policy_version(crate::parse("hooks.policyVersion", from_js(version)?).map_err(err)?);
+    }
+    let hash = field(hooks, "policyHash")?;
+    if set(&hash) {
+        host.set_policy_hash(crate::parse("hooks.policyHash", from_js(hash)?).map_err(err)?);
     }
     Ok(host)
 }

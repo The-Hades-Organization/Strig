@@ -103,7 +103,14 @@ impl<T: TupleIndex + ?Sized> TupleIndex for &T {
 
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryTuples {
-    map: HashMap<(ObjectRef, String), Vec<TupleSubject>>,
+    map: HashMap<(ObjectRef, String), Subjects>,
+}
+
+/// The subjects of one `(object, relation)`: in insertion order, with a set for the membership test.
+#[derive(Debug, Clone, Default)]
+struct Subjects {
+    list: Vec<TupleSubject>,
+    seen: HashSet<TupleSubject>,
 }
 
 impl InMemoryTuples {
@@ -114,10 +121,10 @@ impl InMemoryTuples {
     /// Returns `false` if the tuple already existed.
     pub fn insert(&mut self, tuple: Tuple) -> bool {
         let entry = self.map.entry((tuple.object, tuple.relation)).or_default();
-        if entry.contains(&tuple.subject) {
+        if !entry.seen.insert(tuple.subject.clone()) {
             return false;
         }
-        entry.push(tuple.subject);
+        entry.list.push(tuple.subject);
         true
     }
 
@@ -126,13 +133,15 @@ impl InMemoryTuples {
         let Some(entry) = self.map.get_mut(&key) else {
             return false;
         };
-        let before = entry.len();
-        entry.retain(|s| s != &tuple.subject);
-        before != entry.len()
+        if !entry.seen.remove(&tuple.subject) {
+            return false;
+        }
+        entry.list.retain(|s| s != &tuple.subject);
+        true
     }
 
     pub fn len(&self) -> usize {
-        self.map.values().map(Vec::len).sum()
+        self.map.values().map(|e| e.list.len()).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -153,7 +162,7 @@ impl FromIterator<Tuple> for InMemoryTuples {
 impl TupleStore for InMemoryTuples {
     fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject)) {
         if let Some(subjects) = self.map.get(&(object.clone(), relation.to_string())) {
-            for subject in subjects {
+            for subject in &subjects.list {
                 visitor(subject);
             }
         }
@@ -170,7 +179,7 @@ impl TupleIndex for InMemoryTuples {
     fn visit_subjects(&self, object: &ObjectRef, visitor: &mut dyn FnMut(&str, &TupleSubject)) {
         for ((o, relation), subjects) in &self.map {
             if o == object {
-                subjects.iter().for_each(|s| visitor(relation, s));
+                subjects.list.iter().for_each(|s| visitor(relation, s));
             }
         }
     }
@@ -245,7 +254,15 @@ static THIS: Rewrite = Rewrite::This;
 pub enum RebacError {
     #[error("profundidade máxima de relação ({0}) excedida")]
     DepthExceeded(usize),
+    #[error("orçamento de nós de relação ({0}) excedido")]
+    BudgetExceeded(usize),
+    /// The relation being exclusion-subtracted is derived from itself, so its answer is undefined.
+    #[error("ciclo de relação sob uma exclusão")]
+    Cycle,
 }
+
+/// Default of the most `(object, relation)` nodes one [`RelationSchema::check`] may evaluate.
+pub const DEFAULT_MAX_NODES: usize = 10_000;
 
 /// Derivation rules by `(object kind, relation)`. A relation with no rule is [`Rewrite::This`].
 #[derive(Debug, Clone, Default)]
@@ -278,12 +295,31 @@ impl RelationSchema {
         subject: &ObjectRef,
         max_depth: usize,
     ) -> Result<bool, RebacError> {
+        self.check_bounded(store, object, relation, subject, max_depth, DEFAULT_MAX_NODES)
+    }
+
+    /// Like [`RelationSchema::check`], with the most nodes the derivation may evaluate. Each
+    /// `(object, relation)` is evaluated once per call; past `max_nodes` the answer is
+    /// [`RebacError::BudgetExceeded`], which callers treat as they treat `DepthExceeded`.
+    pub fn check_bounded(
+        &self,
+        store: &dyn TupleStore,
+        object: &ObjectRef,
+        relation: &str,
+        subject: &ObjectRef,
+        max_depth: usize,
+        max_nodes: usize,
+    ) -> Result<bool, RebacError> {
         Checker {
             schema: self,
             store,
             subject,
             max_depth,
-            visiting: HashSet::new(),
+            max_nodes,
+            nodes: 0,
+            visiting: HashMap::new(),
+            memo: HashMap::new(),
+            low: usize::MAX,
         }
         .relation(object, relation, 0)
     }
@@ -302,6 +338,19 @@ impl RelationSchema {
         subject: &ObjectRef,
         max_depth: usize,
     ) -> (BTreeSet<ObjectRef>, BTreeSet<ObjectRef>) {
+        self.objects_with_bounded(index, kind, relation, subject, max_depth, DEFAULT_MAX_NODES)
+    }
+
+    /// Like [`RelationSchema::objects_with`], with the node budget of each check.
+    pub fn objects_with_bounded(
+        &self,
+        index: &dyn TupleIndex,
+        kind: &str,
+        relation: &str,
+        subject: &ObjectRef,
+        max_depth: usize,
+        max_nodes: usize,
+    ) -> (BTreeSet<ObjectRef>, BTreeSet<ObjectRef>) {
         let mut candidates = BTreeSet::new();
         index.visit_objects(kind, &mut |o| {
             candidates.insert(o.clone());
@@ -309,7 +358,7 @@ impl RelationSchema {
         let mut holds = BTreeSet::new();
         let mut failed = BTreeSet::new();
         for object in candidates {
-            match self.check(index, &object, relation, subject, max_depth) {
+            match self.check_bounded(index, &object, relation, subject, max_depth, max_nodes) {
                 Ok(true) => {
                     holds.insert(object);
                 }
@@ -339,10 +388,10 @@ impl RelationSchema {
         relation: &str,
         max_depth: usize,
     ) -> Result<Vec<TupleSubject>, RebacError> {
-        let mut out = Vec::new();
+        let mut out = Collected::default();
         let mut visiting = HashSet::new();
         self.collect_subjects(index, object, relation, 0, max_depth, &mut visiting, &mut out)?;
-        Ok(out)
+        Ok(out.list)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -354,7 +403,7 @@ impl RelationSchema {
         depth: usize,
         max_depth: usize,
         visiting: &mut HashSet<(ObjectRef, String)>,
-        out: &mut Vec<TupleSubject>,
+        out: &mut Collected,
     ) -> Result<(), RebacError> {
         if depth > max_depth {
             return Err(RebacError::DepthExceeded(max_depth));
@@ -387,13 +436,13 @@ impl RelationSchema {
         depth: usize,
         max_depth: usize,
         visiting: &mut HashSet<(ObjectRef, String)>,
-        out: &mut Vec<TupleSubject>,
+        out: &mut Collected,
     ) -> Result<(), RebacError> {
         match rewrite {
             Rewrite::This => {
                 index.visit(object, relation, &mut |s| {
-                    if !out.contains(s) {
-                        out.push(s.clone());
+                    if out.seen.insert(s.clone()) {
+                        out.list.push(s.clone());
                     }
                 });
                 Ok(())
@@ -423,12 +472,27 @@ impl RelationSchema {
     }
 }
 
+/// Subjects found by a derivation, in discovery order and without repeats.
+#[derive(Default)]
+struct Collected {
+    list: Vec<TupleSubject>,
+    seen: HashSet<TupleSubject>,
+}
+
 struct Checker<'a> {
     schema: &'a RelationSchema,
     store: &'a dyn TupleStore,
     subject: &'a ObjectRef,
     max_depth: usize,
-    visiting: HashSet<(ObjectRef, String)>,
+    max_nodes: usize,
+    nodes: usize,
+    /// The nodes being evaluated, with their position in the stack.
+    visiting: HashMap<(ObjectRef, String), usize>,
+    /// Finished nodes whose answer does not depend on the nodes above them.
+    memo: HashMap<(ObjectRef, String), bool>,
+    /// The highest stack position (smallest index) of a node still being evaluated that the current
+    /// evaluation ran into; `usize::MAX` for none.
+    low: usize,
 }
 
 impl<'a> Checker<'a> {
@@ -437,12 +501,34 @@ impl<'a> Checker<'a> {
             return Err(RebacError::DepthExceeded(self.max_depth));
         }
         let key = (object.clone(), relation.to_string());
-        if !self.visiting.insert(key.clone()) {
+        if let Some(&answer) = self.memo.get(&key) {
+            return Ok(answer);
+        }
+        if let Some(&position) = self.visiting.get(&key) {
+            // A cycle: false for this path, and the caller's answer now depends on that node.
+            self.low = self.low.min(position);
             return Ok(false);
         }
+        self.nodes += 1;
+        if self.nodes > self.max_nodes {
+            return Err(RebacError::BudgetExceeded(self.max_nodes));
+        }
+        let position = self.visiting.len();
+        self.visiting.insert(key.clone(), position);
+        let outer_low = std::mem::replace(&mut self.low, usize::MAX);
         let schema = self.schema;
         let result = self.eval(schema.rewrite(&object.kind, relation), object, relation, depth);
         self.visiting.remove(&key);
+        let own_low = self.low;
+        if own_low >= position {
+            // Nothing above this node was reached, so the answer holds wherever it is asked.
+            if let Ok(answer) = result {
+                self.memo.insert(key, answer);
+            }
+            self.low = outer_low;
+        } else {
+            self.low = outer_low.min(own_low);
+        }
         result
     }
 
@@ -487,7 +573,20 @@ impl<'a> Checker<'a> {
                 Ok(true)
             }
             Rewrite::Exclusion { base, subtract } => {
-                Ok(self.eval(base, object, relation, depth)? && !self.eval(subtract, object, relation, depth)?)
+                if !self.eval(base, object, relation, depth)? {
+                    return Ok(false);
+                }
+                // A cycle met while evaluating `subtract` reads as `false` there, which would let
+                // `but not` subtract nothing: such a derivation has no answer, so it fails closed.
+                let outer_low = std::mem::replace(&mut self.low, usize::MAX);
+                let subtracted = self.eval(subtract, object, relation, depth);
+                let cycle = self.low != usize::MAX;
+                self.low = outer_low.min(self.low);
+                match subtracted? {
+                    true => Ok(false),
+                    false if cycle => Err(RebacError::Cycle),
+                    false => Ok(true),
+                }
             }
         }
     }
@@ -605,6 +704,85 @@ mod tests {
         assert_eq!(
             schema.check(&store, &o("a", "0"), "r", &o("user", "u"), 16),
             Err(RebacError::DepthExceeded(16))
+        );
+    }
+
+    /// `layers` levels of two nodes each, every node a member of both nodes of the next level.
+    fn layered(layers: usize, bottom_member: bool) -> InMemoryTuples {
+        let node = |layer: usize, side: &str| o("g", &format!("{side}{layer}"));
+        let mut tuples = Vec::new();
+        for layer in 0..layers {
+            for side in ["a", "b"] {
+                for next in ["a", "b"] {
+                    tuples.push(Tuple::userset(
+                        node(layer, side),
+                        "member",
+                        node(layer + 1, next),
+                        "member",
+                    ));
+                }
+            }
+        }
+        if bottom_member {
+            tuples.push(Tuple::new(node(layers, "a"), "member", o("user", "u")));
+        }
+        tuples.into_iter().collect()
+    }
+
+    fn within(seconds: u64, work: impl FnOnce() + Send + 'static) {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            work();
+            done.send(()).ok();
+        });
+        wait.recv_timeout(std::time::Duration::from_secs(seconds))
+            .expect("the check finishes in time");
+    }
+
+    #[test]
+    fn nested_shared_parents_are_checked_once_each() {
+        within(10, || {
+            let schema = RelationSchema::new();
+            let who = o("user", "u");
+            let outsider = layered(28, false);
+            assert!(!schema.check(&outsider, &o("g", "a0"), "member", &who, 32).unwrap());
+            let member = layered(28, true);
+            assert!(schema.check(&member, &o("g", "a0"), "member", &who, 32).unwrap());
+        });
+    }
+
+    #[test]
+    fn a_node_cut_by_a_cycle_is_not_remembered_as_denied() {
+        let schema = RelationSchema::new();
+        let set = |name: &str| o("g", name);
+        let store: InMemoryTuples = [
+            Tuple::userset(set("root"), "member", set("x"), "member"),
+            Tuple::userset(set("root"), "member", set("y"), "member"),
+            Tuple::userset(set("x"), "member", set("y"), "member"),
+            Tuple::new(set("x"), "member", o("user", "u")),
+            Tuple::userset(set("y"), "member", set("x"), "member"),
+        ]
+        .into_iter()
+        .collect();
+        let who = o("user", "u");
+        assert!(schema.check(&store, &set("y"), "member", &who, 32).unwrap());
+        assert!(schema.check(&store, &set("root"), "member", &who, 32).unwrap());
+        assert!(
+            !schema
+                .check(&store, &set("root"), "member", &o("user", "v"), 32)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn the_node_budget_denies_instead_of_running_on() {
+        let schema = RelationSchema::new();
+        let store = layered(28, true);
+        let result = schema.check_bounded(&store, &o("g", "a0"), "member", &o("user", "u"), 32, 5);
+        assert_eq!(result, Err(RebacError::BudgetExceeded(5)));
+        assert_eq!(
+            schema.check_bounded(&store, &o("g", "a0"), "member", &o("user", "u"), 32, 100),
+            Ok(true)
         );
     }
 }

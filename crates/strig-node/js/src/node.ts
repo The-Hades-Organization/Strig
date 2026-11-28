@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { makeDsl, type DslBinding } from './dsl.js';
 import { installFastPaths } from './fast.js';
+import { guardWasm } from './wasm-guard.js';
+import { guardText } from './well-formed.js';
 import type { Strig } from './index.js';
 
 type Backend = 'auto' | 'native' | 'wasm';
@@ -13,8 +15,10 @@ type Binding = Pick<Strig, 'Engine' | 'Context' | 'Exclusive' | 'auditEstimate' 
 
 const require = createRequire(import.meta.url);
 const cache = new Map<string, Promise<Strig>>();
+let current: Strig | undefined;
 
-function wrap(mod: Binding, backend: 'native' | 'wasm'): Strig {
+function wrap(raw: Binding, backend: 'native' | 'wasm'): Strig {
+  const mod = guardText(raw);
   installFastPaths(mod);
   return {
     Engine: mod.Engine,
@@ -33,7 +37,12 @@ function wrap(mod: Binding, backend: 'native' | 'wasm'): Strig {
 async function loadWasm(): Promise<Strig> {
   const glue = await import('../wasm/strig.js');
   glue.initSync({ module: readFileSync(new URL('../wasm/strig_bg.wasm', import.meta.url)) });
-  return wrap(glue as unknown as Binding, 'wasm');
+  return wrap(guardWasm(glue) as unknown as Binding, 'wasm');
+}
+
+function remember(strig: Strig): Strig {
+  current ??= strig;
+  return strig;
 }
 
 const SCOPE = '@the-hades-organization';
@@ -94,15 +103,30 @@ export async function load(options: { backend?: Backend } = {}): Promise<Strig> 
     loading = (async () => {
       if (wanted === 'wasm') return loadWasm();
       try {
-        return loadNative();
+        return remember(loadNative());
       } catch (error) {
         if (wanted === 'native') throw error;
         return loadWasm();
       }
-    })();
+    })().then(remember);
     cache.set(wanted, loading);
   }
   return loading;
+}
+
+/**
+ * Synchronous load of the native module. `{ wasm }` belongs to the browser entry (`loadSync` there starts the
+ * WebAssembly backend from a module or bytes); here it throws instead of loading something else. Use `load()` for
+ * the WebAssembly fallback.
+ */
+export function loadSync(options: { backend?: 'auto' | 'native'; wasm?: unknown } = {}): Strig {
+  if (options.wasm !== undefined) throw new TypeError('Strig: loadSync({ wasm }) is for the browser entry; in Node use load({ backend: "wasm" })');
+  return remember(loadNative());
+}
+
+/** The engine once `load()` resolved or `loadSync()` returned; `undefined` before that, so nothing is ever allowed early. */
+export function loaded(): Strig | undefined {
+  return current;
 }
 
 export * from './protocol.js';

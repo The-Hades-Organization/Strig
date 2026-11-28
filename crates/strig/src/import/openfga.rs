@@ -17,6 +17,7 @@ use serde_json::Value as Json;
 use super::csv::{self, column, line_number};
 use super::{ImportError, Report, finish, key_segment, unique_id};
 use crate::dsl::{Location, Policy};
+use crate::rebac::WILDCARD;
 use crate::{
     CatalogExport, Grant, ObjectRef, PermissionDef, RelationSpec, Resource, Rewrite, Subject, SubjectMatcher,
     TargetSelector, Tuple, TupleSubject,
@@ -177,7 +178,15 @@ pub fn import(model: &str, tuples: &str, options: &Options) -> Result<OpenFgaImp
     };
     policy.relations = Some(relations);
     policy.grants = grants;
-    let defined: BTreeSet<(String, String)> = keys.keys().cloned().collect();
+    let defined: BTreeMap<(String, String), Option<Vec<Direct>>> = types
+        .iter()
+        .flat_map(|ty| {
+            ty.relations
+                .iter()
+                .filter(|r| keys.contains_key(&(ty.name.clone(), r.name.clone())))
+                .map(|r| ((ty.name.clone(), r.name.clone()), r.direct.clone()))
+        })
+        .collect();
     policy.tuples = read_tuples(tuples, options, &defined, &mut report);
     report.converted(policy.tuples.len(), "tuples");
     if report.failed() {
@@ -202,6 +211,54 @@ struct RelationDef {
     name: String,
     rewrite: Rewrite,
     at: Option<Location>,
+    /// The direct types the relation admits (`[user, group#member, user:*]`); `None` when the model
+    /// carries no such list, in which case a tuple is not checked against it.
+    direct: Option<Vec<Direct>>,
+}
+
+/// One entry of a relation's list of directly related types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Direct {
+    kind: String,
+    /// `group#member`: the userset relation, or `None` for a plain object.
+    relation: Option<String>,
+    /// `user:*`.
+    wildcard: bool,
+}
+
+impl Direct {
+    fn parse(entry: &str) -> Option<Self> {
+        let entry = entry.split(" with ").next().unwrap_or_default().trim();
+        if let Some(kind) = entry.strip_suffix(":*") {
+            return (!kind.is_empty()).then(|| Self {
+                kind: kind.to_string(),
+                relation: None,
+                wildcard: true,
+            });
+        }
+        let (kind, relation) = match entry.split_once('#') {
+            Some((kind, relation)) => (kind, Some(relation.to_string())),
+            None => (entry, None),
+        };
+        (!kind.is_empty()).then(|| Self {
+            kind: kind.to_string(),
+            relation,
+            wildcard: false,
+        })
+    }
+
+    /// Does the tuple user `user` (`type:id`, `type:*` or `type:id#relation`) fit this entry?
+    fn admits(&self, user: &TupleSubject) -> bool {
+        match user {
+            TupleSubject::Object(o) if o.id == WILDCARD => {
+                self.wildcard && self.relation.is_none() && o.kind == self.kind
+            }
+            TupleSubject::Object(o) => !self.wildcard && self.relation.is_none() && o.kind == self.kind,
+            TupleSubject::Userset(o, relation) => {
+                !self.wildcard && self.relation.as_deref() == Some(relation.as_str()) && o.kind == self.kind
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -236,6 +293,7 @@ struct Parser<'a> {
     owner: String,
     relation: String,
     conditions: Vec<(String, u32)>,
+    direct: Vec<Direct>,
 }
 
 type Failure = (u32, String);
@@ -351,6 +409,7 @@ impl Parser<'_> {
                     if let Some((_, condition)) = entry.split_once(" with ") {
                         self.conditions.push((condition.trim().to_string(), open));
                     }
+                    self.direct.extend(Direct::parse(entry));
                 }
                 Ok(Expr::This)
             }
@@ -472,6 +531,7 @@ fn dsl_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<T
                     owner: types.last().map(|t| t.name.clone()).unwrap_or_default(),
                     relation: name.clone(),
                     conditions: Vec::new(),
+                    direct: Vec::new(),
                 };
                 let outcome = parser.expr().and_then(|expr| {
                     parser.skip();
@@ -510,6 +570,7 @@ fn dsl_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<T
                                 name,
                                 rewrite: expr.lower(),
                                 at: Some(here(lead)),
+                                direct: Some(std::mem::take(&mut parser.direct)),
                             });
                         }
                     }
@@ -641,11 +702,23 @@ fn json_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<
         if let Some(map) = definition.get("relations").and_then(Json::as_object) {
             for (relation, userset) in map {
                 let path = format!("type `{name}`, relation `{relation}`");
+                let mut direct = None;
                 if let Some(entries) = metadata
                     .and_then(|m| m.get(relation))
                     .and_then(|m| pick(m, &["directly_related_user_types", "directlyRelatedUserTypes"]))
                     .and_then(Json::as_array)
                 {
+                    let mut listed = Vec::new();
+                    for entry in entries {
+                        if let Some(kind) = entry.get("type").and_then(Json::as_str) {
+                            listed.push(Direct {
+                                kind: kind.to_string(),
+                                relation: entry.get("relation").and_then(Json::as_str).map(str::to_string),
+                                wildcard: entry.get("wildcard").is_some(),
+                            });
+                        }
+                    }
+                    direct = Some(listed);
                     for entry in entries {
                         if let Some(condition) = entry.get("condition").and_then(Json::as_str) {
                             report.refuse(
@@ -663,6 +736,7 @@ fn json_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<
                         name: relation.clone(),
                         rewrite,
                         at: at(1, 1),
+                        direct,
                     });
                 }
             }
@@ -684,10 +758,16 @@ struct RawTuple {
     at: Location,
 }
 
-fn read_tuples(text: &str, options: &Options, defined: &BTreeSet<(String, String)>, report: &mut Report) -> Vec<Tuple> {
+fn read_tuples(
+    text: &str,
+    options: &Options,
+    defined: &BTreeMap<(String, String), Option<Vec<Direct>>>,
+    report: &mut Report,
+) -> Vec<Tuple> {
     let file = options.tuples_file.as_str();
     let raw = raw_tuples(text, file, report);
     let mut out: Vec<Tuple> = Vec::new();
+    let mut seen: std::collections::HashSet<Tuple> = std::collections::HashSet::new();
     for item in raw {
         if item.condition {
             report.refuse(
@@ -708,7 +788,7 @@ fn read_tuples(text: &str, options: &Options, defined: &BTreeSet<(String, String
             );
             continue;
         };
-        if !defined.contains(&(object.kind.clone(), item.relation.clone())) {
+        let Some(admitted) = defined.get(&(object.kind.clone(), item.relation.clone())) else {
             report.refuse(
                 Some(item.at.clone()),
                 format!(
@@ -718,7 +798,7 @@ fn read_tuples(text: &str, options: &Options, defined: &BTreeSet<(String, String
                 None,
             );
             continue;
-        }
+        };
         let subject = match item.user.split_once('#') {
             Some((set, relation)) => object_ref(set).map(|set| TupleSubject::Userset(set, relation.to_string())),
             None => object_ref(&item.user).map(TupleSubject::Object),
@@ -739,10 +819,20 @@ fn read_tuples(text: &str, options: &Options, defined: &BTreeSet<(String, String
             relation: item.relation,
             subject,
         };
-        if out.contains(&tuple) {
-            report.note(Some(item.at), format!("the tuple `{tuple}` is repeated; kept once"));
-        } else {
+        // OpenFGA ignores a tuple whose user the relation's list of types does not admit.
+        if let Some(admitted) = admitted
+            && !admitted.iter().any(|d| d.admits(&tuple.subject))
+        {
+            report.note(
+                Some(item.at),
+                format!("the tuple `{tuple}` is dropped: the model's relation does not admit that kind of user"),
+            );
+            continue;
+        }
+        if seen.insert(tuple.clone()) {
             out.push(tuple);
+        } else {
+            report.note(Some(item.at), format!("the tuple `{tuple}` is repeated; kept once"));
         }
     }
     out

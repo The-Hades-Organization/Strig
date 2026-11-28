@@ -13,9 +13,11 @@ on:
 permissions:
   contents: read
 
+# A deploy cancelled midway has already used Vercel quota, so runs on main queue up instead of
+# cancelling each other; superseded PR and dispatch runs are still cancelled.
 concurrency:
   group: playground-deploy-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   VERCEL_CLI: vercel@66.5.0
@@ -27,38 +29,93 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
+      # Pull requests always build (to prove the playground still compiles) but only deploy a preview
+      # when they touch the playground itself. Pushes to main build and deploy production only when
+      # something the playground bundles changed. Manual runs always build and deploy.
+      - name: Decide what to run
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+          # What playground/build.sh bundles: the playground, the strig engine, the wasm binding
+          # (and its TypeScript), the inspector example data, the lockfile and this workflow.
+          RELEVANT: ^(playground/|crates/strig/|crates/strig-node/|crates/strig-inspect/examples/|Cargo\.(toml|lock)$|\.github/workflows/playground-deploy\.yml$)
+          # What makes a pull request worth a preview: the playground or this workflow.
+          PREVIEW: ^(playground/|\.github/workflows/playground-deploy\.yml$)
+        run: |
+          build=true
+          deploy=true
+          case "$EVENT" in
+            pull_request)
+              changed=$(git diff --name-only "origin/$BASE_REF...HEAD")
+              printf '%s\n' "$changed" | grep -Eq "$PREVIEW" || deploy=false
+              ;;
+            push)
+              if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                changed=$(git diff --name-only "$BEFORE" HEAD)
+                if ! printf '%s\n' "$changed" | grep -Eq "$RELEVANT"; then build=false; deploy=false; fi
+              fi
+              ;;
+          esac
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+          echo "build=$build deploy=$deploy"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: steps.plan.outputs.build == 'true'
+        with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.plan.outputs.build == 'true'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: steps.plan.outputs.build == 'true'
         with:
           node-version: 22
       - name: Cache wasm-bindgen-cli
+        if: steps.plan.outputs.build == 'true'
         id: wasm-bindgen
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cargo/bin/wasm-bindgen
           key: wasm-bindgen-cli-0.2.130
       - name: Install wasm-bindgen-cli (same version as the crate dependency)
-        if: steps.wasm-bindgen.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.build == 'true' && steps.wasm-bindgen.outputs.cache-hit != 'true'
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - name: Install the TypeScript toolchain (package and playground)
+        if: steps.plan.outputs.build == 'true'
         run: |
           npm ci --prefix crates/strig-node/js
           npm ci --prefix playground
       - name: Build the playground
+        if: steps.plan.outputs.build == 'true'
         run: sh playground/build.sh
       - name: Assemble the Vercel Build Output
+        if: steps.plan.outputs.build == 'true'
         run: |
           mkdir -p .vercel/output
           cp -R playground/dist .vercel/output/static
           cp playground/vercel-output-config.json .vercel/output/config.json
       - name: Deploy
+        if: steps.plan.outputs.deploy == 'true'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
           if [ -z "$VERCEL_TOKEN" ]; then echo "VERCEL_TOKEN is not available here (fork PR?); skipping deploy"; exit 0; fi
-          if [ "${{ github.event_name }}" = "pull_request" ]; then PROD=""; else PROD="--prod"; fi
-          npx --yes "$VERCEL_CLI" deploy --prebuilt $PROD --token "$VERCEL_TOKEN"
+          # Only the main branch goes to production; pull requests and manual runs on other refs get a preview.
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then PROD="--prod"; else PROD=""; fi
+          out=$(mktemp)
+          if npx --yes "$VERCEL_CLI" deploy --prebuilt $PROD --token "$VERCEL_TOKEN" > "$out" 2>&1; then
+            cat "$out"
+          else
+            cat "$out"
+            # The free plan caps deployments per day; that is not a problem with the change itself.
+            if grep -q 'api-deployments-free-per-day' "$out"; then
+              echo "::warning::Vercel deploy skipped: the daily deployment quota is exhausted (api-deployments-free-per-day)."
+              exit 0
+            fi
+            exit 1
+          fi

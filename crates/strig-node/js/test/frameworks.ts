@@ -101,7 +101,8 @@ try {
   const React = await import('react');
   const { render, cleanup, act } = await import('@testing-library/react');
   const { renderToString } = await import('react-dom/server');
-  const { StrigProvider, useCan, Can, useStrigStatus } = await import('../dist/react.js');
+  const { StrigProvider, useCan, Can, useStrigStatus, StrigEngineProvider, useStrigEngine, useCanState } = await import('../dist/react.js');
+  const { hydrateRoot } = await import('react-dom/client');
   const h = React.createElement;
 
   const mount = (client: PermissionClient<any>, ui: React.ReactNode, connect = true) =>
@@ -220,6 +221,77 @@ try {
     assert.equal(idle.opened, 0);
     quiet.unmount();
     cleanup();
+  });
+
+  const stubStrig = { Context: StubContext, Engine: class {}, backend: 'wasm' } as never;
+  const CanProbe = () => {
+    const { allowed, ready } = useCanState('project.view' as never, project);
+    const engine = useStrigEngine();
+    return h('span', { 'data-testid': 'state' }, `${engine.status}/${ready}/${allowed}`);
+  };
+
+  await test('react engine: the server render is loading and denied, calls neither load nor create, and opens no stream', () => {
+    const fake = fakeClient();
+    let loads = 0;
+    let creates = 0;
+    const html = renderToString(
+      h(StrigEngineProvider, { load: () => (loads++, Promise.resolve(stubStrig)), create: () => (creates++, fake.client as never) }, h(CanProbe)),
+    );
+    assert.ok(html.includes('loading/false/false'));
+    assert.equal(loads, 0);
+    assert.equal(creates, 0);
+    assert.equal(fake.opened, 0);
+  });
+
+  await test('react engine: hydrates without a mismatch, denies until the load and the capabilities, then allows', async () => {
+    const fake = fakeClient();
+    let release!: (value: unknown) => void;
+    const gate = new Promise((resolve) => (release = resolve));
+    const create = () => fake.client as never;
+    const loadEngine = async () => (await gate, stubStrig);
+    const tree = () => h(StrigEngineProvider, { load: loadEngine, create }, h(CanProbe));
+    const container = document.createElement('div');
+    container.innerHTML = renderToString(tree());
+    document.body.appendChild(container);
+    const recoverable: unknown[] = [];
+    let root!: ReturnType<typeof hydrateRoot>;
+    await act(async () => {
+      root = hydrateRoot(container, tree(), { onRecoverableError: (error) => recoverable.push(error) });
+    });
+    assert.deepEqual(recoverable, []);
+    assert.equal(container.textContent, 'loading/false/false');
+    assert.equal(fake.opened, 0);
+    await act(async () => release(undefined));
+    await until(() => fake.opened === 1);
+    assert.equal(container.textContent, 'ready/false/false');
+    fake.hello();
+    await act(async () => fake.capabilities('project.view'));
+    await until(() => container.textContent === 'ready/true/true');
+    await act(async () => fake.capabilities('project.edit'));
+    await until(() => container.textContent === 'ready/true/false');
+    root.unmount();
+    container.remove();
+    await sleep(20);
+  });
+
+  await test('react engine: a load that rejects denies for good, reports the error and is ready (no spinner forever)', async () => {
+    const view = render(h(StrigEngineProvider, { load: () => Promise.reject(new Error('no wasm')), create: () => fakeClient().client as never }, h(CanProbe)));
+    await until(() => view.getByTestId('state').textContent === 'error/true/false');
+    view.unmount();
+    cleanup();
+  });
+
+  await test('react engine: a create that throws denies and never connects', async () => {
+    const view = render(h(StrigEngineProvider, { load: () => Promise.resolve(stubStrig), create: () => { throw new Error('bad spec'); } }, h(CanProbe)));
+    await sleep(30);
+    assert.equal(view.getByTestId('state').textContent, 'ready/false/false');
+    view.unmount();
+    cleanup();
+  });
+
+  await test('react engine: useCanState without any provider is not ready and denies', () => {
+    const html = renderToString(h(CanProbe));
+    assert.ok(html.includes('loading/false/false'));
   });
 
   await import('@angular/compiler');

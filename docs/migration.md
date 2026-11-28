@@ -7,8 +7,9 @@ need action. The rules for what counts as breaking are in [versioning.md](versio
 ## 0.10 → 1.0
 
 The public API is frozen from `1.0.0` (see the promise in [versioning.md](versioning.md)). This is the last
-release that breaks the API before a new major, and it breaks only Rust code that names the types below. The JavaScript package, the
-Python, Go and JVM bindings, the JSON protocol, the policy language, the stored data and the audit hash need no edit.
+release that breaks the API before a new major. Rust code that names the types below needs an edit. The JavaScript package, the
+Python, Go and JVM bindings, the JSON formats, the policy language, the stored data and the audit hash need no code edit, but
+the stricter checks in [Behavior that is stricter](#behavior-that-is-stricter) can turn an input that passed before into a deny or an error.
 
 ### Rust: growing enums and result structs are `#[non_exhaustive]`
 
@@ -74,6 +75,21 @@ what it returns the same way (`Lease::new`, `Review::new`).
 | `WindowColumns` (`strig-postgres`) | `WindowColumns { effect, ..Default::default() }` | `WindowColumns::default().with_effect(..)`; also `with_valid_from`, `with_valid_until`, `with_allow_effect` |
 | `ListRequest` (`strig-server`) | `ListRequest { subject, permission, kind, layout, resources, env, at }` | `ListRequest::new(subject, permission, kind)`, `.with_layout(..)`, `.with_resources(..)`, `.with_env(..)`, `.with_at(..)` |
 | `RawResponse` (`strig-server`) | `RawResponse { status, body }` | `RawResponse::new(status, body)` |
+
+### Behavior that is stricter
+
+These checks fail closed. No API changes; an input that used to pass can now be refused.
+
+| Area | What changed | What to do |
+|---|---|---|
+| Audit | `verify_chain` and the conformance report require the first record to open the chain (`ChainError::NotGenesis`); `verify_json_lines` requires each line to be the canonical form of its record (`ChainError::NonCanonical`) | Check a stretch of a trail with `verify_chain_anchored` or `strig audit report --anchor-start`; re-export a non-canonical line with the library |
+| AuthZEN (`strig-server`) | Attribute names, their number and their nesting depth are bounded (256 bytes, 1024, 16) | A request over a bound is refused; raise it with `AuthzenConfig::with_max_attribute_key_bytes`, `with_max_attributes`, `with_max_attribute_depth` |
+| ReBAC | Relation checks stop at a node budget (default 10000, `RebacError::BudgetExceeded`); the grant through the relation does not apply past it | Raise it with `EngineBuilder::max_relation_nodes` if a legitimate graph is cut |
+| RFC 3161 | Timestamp tokens are verified strictly (strict DER, signer certificate, key usage, `pathLenConstraint`; `nameConstraints` is refused) | Re-issue a token that fails from an authority that satisfies the checks |
+| Real-time sessions | A `watch` past the scope cap, a refused scope or a malformed message gets an `error` (`too_many_scopes`, `scope_not_allowed`, `invalid_message`); a failing loader answers `source_unavailable` | Handle these `errorCode` values as a deny; raise the cap with `SessionOptions::with_max_scopes` |
+| Envoy | A path with a `;` segment matches no route | Set `PathParams::Strip` to match as before |
+| Revisions | A request waiting for a `min_revision` past the waiter cap gets `503 overloaded`; `check_at_least` and `check_batch_at_least` deny an answer that does not prove the revision | Retry with backoff; no code change |
+| `PermissionClient` | Drops a connection silent for 60 s and forgets its capabilities when a connection ends | None; it reconnects and reloads |
 
 ### Added, no action
 

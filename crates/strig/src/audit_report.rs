@@ -46,6 +46,27 @@ pub fn parse_json_lines(text: &str) -> (Vec<AuditRecord>, Vec<LineError>) {
     (records, errors)
 }
 
+/// Positions (among the records, from 0) of the lines that parse as a record but are not its
+/// canonical serialization.
+pub(crate) fn non_canonical_lines(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(record) = serde_json::from_str::<AuditRecord>(line)
+            && serde_json::to_string(&record).ok().as_deref() != Some(line.strip_suffix('\r').unwrap_or(line))
+        {
+            found.push(index);
+        }
+        if serde_json::from_str::<AuditRecord>(line).is_ok() {
+            index += 1;
+        }
+    }
+    found
+}
+
 /// The span of time the records cover.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -71,6 +92,12 @@ pub enum BreakKind {
     Broken,
     /// The `hash` does not match the record's content: it was edited.
     Tampered,
+    /// The first record continues another one and no start anchor was given: the trail does not
+    /// open the chain.
+    NotGenesis,
+    /// The line is not the canonical serialization of its record (an extra field, other key order
+    /// or spacing): what the hash covers is not all that the line says.
+    NonCanonical,
 }
 
 /// One place where the chain does not hold.
@@ -182,6 +209,23 @@ impl TimestampCheck {
     }
 }
 
+/// One policy (hash and version) the decisions of the trail were made with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct PolicyUse {
+    /// The policy hash stamped on the records, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// The application's policy version stamped on the records, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Records that carry exactly this pair.
+    pub records: u64,
+    /// Time of the first and of the last of those records, in milliseconds since the Unix epoch.
+    pub first_ms: u64,
+    pub last_ms: u64,
+}
+
 /// The report. Maps are ordered by key, so the same trail always yields the same JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -200,6 +244,10 @@ pub struct ConformanceReport {
     pub refusals_by_invariant: BTreeMap<String, u64>,
     /// Refusals that carry no invariant name (a refused audit sink, for instance).
     pub refusals_without_invariant: u64,
+    /// The policies decisions in the trail were made with, ordered by version then hash. Empty
+    /// (and left out of the JSON) when no record carries one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub policies: Vec<PolicyUse>,
     /// The hash chain.
     pub chain: ChainStatus,
     /// The anchors given, each compared with the trail.
@@ -244,6 +292,7 @@ impl ConformanceReport {
         let mut changes_by_actor: BTreeMap<String, u64> = BTreeMap::new();
         let mut refusals_by_invariant: BTreeMap<String, u64> = BTreeMap::new();
         let mut refusals_without_invariant = 0;
+        let mut policies: BTreeMap<(Option<String>, Option<String>), PolicyUse> = BTreeMap::new();
         let mut breaks = Vec::new();
         let mut previous: Option<&str> = None;
 
@@ -253,6 +302,20 @@ impl ConformanceReport {
                 .or_default()
                 .entry(name_of(&record.outcome))
                 .or_default() += 1;
+            if let Some(policy) = &record.policy {
+                let seen = policies
+                    .entry((policy.version.clone(), policy.hash.clone()))
+                    .or_insert_with(|| PolicyUse {
+                        hash: policy.hash.clone(),
+                        version: policy.version.clone(),
+                        records: 0,
+                        first_ms: record.at,
+                        last_ms: record.at,
+                    });
+                seen.records += 1;
+                seen.first_ms = seen.first_ms.min(record.at);
+                seen.last_ms = seen.last_ms.max(record.at);
+            }
             if is_change(record.action) && record.outcome == AuditOutcome::Applied {
                 *changes_by_actor.entry(record.actor.clone()).or_default() += 1;
             }
@@ -287,6 +350,13 @@ impl ConformanceReport {
                 }
             }
             previous = record.hash.as_deref();
+        }
+
+        if anchors.start.is_none() && records.first().is_some_and(|first| first.prev_hash.is_some()) {
+            breaks.push(ChainBreak {
+                index: 0,
+                kind: BreakKind::NotGenesis,
+            });
         }
 
         let head = records.last().and_then(|r| r.hash.clone());
@@ -329,6 +399,7 @@ impl ConformanceReport {
             changes_by_actor,
             refusals_by_invariant,
             refusals_without_invariant,
+            policies: policies.into_values().collect(),
             chain: ChainStatus {
                 ok: breaks.is_empty() && !records.is_empty(),
                 head,
@@ -344,12 +415,29 @@ impl ConformanceReport {
         let (records, errors) = parse_json_lines(text);
         let mut report = Self::build(&records, anchors);
         report.unreadable_lines = errors;
+        for index in non_canonical_lines(text) {
+            report.chain.ok = false;
+            report.chain.breaks.push(ChainBreak {
+                index,
+                kind: BreakKind::NonCanonical,
+            });
+        }
         report
     }
 
-    /// Adds the results of verifying time stamps.
+    /// Adds the results of verifying time stamps. A stamp that verified but states a time before
+    /// the latest record it is meant to cover is reported as failed (`TIME_BEFORE_RECORDS`): a
+    /// head cannot have been stamped before its last record existed.
     pub fn with_timestamps(mut self, timestamps: Vec<TimestampCheck>) -> Self {
-        self.timestamps = timestamps;
+        let latest_second = self.period.as_ref().map(|p| p.to_ms / 1000);
+        self.timestamps = timestamps
+            .into_iter()
+            .map(|check| match (check.gen_time, latest_second) {
+                (Some(stamped), Some(latest)) if check.ok && u64::try_from(stamped).is_ok_and(|s| s >= latest) => check,
+                (Some(_), Some(_)) if check.ok => TimestampCheck::failed(check.label, "TIME_BEFORE_RECORDS"),
+                _ => check,
+            })
+            .collect();
         self
     }
 

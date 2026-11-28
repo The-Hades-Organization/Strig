@@ -10,6 +10,11 @@
 //!   runs the invariants again over the grants as they are *now*, with the author as the actor, and only
 //!   then applies; if they refuse, the request stays pending and the violations come back. A refusal
 //!   carries a reason.
+//! - **Current subjects.** A request keeps the author and the target of a role change as they were when
+//!   it was proposed. With [`Approvals::with_subjects`], an approval reads both again from a
+//!   [`SubjectSource`] and judges and applies the change against what they hold now; a role change comes
+//!   back as a [`RoleDelta`] to apply over the roles the host stores, never as a whole subject. Without a
+//!   source, an approval of a role change is refused, because the roles it would judge may be stale.
 //! - **Impact.** With [`Approvals::with_impact`], a proposal stores what the change does to access
 //!   ([`Impact`]) in the request, so the approver sees it. Approving recomputes it over the grants as
 //!   they are now (they may have changed since the proposal); [`Approvals::review_impact`] shows both
@@ -42,11 +47,73 @@ use crate::grant::Grant;
 use crate::impact::{Impact, ImpactOptions};
 use crate::rebac::TupleStore;
 use crate::resource::Resource;
-use crate::subject::Subject;
+use crate::subject::{RoleAssignment, Subject};
 
 pub mod elevation;
 
 use elevation::ElevationInfo;
+
+/// Where the approval flow reads who a subject is *now*, roles included. The host implements it over
+/// wherever it keeps the roles; an `Err` (the subject cannot be read) refuses the approval.
+pub trait SubjectSource: Send + Sync {
+    /// `subject` as it stands now: same identity, the roles (and attributes) the host holds today.
+    fn current(&self, subject: &Subject) -> Result<Subject, String>;
+}
+
+impl<F> SubjectSource for F
+where
+    F: Fn(&Subject) -> Result<Subject, String> + Send + Sync,
+{
+    fn current(&self, subject: &Subject) -> Result<Subject, String> {
+        self(subject)
+    }
+}
+
+/// One role assignment given or taken, to apply over the roles the host stores now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct RoleDelta {
+    pub subject_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_id: Option<String>,
+    pub role: RoleAssignment,
+    /// `true` gives the role, `false` takes it.
+    pub assigned: bool,
+}
+
+impl RoleDelta {
+    pub fn new(subject: &Subject, role: RoleAssignment, assigned: bool) -> Self {
+        Self {
+            subject_kind: subject.kind.clone(),
+            subject_id: subject.id.clone(),
+            role,
+            assigned,
+        }
+    }
+
+    /// The delta of a role change; `None` for a grant change.
+    pub fn from_mutation(mutation: &Mutation) -> Option<Self> {
+        let (subject, role, assigned) = mutation.role_change()?;
+        Some(Self::new(subject, role.clone(), assigned))
+    }
+
+    /// The assignments after the change, over `roles` (the ones the host stores now).
+    pub fn apply_to(&self, roles: &mut Vec<RoleAssignment>) {
+        if !self.assigned {
+            roles.retain(|r| r != &self.role);
+        } else if !roles.contains(&self.role) {
+            roles.push(self.role.clone());
+        }
+    }
+
+    /// `subject` with the change applied.
+    pub fn applied_to(&self, subject: &Subject) -> Subject {
+        let mut next = subject.clone();
+        self.apply_to(&mut next.roles);
+        next
+    }
+}
 
 /// Who may approve a kind of change: whoever holds `permission` on `resource`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -293,7 +360,18 @@ impl PendingStore for MemoryPendingStore {
     fn annotate(&self, request: PendingRequest) -> Result<(), PendingError> {
         match self.lock().get_mut(&request.id) {
             None => Err(PendingError::Unknown(request.id)),
+            Some(stored) if stored.status != request.status => Err(PendingError::NotPending(request.id)),
             Some(stored) => {
+                let mut request = request;
+                // A concurrent annotation of the other kind (a revocation, a review) is not lost.
+                if let (Some(kept), Some(next)) = (stored.elevation.as_ref(), request.elevation.as_mut()) {
+                    if next.revoked.is_none() {
+                        next.revoked.clone_from(&kept.revoked);
+                    }
+                    if matches!(kept.review, Some(elevation::ReviewState::Closed { .. })) {
+                        next.review.clone_from(&kept.review);
+                    }
+                }
                 *stored = request;
                 Ok(())
             }
@@ -382,12 +460,15 @@ pub enum Proposed {
     Pending(PendingRequest),
 }
 
-/// A request approved and applied: the grants to persist (unchanged for a role change; the subject to
-/// write comes from [`Mutation::subject_after`] of the request) and the request as it now stands.
+/// A request approved and applied: the grants to persist (unchanged for a role change, which comes back
+/// as `role_delta`) and the request as it now stands.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Approved {
     pub grants: Vec<Grant>,
+    /// The role change to apply over the roles the host stores now. `request.mutation` keeps the subject
+    /// as it was proposed, which may be stale: do not write [`Mutation::subject_after`] of it.
+    pub role_delta: Option<RoleDelta>,
     /// The request as it now stands; its `impact` is the one recomputed at the approval.
     pub request: PendingRequest,
     /// The impact the request had when it was proposed, to compare with `request.impact`.
@@ -411,11 +492,15 @@ pub struct Approvals<'a> {
     policy: &'a ApprovalPolicy,
     store: &'a dyn PendingStore,
     impact: Option<&'a ImpactOptions<'a>>,
+    subjects: Option<&'a dyn SubjectSource>,
     distinct_roles: bool,
+    /// Set by the elevation flow, which decides its own requests through this type.
+    elevations: bool,
     #[cfg(feature = "audit")]
     call_mode: Option<FailMode>,
 }
 
+const CURRENT_SUBJECT: &str = "current_subject";
 const DISTINCT_ROLES: &str = "distinct_approver_roles";
 const SELF_APPROVAL: &str = "no_self_approval";
 const APPROVAL_PERMISSION: &str = "require_approval_permission";
@@ -429,10 +514,63 @@ impl<'a> Approvals<'a> {
             policy,
             store,
             impact: None,
+            subjects: None,
             distinct_roles: false,
+            elevations: false,
             #[cfg(feature = "audit")]
             call_mode: None,
         }
+    }
+
+    /// Reads the author and the target of a role change again from `source` when a request is approved,
+    /// so the change is judged and applied against what they hold now. Without it an approval of a role
+    /// change is refused; see the [module](self).
+    #[must_use]
+    pub fn with_subjects(mut self, source: &'a dyn SubjectSource) -> Self {
+        self.subjects = Some(source);
+        self
+    }
+
+    /// The author and the change as they stand now. With a source, both are read again; without one, a
+    /// grant change keeps the author as proposed and a role change cannot be judged.
+    fn current_view(&self, request: &PendingRequest) -> Result<(Subject, Mutation), Vec<Violation>> {
+        let refuse = |message: String| vec![Violation::new(CURRENT_SUBJECT, message)];
+        let Some(source) = self.subjects else {
+            return match request.mutation.role_change() {
+                Some(_) => Err(refuse(
+                    "sem uma fonte de sujeitos não há como julgar a mudança de papel sobre o estado atual".into(),
+                )),
+                None => Ok((request.actor.clone(), request.mutation.clone())),
+            };
+        };
+        let read = |subject: &Subject| -> Result<Subject, Vec<Violation>> {
+            if subject.id.is_none() {
+                return Ok(subject.clone());
+            }
+            let now = source
+                .current(subject)
+                .map_err(|e| refuse(format!("não foi possível ler o sujeito atual: {e}")))?;
+            if now.id != subject.id {
+                return Err(refuse("a fonte devolveu outro sujeito".into()));
+            }
+            Ok(now)
+        };
+        let actor = read(&request.actor)?;
+        let mutation = match &request.mutation {
+            Mutation::AssignRole { subject, role } | Mutation::RevokeRole { subject, role } => {
+                if subject.id.is_none() {
+                    return Err(refuse("o alvo da mudança de papel precisa ser identificado".into()));
+                }
+                let subject = read(subject)?;
+                let role = role.clone();
+                match request.mutation {
+                    Mutation::AssignRole { .. } => Mutation::AssignRole { subject, role },
+                    _ => Mutation::RevokeRole { subject, role },
+                }
+            }
+            other => other.clone(),
+        };
+        Ok((actor, mutation))
     }
 
     /// Also refuses an approver who holds a role (or a role that inherits or is inherited by one)
@@ -471,7 +609,10 @@ impl<'a> Approvals<'a> {
             .store
             .get(id)?
             .ok_or_else(|| PendingError::Unknown(id.to_string()))?;
-        let current = self.impact_now(review, &request.actor, &request.mutation);
+        let (actor, mutation) = self
+            .current_view(&request)
+            .unwrap_or_else(|_| (request.actor.clone(), request.mutation.clone()));
+        let current = self.impact_now(review, &actor, &mutation);
         let changed = request.impact != current;
         Ok(ImpactReview {
             proposed: request.impact,
@@ -598,19 +739,23 @@ impl<'a> Approvals<'a> {
                 Err(audit) => audit,
             }
         };
-        let violations = self.approver_violations(review, approver, &request, &rule);
+        let (actor, mutation) = match self.current_view(&request) {
+            Ok(view) => view,
+            Err(violations) => return Err(refuse(violations)),
+        };
+        let violations = self.approver_violations(review, approver, &actor, &rule);
         if !violations.is_empty() {
             return Err(refuse(violations));
         }
-        if let Err(violations) = self.judge(review, &request.actor, &request.mutation) {
+        if let Err(violations) = self.judge(review, &actor, &mutation) {
             return Err(refuse(violations));
         }
         self.record(review, approver, Step::Approve, &request, None, None, &rule)?;
-        let current_impact = self.impact_now(review, &request.actor, &request.mutation);
+        let current_impact = self.impact_now(review, &actor, &mutation);
         let mut meta = review.meta.clone();
         meta.insert("request_id".into(), Value::Str(request.id.clone()));
         meta.insert("approved_by".into(), Value::Str(subject_label(approver)));
-        let grants = self.apply_directly(&Review { meta: &meta, ..*review }, &request.actor, &request.mutation)?;
+        let grants = self.apply_directly(&Review { meta: &meta, ..*review }, &actor, &mutation)?;
         let mut request = request;
         let proposed_impact = request.impact.take();
         request.impact = current_impact;
@@ -621,6 +766,7 @@ impl<'a> Approvals<'a> {
         self.store.update(request.clone())?;
         Ok(Approved {
             grants,
+            role_delta: RoleDelta::from_mutation(&mutation),
             request,
             proposed_impact,
         })
@@ -646,7 +792,7 @@ impl<'a> Approvals<'a> {
         reason: &str,
     ) -> Result<PendingRequest, ApprovalError> {
         let (request, rule) = self.open_for_decision(review, id)?;
-        let mut violations = self.approver_violations(review, approver, &request, &rule);
+        let mut violations = self.approver_violations(review, approver, &request.actor, &rule);
         if reason.trim().is_empty() {
             violations.push(Violation::new("mutation", "a recusa precisa de um motivo"));
         }
@@ -736,6 +882,12 @@ impl<'a> Approvals<'a> {
         if !request.is_pending() {
             return Err(PendingError::NotPending(id.to_string()).into());
         }
+        if request.elevation.is_some() && !self.elevations {
+            return Err(ApprovalError::refused(
+                "elevation_policy",
+                "um pedido de elevação é decidido por Elevations, não por Approvals",
+            ));
+        }
         if request.is_due(review.now) {
             self.expire(request, review.now, review.meta)?;
             return Err(ApprovalError::Expired(id.to_string()));
@@ -753,7 +905,7 @@ impl<'a> Approvals<'a> {
         &self,
         review: &Review<'_>,
         approver: &Subject,
-        request: &PendingRequest,
+        author: &Subject,
         rule: &ApprovalRule,
     ) -> Vec<Violation> {
         let mut violations = Vec::new();
@@ -762,7 +914,7 @@ impl<'a> Approvals<'a> {
                 APPROVAL_PERMISSION,
                 "quem decide o pedido precisa ser identificado",
             ));
-        } else if same_subject(approver, &request.actor) {
+        } else if same_subject(approver, author) {
             violations.push(Violation::new(
                 SELF_APPROVAL,
                 "quem propôs a mudança não decide o próprio pedido",
@@ -772,7 +924,7 @@ impl<'a> Approvals<'a> {
             let roles = review.engine.roles();
             let held =
                 |who: &Subject| -> BTreeSet<String> { roles.expand(who.roles_at(&rule.resource, Some(review.now))) };
-            if let Some(shared) = held(approver).intersection(&held(&request.actor)).next() {
+            if let Some(shared) = held(approver).intersection(&held(author)).next() {
                 violations.push(Violation::new(
                     DISTINCT_ROLES,
                     format!("quem propôs a mudança e quem a aprova não podem atuar com o mesmo papel ({shared})"),

@@ -63,7 +63,39 @@ also `publish = false` (it ships inside the editor extension); its protocol is t
 Rust items are not API. `strig-cli` is covered by its subcommands, flags and exit codes. None of these crates is
 checked by `cargo semver-checks`.
 
+## What 1.0 guarantees, and what is experimental
+
+The promise above covers a **stable core**. Everything else ships and is tested, but carries no semver guarantee until
+this page says otherwise: it can change in a minor version, and the [changelog](../CHANGELOG.md) lists such a change
+under **Experimental** instead of **Breaking**.
+
+A surface is **stable** when it is in the 1.0 core and a CI gate locks it against a baseline (`cargo semver-checks`, a
+`.d.ts` snapshot or a frozen fixture). It is **experimental** when it is outside that core, however well tested: the
+gate that exists for it (a `.pyi` snapshot, the Go and Java tests) reports a change but does not make it a break.
+
+| Surface | Status | Why |
+|---|---|---|
+| Rust engine, crate `strig` | Stable | Core. `cargo semver-checks` |
+| JSON spec (`EngineSpec`, `Grant`, `Condition`, `Catalog`) and `DSL_SCHEMA` | Stable | Core. Frozen fixtures |
+| Policy language (Blocks, Rules, Actors) | Stable | Core. Frozen fixtures (text to JSON to text) |
+| Audit format (`AUDIT_FORMAT`, chain hash) | Stable | Core. Frozen fixtures and the test vector in [audit-format.md](audit-format.md) |
+| npm package `@the-hades-organization/strig` | Stable | Core. `.d.ts` snapshot |
+| `strig-sync`, `strig-redis`, `strig-postgres`, `strig-axum`, `strig-server`, `strig-macros` | Stable | Rust crates under `cargo semver-checks`; the sync and server wire are frozen fixtures |
+| Python package `strig-auth` | Experimental | Outside the core; only a `.pyi` snapshot watches it |
+| Go module `bindings/go` | Experimental | Outside the core; no API baseline |
+| Java and Kotlin package `io.github.the-hades-organization:strig` | Experimental | Outside the core; no API baseline |
+| Wasm ABI (`strig_alloc`, `strig_free`, `strig_call`) | Experimental | Outside the core; the Go and Java bindings are its only consumers |
+| `strig-cli`, `strig-lsp`, `strig-inspect` | Experimental | Applications, not libraries; no gate on flags or exit codes |
+
+Experimental does not mean careless: the error codes, the JSON and the decisions stay the ones of the stable core, and a
+change to an experimental surface still goes through the changelog and, when it needs a step from you, through
+[migration.md](migration.md). A surface leaves this list when a gate locks it and this table says Stable; the
+experimental ones are marked in their README.
+
 ## What is public API
+
+The rows below say what each surface covers. A surface the table above marks experimental is covered in that sense only
+after it graduates; until then the guarantees of "What counts as a breaking change" do not bind it.
 
 | Surface | What is covered |
 |---|---|

@@ -146,9 +146,18 @@ impl Resource {
 
     /// Steps of the path with the position of each, ending in the implicit `global`.
     pub fn anchors(&self) -> impl Iterator<Item = (usize, &Anchor)> {
-        let explicit_global = self.path.iter().any(Anchor::is_global);
+        // `global` is the last step by definition: one written earlier in the path is not a step
+        // (it would otherwise reorder the specificity of the grants below it).
+        let last = self.path.len().saturating_sub(1);
+        let explicit_global = self.path.last().is_some_and(Anchor::is_global);
         let tail = (!explicit_global).then_some(&*GLOBAL_ANCHOR);
-        self.path.iter().chain(tail).enumerate()
+        self.path
+            .iter()
+            .enumerate()
+            .filter(move |(at, anchor)| !anchor.is_global() || *at == last)
+            .map(|(_, anchor)| anchor)
+            .chain(tail)
+            .enumerate()
     }
 }
 

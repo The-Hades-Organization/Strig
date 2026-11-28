@@ -10,6 +10,7 @@ import './hooks.js';
 import './batch.js';
 import './revision.js';
 import './fields.js';
+import './binding-hardening.js';
 import './why-not.js';
 import './audit.js';
 import './audit-proofs.js';
@@ -20,13 +21,17 @@ import './web-express.js';
 import './web-fastify.js';
 import './web-nestjs.js';
 import './frameworks.js';
+import './wasm-web.js';
+import './wasm-depth.js';
 import './web-routes.js';
 import './store.js';
 import './approvals.js';
 import './elevation.js';
 import './recert.js';
+import './current-state.js';
 import './separation.js';
 import './orm.js';
+import './session-hardening.js';
 import { Hub, change, engineProvider, memoryTransport, openSession, pgTransport, pipeSse, redisTransport, sseResponse } from '../dist/server.js';
 
 interface BunServer {
