@@ -135,13 +135,19 @@ impl CapabilityCache {
         }
     }
 
+    /// Entry key: the whole subject (kind, id, role assignments with scope and window, principals,
+    /// attributes) and the scope path. Everything goes through `Debug`, which quotes and escapes
+    /// every string, so no value can run into its neighbour; roles and principals are sorted so
+    /// the order they were listed in does not split an entry.
     fn key(subject: &Subject, scope: &Resource) -> String {
-        let path: Vec<String> = scope.path.iter().map(ToString::to_string).collect();
+        let mut roles: Vec<String> = subject.roles.iter().map(|r| format!("{r:?}")).collect();
+        roles.sort_unstable();
+        let mut principals: Vec<&String> = subject.principals.iter().collect();
+        principals.sort_unstable();
+        let path: Vec<(&str, Option<&str>)> = scope.path.iter().map(|a| (a.kind.as_str(), a.id.as_deref())).collect();
         format!(
-            "{}:{}|{}",
-            subject.kind,
-            subject.id.as_deref().unwrap_or("-"),
-            path.join("/")
+            "{:?}",
+            (&subject.kind, &subject.id, roles, principals, &subject.attrs, path)
         )
     }
 
@@ -308,6 +314,76 @@ impl ChangeSink for CapabilityCache {
 mod tests {
     use super::*;
     use strig::{Anchor, Grant, SubjectMatcher, TargetSelector};
+
+    fn stored(cache: &CapabilityCache, subject: &Subject, scope: &Resource) {
+        cache.insert_with_boundary(
+            subject,
+            scope,
+            CapabilitySet::new(subject.clone(), Vec::new()),
+            None,
+            now_ms(),
+        );
+    }
+
+    #[test]
+    fn key_covers_the_whole_subject() {
+        let scope = Resource::new("project", "p1");
+        let plain = Subject::user("alice");
+        let others = [
+            Subject::user("alice").with_role("admin"),
+            Subject::user("alice").with_attr("mfa", true),
+            Subject::user("alice").with_principal("staff"),
+            Subject::user("alice").with_role_in("admin", Anchor::new("org", "o1")),
+            Subject::user("alice").with_assignment(strig::RoleAssignment::new("admin").valid_until(10)),
+        ];
+        let cache = CapabilityCache::new(Duration::from_secs(60), 10);
+        stored(&cache, &plain, &scope);
+        for other in &others {
+            assert!(cache.get(other, &scope).is_none(), "{other:?} shared an entry");
+        }
+        let reordered = Subject::user("alice").with_role("a").with_role("b");
+        let swapped = Subject::user("alice").with_role("b").with_role("a");
+        stored(&cache, &reordered, &scope);
+        assert!(cache.get(&swapped, &scope).is_some());
+    }
+
+    #[test]
+    fn anonymous_subjects_with_different_attributes_do_not_share() {
+        let scope = Resource::new("project", "p1");
+        let cache = CapabilityCache::new(Duration::from_secs(60), 10);
+        stored(&cache, &Subject::anonymous().with_attr("ip", "10.0.0.1"), &scope);
+        assert!(
+            cache
+                .get(&Subject::anonymous().with_attr("ip", "10.0.0.2"), &scope)
+                .is_none()
+        );
+        assert!(cache.get(&Subject::anonymous(), &scope).is_none());
+        assert!(
+            cache
+                .get(&Subject::anonymous().with_attr("ip", "10.0.0.1"), &scope)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn separators_inside_ids_do_not_collide() {
+        let cache = CapabilityCache::new(Duration::from_secs(60), 10);
+        let a = Subject::user("a|b");
+        let b = Subject::user("a");
+        stored(&cache, &a, &Resource::new("project", "x"));
+        assert!(cache.get(&b, &Resource::new("project", "b|project:x")).is_none());
+        assert!(cache.get(&b, &Resource::new("b|project", "x")).is_none());
+
+        let deep = Resource::new("project", "p1/doc:d");
+        let split = Resource::new("project", "p1").within("doc", "d");
+        let alice = Subject::user("alice");
+        stored(&cache, &alice, &deep);
+        assert!(cache.get(&alice, &split).is_none());
+        let long = Subject::of_kind("svc", "x|y");
+        let short = Subject::of_kind("svc|x", "y");
+        stored(&cache, &long, &deep);
+        assert!(cache.get(&short, &deep).is_none());
+    }
 
     #[test]
     fn expires_and_evicts() {

@@ -183,6 +183,17 @@ impl Subject {
             .map(|r| r.role.as_str())
     }
 
+    /// Direct roles whose `deny` grants may matter anywhere under a preloaded scope: every
+    /// assignment counts whatever its scope, because the scope of an assignment may sit below the
+    /// preloaded one. Windows that could not be checked count too. The decision on a concrete
+    /// resource still filters by the scope of each assignment.
+    pub(crate) fn roles_for_preload_denial(&self, now: Option<u64>) -> impl Iterator<Item = &str> {
+        self.roles
+            .iter()
+            .filter(move |r| r.validity().in_force(now, true))
+            .map(|r| r.role.as_str())
+    }
+
     pub fn has_principal(&self, principal: &str) -> bool {
         self.principals.iter().any(|p| p == principal)
     }
