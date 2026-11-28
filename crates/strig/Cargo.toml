@@ -39,9 +39,9 @@ serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, optional = true }
 chrono-tz = { version = "0.10", default-features = false, optional = true }
 sha2 = { version = "0.11", optional = true }
-rsa = { version = "0.9", default-features = false, features = ["std"], optional = true }
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
-p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
+rsa = { version = "0.10", default-features = false, features = ["std"], optional = true }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"], optional = true }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "std"], optional = true }
 sha2-rustcrypto-010 = { package = "sha2", version = "0.10", default-features = false, features = ["oid"], optional = true }
 thiserror.workspace = true
 tracing = { workspace = true, optional = true }
@@ -51,7 +51,7 @@ metrics = { workspace = true, optional = true }
 serde_json.workspace = true
 metrics-util = { version = "0.20", default-features = false, features = ["debugging"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [[example]]
 name = "audit_storage"
