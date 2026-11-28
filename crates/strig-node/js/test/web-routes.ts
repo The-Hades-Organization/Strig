@@ -254,9 +254,11 @@ await test('fastify: /%61dmin/1 hits the protected rule; case follows the Fastif
     await app.close();
     return out;
   };
-  assert.deepEqual(await run(undefined, true), { plain: 401, escaped: 401, upper: 404 }, 'Fastify default: /ADMIN/1 has no route');
+  assert.deepEqual(await run(undefined, true), { plain: 401, escaped: 401, upper: 403 }, 'Fastify default: /ADMIN/1 has no route, so the table denies it');
   assert.deepEqual(await run(false, false), { plain: 401, escaped: 401, upper: 401 }, 'Fastify caseSensitive: false');
 });
+
+const routed = (url: string) => (decodeURIComponent(url) === '/admin/1' ? { routeOptions: { url: '/admin/:id' }, params: { id: '1' } } : { routeOptions: { url }, params: {} });
 
 await test('nestjs: the guard follows the platform and escapes are decoded', async () => {
   const guard = new StrigRouteGuard({ subject: subjectOf, local: await localMode(), routes: guarded });
@@ -264,11 +266,57 @@ await test('nestjs: the guard follows the platform and escapes are decoded', asy
     getHandler: () => Controller.prototype.doc,
     getClass: () => Controller,
     getType: () => 'http',
-    switchToHttp: () => ({ getRequest: () => ({ method: 'GET', originalUrl: url, headers: {}, raw }) }),
+    // A Fastify request carries the route the router picked: `/admin/1` (also percent-escaped) is `/admin/:id`.
+    switchToHttp: () => ({ getRequest: () => ({ method: 'GET', originalUrl: url, headers: {}, raw, ...(raw ? routed(url) : {}) }) }),
   });
   for (const url of ['/admin/1', '/ADMIN/1', '/%61dmin/1']) await assert.rejects(guard.canActivate(at(url)), (e) => status(e) === 401, `express platform ${url}`);
   await assert.rejects(guard.canActivate(at('/%61dmin/1', {})), (e) => status(e) === 401, 'fastify platform, escaped');
   assert.equal(await guard.canActivate(at('/ADMIN/1', {})), true, 'fastify platform: another path, public');
   const forced = new StrigRouteGuard({ subject: subjectOf, local: await localMode(), routes: guarded, caseSensitive: false });
   await assert.rejects(forced.canActivate(at('/ADMIN/1', {})), (e) => status(e) === 401);
+});
+
+await test('fastify: the table decides on the resolved route, with and without the semicolon delimiter', async () => {
+  const rules: RouteRule[] = [
+    { method: 'GET', path: '/admin', permission: 'project.edit', resource: docOf },
+    { method: 'GET', path: '/:page', public: true },
+    { method: 'GET', path: '/files/*', public: true },
+  ];
+  for (const useSemicolonDelimiter of [true, false]) {
+    const app = Fastify({ useSemicolonDelimiter } as any);
+    app.addHook('onRequest', fastifyAuthorize({ subject: subjectOf, local: await localMode(), routes: rules }));
+    app.get('/admin', async () => ({ admin: true }));
+    app.get('/:page', async () => ({ page: true }));
+    app.get('/files/*', async () => ({ files: true }));
+    await app.ready();
+    const code = async (url: string) => (await app.inject({ method: 'GET', url })).statusCode;
+    const label = `useSemicolonDelimiter ${useSemicolonDelimiter}`;
+    assert.equal(await code('/admin'), 401, `${label}: /admin needs a subject`);
+    assert.equal(await code('/admin;x'), useSemicolonDelimiter ? 401 : 200, `${label}: /admin;x never reaches the admin handler through the public rule`);
+    assert.equal(await code('/admin?x=1'), 401, label);
+    assert.equal(await code('/files/a/b%20c'), 200, `${label}: wildcard params are filled back in`);
+    assert.equal(await code('/nope/deep'), 403, `${label}: no route, denied`);
+    await app.close();
+  }
+});
+
+await test('express: a request rewritten before the table must land on the same rule', async () => {
+  const app = express();
+  app.use((req, _res, next) => {
+    if (req.url.startsWith('/en/')) req.url = req.url.slice(3);
+    next();
+  });
+  app.use(authorizeRoutes({ subject: subjectOf, local: await localMode(), routes: [{ method: 'GET', path: '/admin/:id', permission: 'project.edit', resource: docOf }, { method: 'GET', path: '/*', public: true }] }));
+  app.get('/admin/:id', (_req, res) => void res.json({ admin: true }));
+  app.get('/*splat', (_req, res) => void res.json({ page: true }));
+  const server: Server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    assert.equal((await fetch(`${base}/admin/1`)).status, 401);
+    assert.equal((await fetch(`${base}/en/admin/1`)).status, 403, 'rewritten onto the protected route: refused');
+    assert.equal((await fetch(`${base}/page`)).status, 200);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

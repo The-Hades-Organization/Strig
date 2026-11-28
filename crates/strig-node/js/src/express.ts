@@ -40,11 +40,18 @@ export function createCan<Req = any>(
  * Global middleware for a central route table, deny by default: `app.use(authorizeRoutes({ routes, subject, local }))`
  * before the routers. A request no rule covers answers 403 (also for URLs that have no route: 404 becomes 403), a
  * `public: true` rule passes without reading the subject, any other rule runs the usual decision. It matches
- * `req.originalUrl`, so mounting under routers does not shift the paths, and ignores case in literals like Express does (`caseSensitive: true` if you turned its `case sensitive routing` on). Answer CORS preflights (`OPTIONS`) before it
+ * `req.originalUrl` and also what the router will see (`baseUrl` + `url`): a request an earlier middleware rewrote and that
+ * lands on another rule is refused. Mount it before any rewriting or `method-override` middleware, and ignores case in literals like Express does (`caseSensitive: true` if you turned its `case sensitive routing` on). Answer CORS preflights (`OPTIONS`) before it
  * or give them a public rule. Per-route `can()` still works and runs after it, so it only narrows.
  */
 export function authorizeRoutes<Req = any>(options: RouteTableOptions<Req>): Handler<Req> {
-  const decide = createRouteDecider<Req>(options, (req: any) => ({ method: req.method, url: req.originalUrl ?? req.url, caseSensitive: false }));
+  const decide = createRouteDecider<Req>(options, (req: any) => ({
+    method: req.method,
+    url: req.originalUrl ?? req.url,
+    caseSensitive: false,
+    // What the router will see (`baseUrl` + `url`) must land on the same rule, or an earlier rewrite is in play.
+    alsoUrls: typeof req.url === 'string' ? [`${req.baseUrl ?? ''}${req.url}`] : [],
+  }));
   return middleware(decide);
 }
 

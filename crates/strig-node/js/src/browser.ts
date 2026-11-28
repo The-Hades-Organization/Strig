@@ -3,6 +3,7 @@ import init, { initSync } from '../wasm/strig.js';
 import * as glue from '../wasm/strig.js';
 import { makeDsl, type DslBinding } from './dsl.js';
 import { installFastPaths } from './fast.js';
+import { guardWasm } from './wasm-guard.js';
 import type { Strig } from './index.js';
 
 type Binding = Pick<Strig, 'Engine' | 'Context' | 'Exclusive' | 'auditEstimate' | 'verifyAuditChain' | 'verifyMerkleInclusion' | 'verifyMerkleConsistency' | 'verifyTimestamp'> & DslBinding;
@@ -11,7 +12,7 @@ let ready: Promise<Strig> | undefined;
 let current: Strig | undefined;
 
 function build(): Strig {
-  const binding = glue as unknown as Binding;
+  const binding = guardWasm(glue) as unknown as Binding;
   installFastPaths(binding);
   current = {
     Engine: binding.Engine,

@@ -135,16 +135,46 @@ export function compileRoutes<Req = any>(rules: readonly RouteRule<Req>[]): Comp
   };
 }
 
+/**
+ * The path of the route a Fastify request was routed to, with its params filled back in: the table then decides on
+ * what the router chose and not on a second reading of the raw URL (which can differ with `;` delimiters, case
+ * options or rewrites). No resolved route (a 404) or a param that cannot be filled gives `''`, which no rule matches.
+ */
+export function fastifyRoutedPath(request: any): string {
+  const pattern: unknown = request?.routeOptions?.url ?? request?.routerPath;
+  if (typeof pattern !== 'string' || !pattern.startsWith('/')) return '';
+  const params: Record<string, unknown> = request.params ?? {};
+  const encode = (value: unknown): string | undefined => (typeof value === 'string' ? encodeURIComponent(value) : undefined);
+  let missing = false;
+  const path = pattern
+    .split('/')
+    .map((segment) => {
+      if (segment === '*') {
+        const rest = typeof params['*'] === 'string' ? params['*'].split('/').map(encodeURIComponent).join('/') : undefined;
+        if (rest === undefined) missing = true;
+        return rest ?? '';
+      }
+      return segment.replace(/:([A-Za-z0-9_$]+)(\((?:[^()]|\([^()]*\))*\))?/g, (_all, name: string) => {
+        const value = encode(params[name]);
+        if (value === undefined) missing = true;
+        return value ?? '';
+      });
+    })
+    .join('/');
+  return missing ? '' : path;
+}
+
 const refusal = (status: number, code: string, message: string): Outcome => ({ kind: code === 'forbidden' ? 'deny' : 'error', status, body: { error: { code, message } } });
 
 /**
  * Builds the function the adapters call: it finds the rule for `locate(request)` and runs the usual decision with the
  * rule's permission and resource. No rule: deny. `public` rule: allow without reading the subject. A request whose
- * method or URL cannot be read is refused with `errorStatus`.
+ * method or URL cannot be read is refused with `errorStatus`. `alsoUrls` are further readings of the request that must
+ * match the very same rule as `url`.
  */
 export function createRouteDecider<Req = any>(
   options: RouteTableOptions<Req>,
-  locate: (request: Req) => { method: string; url: string; caseSensitive?: boolean },
+  locate: (request: Req) => { method: string; url: string; caseSensitive?: boolean; alsoUrls?: readonly string[] },
 ): (request: Req) => Promise<Outcome> {
   const { routes, caseSensitive: _caseSensitive, ...rest } = options ?? ({} as RouteTableOptions<Req>);
   const table = compileRoutes(routes);
@@ -153,8 +183,13 @@ export function createRouteDecider<Req = any>(
   return async (request) => {
     let match: RouteMatch<Req> | undefined;
     try {
-      const { method, url, caseSensitive } = locate(request);
-      match = table.match(method, url, options.caseSensitive ?? caseSensitive);
+      const { method, url, caseSensitive, alsoUrls } = locate(request);
+      const cs = options.caseSensitive ?? caseSensitive;
+      match = table.match(method, url, cs);
+      // Other readings of the same request (a rewritten URL) must land on the same rule, or the request is refused.
+      for (const other of alsoUrls ?? []) {
+        if (match && table.match(method, other, cs)?.rule !== match.rule) match = undefined;
+      }
     } catch (error) {
       try {
         rest.onError?.(error, request);
