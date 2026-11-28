@@ -44,6 +44,8 @@ pub struct DecisionServer {
     authzen: Option<AuthzenConfig>,
     /// The work slots, shared by every protocol the server speaks.
     workers: Arc<Semaphore>,
+    /// Requests allowed to wait for a revision at once, shared like the work slots.
+    waiters: Arc<Semaphore>,
 }
 
 impl DecisionServer {
@@ -55,6 +57,7 @@ impl DecisionServer {
             config: ServerConfig::default(),
             authzen: None,
             workers: Arc::new(Semaphore::new(ServerConfig::default().max_concurrent_work.max(1))),
+            waiters: Arc::new(Semaphore::new(ServerConfig::default().max_revision_waiters.max(1))),
         }
     }
 
@@ -68,6 +71,7 @@ impl DecisionServer {
     #[must_use]
     pub fn with_config(mut self, config: ServerConfig) -> Self {
         self.workers = Arc::new(Semaphore::new(config.max_concurrent_work.max(1)));
+        self.waiters = Arc::new(Semaphore::new(config.max_revision_waiters.max(1)));
         self.config = config;
         self
     }
@@ -83,6 +87,7 @@ impl DecisionServer {
             Arc::clone(&self.clock),
             self.config,
             Arc::clone(&self.workers),
+            Arc::clone(&self.waiters),
         );
         crate::envoy::EnvoyService::new(state, config)
     }
@@ -101,7 +106,7 @@ impl DecisionServer {
     /// drops without a body.
     pub fn router(self) -> Router {
         let body_limit = self.config.max_body_bytes;
-        let mut state = AppState::sharing(self.source, self.clock, self.config, self.workers);
+        let mut state = AppState::sharing(self.source, self.clock, self.config, self.workers, self.waiters);
         let mut decisions = Router::new()
             .route("/v1/check", post(check))
             .route("/v1/check/batch", post(check_batch))
@@ -136,13 +141,16 @@ pub(crate) struct AppState {
     pub(crate) authzen: Option<Arc<AuthzenConfig>>,
     /// One permit per engine job in flight; see [`ServerConfig::max_concurrent_work`].
     workers: Arc<Semaphore>,
+    /// One permit per request waiting for a revision; see [`ServerConfig::max_revision_waiters`].
+    waiters: Arc<Semaphore>,
 }
 
 impl AppState {
     #[cfg(test)]
     fn new(source: Arc<dyn DecisionSource>, clock: Arc<dyn Clock>, config: ServerConfig) -> Self {
         let workers = Arc::new(Semaphore::new(config.max_concurrent_work.max(1)));
-        Self::sharing(source, clock, config, workers)
+        let waiters = Arc::new(Semaphore::new(config.max_revision_waiters.max(1)));
+        Self::sharing(source, clock, config, workers, waiters)
     }
 
     /// Like [`AppState::new`], over work slots another state already has.
@@ -151,11 +159,13 @@ impl AppState {
         clock: Arc<dyn Clock>,
         config: ServerConfig,
         workers: Arc<Semaphore>,
+        waiters: Arc<Semaphore>,
     ) -> Self {
         Self {
             source,
             clock,
             workers,
+            waiters,
             config,
             authzen: None,
         }
@@ -172,6 +182,8 @@ pub(crate) struct Deadline(Instant, Vec<Revision>);
 
 /// Pause between two reads of the source while the data is behind a required revision.
 const REVISION_POLL: Duration = Duration::from_millis(25);
+/// The pause doubles on each read that finds the data still behind, up to this.
+const REVISION_POLL_MAX: Duration = Duration::from_millis(250);
 
 impl Deadline {
     pub(crate) fn after(wait: Duration) -> Self {
@@ -291,6 +303,10 @@ impl AppState {
     /// reached it or the deadline passes. Data of another scope, or with no revision at all, is
     /// refused at once: waiting would never settle it. All inside the request deadline.
     async fn settled_snapshot(&self, deadline: &Deadline) -> Result<Arc<Snapshot>, ApiError> {
+        // Taken on the first read that finds the data behind, held until the wait ends. Past the cap
+        // the request is refused at once instead of reading the source on every poll.
+        let mut waiting = None;
+        let mut pause = REVISION_POLL;
         loop {
             let snapshot = timeout_at(deadline.0, self.source.snapshot())
                 .await
@@ -313,7 +329,17 @@ impl AppState {
             if !behind {
                 return Ok(snapshot);
             }
-            let wake = Instant::now() + REVISION_POLL;
+            if waiting.is_none() {
+                match Arc::clone(&self.waiters).try_acquire_owned() {
+                    Ok(permit) => waiting = Some(permit),
+                    Err(_) => {
+                        tracing::warn!("too many requests are waiting for a revision");
+                        return Err(ApiError::new(ErrorCode::Overloaded));
+                    }
+                }
+            }
+            let wake = Instant::now() + pause;
+            pause = (pause * 2).min(REVISION_POLL_MAX);
             if wake >= deadline.0 {
                 tracing::warn!("the data did not reach the required revision before the deadline");
                 return Err(ApiError::new(ErrorCode::RevisionNotReached));

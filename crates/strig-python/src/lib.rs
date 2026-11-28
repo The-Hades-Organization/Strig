@@ -393,7 +393,7 @@ struct PyEngine {
 #[pymethods]
 impl PyEngine {
     #[new]
-    #[pyo3(signature = (spec, *, conditions=None, overrides=None, invariants=None, audit_sink=None, audit_redact=None, on_audit_drop=None, audit_policy=None))]
+    #[pyo3(signature = (spec, *, conditions=None, overrides=None, invariants=None, audit_sink=None, audit_redact=None, on_audit_drop=None, audit_policy=None, policy_version=None, policy_hash=false))]
     #[allow(
         clippy::too_many_arguments,
         reason = "one keyword per hook, as in the JavaScript `hooks`"
@@ -408,8 +408,10 @@ impl PyEngine {
         audit_redact: Option<&Bound<'_, PyAny>>,
         on_audit_drop: Option<&Bound<'_, PyAny>>,
         audit_policy: Option<&Bound<'_, PyAny>>,
+        policy_version: Option<String>,
+        policy_hash: bool,
     ) -> PyResult<Self> {
-        let host = hooks_of(
+        let mut host = hooks_of(
             py,
             conditions,
             overrides,
@@ -419,6 +421,10 @@ impl PyEngine {
             on_audit_drop,
             audit_policy,
         )?;
+        if let Some(version) = policy_version {
+            host.set_policy_version(version);
+        }
+        host.set_policy_hash(policy_hash);
         let inner = EngineHandle::with_host(json(py, "spec", spec)?, host).map_err(|e| fail(py, e))?;
         Ok(Self { inner })
     }

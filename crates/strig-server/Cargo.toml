@@ -1,6 +1,7 @@
 [package]
 name = "strig-server"
-description = "Fail-closed HTTP decision service for Strig, with a Rust client that has a circuit breaker."
+description = "Fail-closed HTTP decision service for Strig, with a Rust client that has a circuit breaker. Part of Strig, the RBAC, ABAC and ReBAC authorization library."
+documentation = "https://docs.rs/strig-server"
 keywords = ["authorization", "axum", "http", "decision", "circuit-breaker"]
 categories = ["authentication", "web-programming::http-server"]
 readme = "../../README.md"

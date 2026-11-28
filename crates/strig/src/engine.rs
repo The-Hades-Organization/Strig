@@ -39,6 +39,8 @@ struct Judged {
 }
 
 const DEFAULT_MAX_RELATION_DEPTH: usize = 32;
+/// Ceiling of `max_relation_depth`: the relation check recurses, so a larger value is clamped.
+pub const MAX_RELATION_DEPTH_CEILING: usize = 256;
 
 /// Stands for "any field no grant names". Not a valid field name, so no grant can list it.
 const OTHER_FIELD: &str = "\0other";
@@ -136,6 +138,8 @@ pub struct Engine {
     pub(crate) overrides: Vec<OverrideEntry>,
     pub(crate) max_relation_depth: usize,
     pub(crate) max_relation_nodes: usize,
+    pub(crate) policy_hash: Option<String>,
+    pub(crate) policy_version: Option<String>,
 }
 
 pub struct EngineBuilder {
@@ -181,8 +185,11 @@ impl EngineBuilder {
         self
     }
 
+    /// The deepest relation chain a check follows (default 32, at most
+    /// [`MAX_RELATION_DEPTH_CEILING`]: a larger value is clamped, which only makes deep chains
+    /// undecided, never allowed).
     pub fn max_relation_depth(mut self, depth: usize) -> Self {
-        self.engine.max_relation_depth = depth;
+        self.engine.max_relation_depth = depth.min(MAX_RELATION_DEPTH_CEILING);
         self
     }
 
@@ -191,6 +198,20 @@ impl EngineBuilder {
     /// through the relation does not apply, as when `max_relation_depth` is exceeded.
     pub fn max_relation_nodes(mut self, nodes: usize) -> Self {
         self.engine.max_relation_nodes = nodes;
+        self
+    }
+
+    /// Stamps every decision with this version of the policy (a label of the application's own, such
+    /// as a release tag or a commit). It is not interpreted.
+    pub fn policy_version(mut self, version: impl Into<String>) -> Self {
+        self.engine.policy_version = Some(version.into());
+        self
+    }
+
+    /// Stamps every decision with this hash of the policy. [`EngineSpec::policy_hash`](crate::EngineSpec::policy_hash)
+    /// computes the canonical one.
+    pub fn policy_hash(mut self, hash: impl Into<String>) -> Self {
+        self.engine.policy_hash = Some(hash.into());
         self
     }
 
@@ -226,6 +247,8 @@ impl Engine {
                 overrides: separation,
                 max_relation_depth: DEFAULT_MAX_RELATION_DEPTH,
                 max_relation_nodes: crate::rebac::DEFAULT_MAX_NODES,
+                policy_hash: None,
+                policy_version: None,
             },
         }
     }
@@ -236,6 +259,16 @@ impl Engine {
 
     pub fn roles(&self) -> &RoleGraph {
         &self.roles
+    }
+
+    /// The policy hash the engine stamps on its decisions, when it was built with one.
+    pub fn policy_hash(&self) -> Option<&str> {
+        self.policy_hash.as_deref()
+    }
+
+    /// The policy version the engine stamps on its decisions, when it was built with one.
+    pub fn policy_version(&self) -> Option<&str> {
+        self.policy_version.as_deref()
     }
 
     pub fn check(&self, ctx: &Context<'_>, request: &Request<'_>) -> bool {
@@ -332,6 +365,8 @@ impl Engine {
         mut recorder: Option<&mut Recorder>,
     ) -> Decision {
         let mut decision = self.decide_core(ctx, request, with_overrides, recorder.as_deref_mut());
+        decision.policy_hash.clone_from(&self.policy_hash);
+        decision.policy_version.clone_from(&self.policy_version);
         if !decision.is_allowed() || !self.catalog.has_prerequisites(request.permission) {
             return decision;
         }
@@ -406,6 +441,8 @@ impl Engine {
                         reason: Reason::Override { name },
                         matched: Vec::new(),
                         warnings: Vec::new(),
+                        policy_hash: None,
+                        policy_version: None,
                     };
                 }
             }
@@ -427,6 +464,8 @@ impl Engine {
                     },
                     matched,
                     warnings,
+                    policy_hash: None,
+                    policy_version: None,
                 }
             }
             None => Decision {
@@ -434,6 +473,8 @@ impl Engine {
                 reason: Reason::NoApplicableGrant,
                 matched,
                 warnings,
+                policy_hash: None,
+                policy_version: None,
             },
         }
     }
@@ -573,13 +614,22 @@ impl Engine {
             return out;
         };
         if let Some((name, effect)) = self.override_effect(ctx, &request, effective) {
-            out.allowed = if effect == Effect::Allow {
-                FieldSet::All
-            } else {
-                FieldSet::None
-            };
-            out.overridden_by = Some(name);
-            return out;
+            // An override `allow` still stands only if every prerequisite is met, as in
+            // `decide_inner`; when one is missing the per-field path below decides each field.
+            let prerequisites_met = effect != Effect::Allow
+                || self.catalog.prerequisites(permission).all(|prerequisite| {
+                    let sub = self.prerequisite_request(&request, prerequisite);
+                    self.decide_core(ctx, &sub, true, None).is_allowed()
+                });
+            if prerequisites_met {
+                out.allowed = if effect == Effect::Allow {
+                    FieldSet::All
+                } else {
+                    FieldSet::None
+                };
+                out.overridden_by = Some(name);
+                return out;
+            }
         }
         let (fields, declared) = self.field_plan(ctx, &request);
         let mut allowed = BTreeSet::new();

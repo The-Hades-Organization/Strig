@@ -1,6 +1,7 @@
 [package]
 name = "strig-macros"
-description = "Compile-time macros for the Strig policy language."
+description = "Compile-time macros for the Strig policy language. Part of Strig, the RBAC, ABAC and ReBAC authorization library."
+documentation = "https://docs.rs/strig-macros"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true

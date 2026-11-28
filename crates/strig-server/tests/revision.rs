@@ -193,3 +193,20 @@ mod client {
         assert_eq!(client.breaker_state(), strig_server::client::BreakerState::Closed);
     }
 }
+
+#[tokio::test]
+async fn requests_waiting_for_a_revision_are_capped() {
+    let router = server(source_at(1), ServerConfig::default().with_max_revision_waiters(1));
+    let slow = send(&router, with_header("tenant@999", 600));
+    let second = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        send(&router, with_header("tenant@999", 600)).await
+    };
+    let ((_, first), (status, refused)) = tokio::join!(slow, second);
+    assert_eq!(error_code(&first), "revision_not_reached");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error_code(&refused), "overloaded");
+    // A request whose data is already there does not count against the cap.
+    let (status, _) = send(&router, with_header("tenant@1", 600)).await;
+    assert_eq!(status, StatusCode::OK);
+}

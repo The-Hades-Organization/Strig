@@ -1,8 +1,9 @@
 [package]
 name = "strig"
-description = "Extensible authorization engine: permission catalog, RBAC, ABAC and ReBAC in one decision, with governance and auditing of changes."
+description = "Authorization library for Rust: RBAC, ABAC and ReBAC in one decision engine, with governance and audit. Also for Node, Bun, browser, Python, Go and JVM."
+documentation = "https://docs.rs/strig"
 keywords = ["authorization", "rbac", "abac", "rebac", "permissions"]
-categories = ["authentication"]
+categories = ["authentication", "wasm"]
 readme = "../../README.md"
 version.workspace = true
 edition.workspace = true
@@ -25,7 +26,7 @@ exclusive = []
 ## `strig::exclusive_conformance`, the battery every `ExclusiveStore` must pass. For the tests of store adapters; not part of the stable API.
 conformance = ["exclusive"]
 ## RFC 3161 time-stamp requests and verification of `TimeStampResp` (DER, CMS signature, certificate chain against roots you supply). Pure (no IO, no clock); the HTTP exchange with the TSA is yours. Off by default: the core without it gains no dependency.
-timestamp = ["audit", "dep:rsa", "dep:p256", "dep:p384", "dep:sha2-rustcrypto-010"]
+timestamp = ["audit", "dep:rsa", "dep:p256", "dep:p384", "dep:sha2-rustcrypto-010", "dep:sha1"]
 ## Policy language: lexer, validator, Blocks syntax, `Project` and the canonical JSON. Pure (no IO, no clock) and wasm-friendly.
 dsl = []
 ## File access for the policy language (read a file, read a directory into a `Project`, write a file). Not for wasm.
@@ -43,6 +44,7 @@ rsa = { version = "0.9", default-features = false, features = ["std"], optional 
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"], optional = true }
 sha2-rustcrypto-010 = { package = "sha2", version = "0.10", default-features = false, features = ["oid"], optional = true }
+sha1 = { version = "0.10", default-features = false, optional = true }
 thiserror.workspace = true
 tracing = { workspace = true, optional = true }
 metrics = { workspace = true, optional = true }

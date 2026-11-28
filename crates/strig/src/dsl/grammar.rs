@@ -287,11 +287,20 @@ pub(crate) fn describe(tok: &Tok) -> String {
 /// The candidate nearest to `name`, when it is a slip away from it. On a tie in distance the
 /// first in alphabetical order wins, so the answer does not depend on the order of `candidates`.
 pub(crate) fn closest<'a>(name: &str, candidates: &[&'a str]) -> Option<&'a str> {
+    closest_of(name, candidates.iter().copied())
+}
+
+/// [`closest`] over any iterator. A candidate whose length differs from `name` by more than the
+/// threshold cannot be close, so it is skipped without computing the distance.
+pub(crate) fn closest_of<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let len = name.chars().count();
+    let limit = 2.max(len / 3);
     candidates
-        .iter()
-        .map(|c| (edit_distance(name, c), *c))
+        .into_iter()
+        .filter(|c| c.chars().count().abs_diff(len) <= limit)
+        .map(|c| (edit_distance(name, c), c))
         .min()
-        .filter(|(d, _)| *d <= 2.max(name.chars().count() / 3))
+        .filter(|(d, _)| *d <= limit)
         .map(|(_, c)| c)
 }
 

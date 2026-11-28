@@ -229,6 +229,22 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(engine.check(ctx, view), true, 'o motor segue utilizável');
   });
 
+  await test(`${backend}: hooks.policyVersion e policyHash carimbam a decisão`, async () => {
+    const { Engine, Context } = await load({ backend });
+    const ctx = new Context({ grants: [allow('g')] });
+    const plain = new Engine(SPEC).decide(ctx, view);
+    assert.equal(plain.policyHash, undefined);
+    assert.equal(plain.policyVersion, undefined);
+    const stamped = new Engine(SPEC, { policyVersion: '2026.11', policyHash: true });
+    const decision = stamped.decide(ctx, view);
+    assert.equal(decision.policyVersion, '2026.11');
+    assert.match(decision.policyHash ?? '', /^[0-9a-f]{64}$/);
+    const other = new Engine({ ...SPEC, strategy: 'deny_overrides' }, { policyHash: true }).decide(ctx, view);
+    assert.notEqual(other.policyHash, decision.policyHash, 'outra política, outro hash');
+    assert.equal(other.policyVersion, undefined);
+    assert.throws(() => new Engine(SPEC, { policyVersion: 7 as never }), code('INVALID_INPUT'));
+  });
+
   await test(`${backend}: hooks malformados são INVALID_ARGUMENT`, async () => {
     const { Engine } = await load({ backend });
     assert.throws(() => new Engine(SPEC, { conditions: { x: 'nope' as never } }), code('INVALID_ARGUMENT'));

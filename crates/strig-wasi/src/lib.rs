@@ -133,7 +133,15 @@ fn dsl_op(name: &str, input: &Value) -> Result<Value, dsl::DslFailure> {
 fn run(reg: &mut Registry, op: &str, input: &Value) -> BindingResult<Value> {
     match op {
         "engine.new" => {
-            let engine = EngineHandle::new(field(input, "spec")?.clone())?;
+            let mut host = strig_node::HostCallbacks::default();
+            if let Some(version) = input.get("policyVersion").filter(|v| !v.is_null()) {
+                let version = version
+                    .as_str()
+                    .ok_or_else(|| BindingError::invalid_argument("policyVersion", "expected a string"))?;
+                host.set_policy_version(version.to_string());
+            }
+            host.set_policy_hash(input.get("policyHash").and_then(Value::as_bool).unwrap_or(false));
+            let engine = EngineHandle::with_host(field(input, "spec")?.clone(), host)?;
             reg.next += 1;
             reg.engines.insert(reg.next, engine);
             Ok(json!(reg.next))

@@ -13,7 +13,7 @@
 
 [English](README.md) · **Português (Brasil)**
 
-Strig é uma biblioteca de autorização em Rust. Você declara um catálogo de permissões, entrega seus grants ao motor e pergunta se um sujeito pode fazer algo num recurso. RBAC, ABAC e ReBAC são avaliados sobre os mesmos grants. As mudanças nos grants passam por regras de governança, ficam na auditoria e podem chegar em tempo real às outras instâncias e ao navegador.
+Strig é uma biblioteca de autorização para Rust, Node, Bun, navegador, Python, Go e JVM, com um só motor de decisão para RBAC, ABAC e ReBAC. Você declara um catálogo de permissões, entrega seus grants ao motor e pergunta se um sujeito pode fazer algo num recurso. RBAC, ABAC e ReBAC são avaliados sobre os mesmos grants. As mudanças nos grants passam por regras de governança, ficam na auditoria e podem chegar em tempo real às outras instâncias e ao navegador.
 
 O núcleo não faz IO, não precisa de runtime assíncrono e compila para WebAssembly. Tempo real, transportes e os bindings JavaScript ficam em crates separados e opcionais.
 
@@ -21,6 +21,9 @@ O núcleo não faz IO, não precisa de runtime assíncrono e compila para WebAss
 
 > [!NOTE]
 > A Strig é pré-1.0 até a `1.0.0-rc.1`, quando a API pública congela: daí em diante só uma versão maior a quebra, e o CI confere a API Rust (`cargo semver-checks`), os snapshots de `.d.ts` e `.pyi`, o JSON da política, o formato de auditoria e o protocolo contra fixtures congeladas. Até o congelamento, a API pode mudar entre versões menores. Até a 0.5.0 o projeto saiu com o nome Themis. A [política de versão e depreciação](docs/versioning.md) diz o que é API pública e o que a quebra, o [migration.md](docs/migration.md) mostra o que mudar ao atualizar e os [benchmarks](docs/benchmarks.md) trazem os números (os três guias estão em inglês).
+
+> [!IMPORTANT]
+> **O que a 1.0 garante.** O núcleo estável é o motor Rust (`strig` e os crates de integração), o JSON da spec, a linguagem de políticas, o formato de auditoria e o pacote npm. O pacote Python, o módulo Go, o pacote Java e Kotlin, a ABI Wasm e as aplicações `strig-cli`, `strig-lsp` e `strig-inspect` são **experimentais**: podem mudar numa versão menor até o [versioning.md](docs/versioning.md#what-10-guarantees-and-what-is-experimental) (em inglês) dizer o contrário.
 
 ## Instalação
 
@@ -121,8 +124,8 @@ Todos os crates, menos `strig-inspect`, `strig-node`, `strig-python`, `strig-was
 
 ```toml
 [dependencies]
-strig = "0.6"
-strig-sync = "0.6"
+strig = "0.10"
+strig-sync = "0.10"
 ```
 
 ## Conceitos
@@ -490,12 +493,27 @@ No nível `forensic`, cada registro leva o hash do anterior. `audit::verify_chai
 
 Os bytes exatos de um registro e o cálculo do hash, com um vetor de teste que outra linguagem consegue reproduzir, estão em [docs/audit-format.md](docs/audit-format.md) (em inglês). A mesma página explica como pegar só os registros e encadear no seu próprio log, e como ancorar a cabeça da cadeia fora (`Auditor::chain_head`, depois `verify_chain_anchored(&records, start, head)`), que é o que pega registros cortados do fim. Uma trilha que não começa no início da cadeia é conferida com a âncora de início (`verify_chain_anchored(&records, Some(start), head)`, `--anchor-start` no relatório).
 
+### Versão e hash da política nas decisões
+
+Para reavaliar uma decisão guardada contra a política que valia na época, a decisão diz qual política decidiu. Construa o motor para carimbá-la:
+
+```rust
+let engine = spec.stamped_builder(Some("2026.11.1"))?.build()?; // hash do spec + sua versão
+let decision = engine.decide(&ctx, &request);
+decision.policy_hash;    // Some("4815476502ac…"), SHA-256 do JSON canônico do spec
+decision.policy_version; // Some("2026.11.1"), o rótulo que você deu, não é interpretado
+```
+
+Ou defina um por um com `EngineBuilder::policy_version` e `EngineBuilder::policy_hash`; `EngineSpec::policy_hash()` calcula o hash sem montar um motor, para guardá-lo junto de cada versão da política. O hash cobre o catálogo, os papéis, as relações, a estratégia, os overrides e a profundidade de relações, e muda quando qualquer um deles muda; o mesmo spec dá o mesmo hash em toda plataforma. Não cobre grants, tuplas, invariantes nem as suas funções. Em JavaScript use `new Engine(spec, { policyVersion: '2026.11.1', policyHash: true })` (`decision.policyHash`, `decision.policyVersion`); em Python `Engine(spec, policy_version='2026.11.1', policy_hash=True)`; em Go `NewEngine(spec, WithPolicyVersion("2026.11.1"), WithPolicyHash())`; em Java `new Engine(spec, "2026.11.1", true)`. Sem isso, as decisões não levam carimbo e nada muda.
+
+Do nível `standard` em diante o registro de auditoria de uma decisão leva `policy: { hash, version }` (cada um só quando definido), sob o hash da cadeia, e um registro sem ele mantém a forma canônica: trilhas escritas antes continuam verificando. `strig audit report` lista as políticas encontradas na trilha, com os registros e o período de cada uma. A definição do hash está em [docs/audit-format.md](docs/audit-format.md).
+
 ### Verificável por terceiros
 
 Uma cadeia de hash prova que o log está íntegro para quem tem o log inteiro. Três adições deixam um auditor conferir a trilha sem confiar no host, e nenhuma muda o registro nem o hash dele:
 
 - **Provas Merkle** (`strig::merkle`, feature `audit`): os registros são as folhas de uma árvore RFC 6962 / RFC 9162. `MerkleTree::from_records(&records)` dá a raiz, a prova de inclusão de um registro e a de consistência entre duas cabeças, para entregar um registro ou um trecho ao auditor sem o resto. `verify_inclusion` e `verify_consistency` são puras; em JS, `verifyMerkleInclusion({ record, index, size, proof, root })` e `verifyMerkleConsistency({ first, second, firstRoot, secondRoot, proof })`.
-- **Carimbo de tempo RFC 3161** (feature `timestamp`, desligada por padrão; o núcleo sem ela não ganha dependência): `TimestampRequest::for_chain_head(head, nonce)` monta a requisição da cabeça, você a envia a uma TSA, e `timestamp::verify_response` (JS: `verifyTimestamp({ response, head, roots, nonce? })`, sem rede) confere o imprint, o nonce, a política, a assinatura e a cadeia de certificados contra as raízes que **você** fornece. Sem raiz, recusa tudo. `examples/timestamp_http.rs` envia a requisição com `curl`.
+- **Carimbo de tempo RFC 3161** (feature `timestamp`, desligada por padrão; o núcleo sem ela não ganha dependência): `TimestampRequest::for_chain_head(head, nonce)` monta a requisição da cabeça, você a envia a uma TSA, e `timestamp::verify_response` (JS: `verifyTimestamp({ response, head, roots, nonce? })`, sem rede) confere o imprint, o nonce, a política, a assinatura e a cadeia de certificados contra as raízes que **você** fornece. Sem raiz, recusa tudo. Exige também DER estrito, o `signingCertificate` (ESS) nomeando o assinante, `keyCertSign` e `pathLenConstraint` nos emissores (`nameConstraints` são recusados como não suportados) e um assinante com uso estendido de chave crítico só `id-kp-timeStamping`; o relatório de conformidade falha um carimbo anterior ao último registro. `examples/timestamp_http.rs` envia a requisição com `curl`.
 - **Relatório de conformidade**: `strig audit report trilha.jsonl --anchor-head <hash> --timestamp head.tsr --root ca.pem [--json]` resume o período, os registros por ação e resultado, as mudanças por ator, as recusas por invariante, as quebras de cadeia, as âncoras e os carimbos, e sai com `1` quando a trilha não está conforme. Os mesmos dados são `strig::audit_report::ConformanceReport`.
 
 A árvore, o carimbo e os vetores de teste, reproduzíveis em outra linguagem, estão em [docs/audit-format.md](docs/audit-format.md).
@@ -733,6 +751,12 @@ Uma instância atrás recarrega (ou espera o `Change`) até o timeout e, sem che
 - **Servidor de decisão.** O `/v1` aceita o token no header `x-strig-min-revision` em toda rota, e no campo `min_revision` de `check` e `check/batch`. Uma fonte atrás dele responde `503` com `revision_not_reached` (ou `revision_mismatch`, para outro escopo); as respostas trazem a `revision` de que saíram. Essas recusas não contam contra o circuit breaker do cliente. Em Rust: `Client::check_at_least` e `check_batch_at_least`; `Snapshot::with_revision` na fonte.
 - **JavaScript.** `new PermissionClient({ ..., minRevision: 'tenant@42' })` ou `client.requireRevision(rev)` depois de uma escrita: até as capabilities alcançarem, toda decisão nega (`client.behind()`, `client.revision(escopo)`). Os bindings de React e Angular expõem o estado: `useStrigStatus().behind` e `useRequireRevision()`, `StrigService.status().behind` e `requireRevision()`. O `RemoteClient` aceita `minRevision` nas opções, por `check` ou por `checkBatch(requests, { minRevision })`, envia o header e nega a resposta que não prova a revisão, então um servidor que ignora o pedido não faz o cliente passar. `openSession` aceita `revision` (o que esta instância carregou) e `minRevision`.
 
+### Limites de uma sessão
+
+Quem consegue abrir o endpoint de tempo real pode mandar `watch`. A sessão guarda no máximo `SessionOptions::with_max_scopes` escopos (padrão 256, contando os da abertura); um `watch` além disso recebe um `error` com `too_many_scopes` e o resto do lote é ignorado. `with_scope_filter(|subject, scope| ...)` é o gancho em que a aplicação autoriza os escopos que o cliente pede para vigiar (os recusados na abertura são descartados, um `watch` recusado recebe `scope_not_allowed`): sem ele todo escopo é aceito, então confira ali o inquilino do escopo. `with_min_revision` (e `Realtime::sse_at_least`) faz o endpoint SSE honrar `?min_revision=`. Um `error` nunca leva o texto do loader: é o código fixo `source_unavailable`, e o detalhe vai para o log. Reduza também `WebSocketUpgrade::max_message_size`, já que um `watch` é pequeno. O `CapabilityCache` conta as mudanças que vê, e o `EngineProvider` só grava um conjunto se nenhuma chegou enquanto ele carregava, então um grant revogado não volta por uma carga lenta.
+
+Em JavaScript, `openSession` aceita `maxScopes` (padrão 256), `scopeFilter` e `onError`, responde mensagem de forma errada com `invalid_message` e trata uma mensagem por vez em cada sessão, então o dado mais novo é o último que o cliente recebe. O `PermissionClient` aceita `idleTimeoutMs` (padrão 60000, `0` desliga): a conexão calada por esse tempo é derrubada e reaberta, as capacidades que ela trazia são esquecidas e `can()` nega até a nova conexão mandar as novas. Ponha acima do heartbeat do seu servidor.
+
 ## Armazenamento em Postgres
 
 O `strig-postgres` também guarda os dados no Postgres: grants, tuplas ReBAC, atribuições de papel e pedidos pendentes, atrás dos mesmos traits que o motor já lê (`GrantSource`, `GrantIndex`, `TupleStore`, `TupleIndex`, `PendingStore`).
@@ -816,13 +840,15 @@ let service = DecisionServer::new(source).envoy_service(envoy);
 service.serve(TcpListener::bind("127.0.0.1:9191").await?, shutdown).await?;
 ```
 
+Endurecimento do mapeamento: um segmento de path com `;` (parâmetro de path, cru ou codificado, `..;` incluído) não casa com nenhuma rota por padrão, porque alguns upstreams (Tomcat, Spring) o descartam e serviriam outro path; `with_path_params(PathParams::Strip)` o remove como eles fazem, e `..;x` continua sendo segmento de ponto. Literais casam exatamente; `with_case_insensitive_paths(true)` é para upstream que ignora caixa. Os papéis podem vir do metadata do filtro com `with_roles_metadata("envoy.filters.http.jwt_authn", ["payload", "roles"])` (lista de strings ou uma string): então o header de papéis nunca é lido e claim ausente é sem papéis. Se usar o header de papéis, remova `x-user` e `x-roles` do pedido antes do filtro de JWT (algumas versões do Envoy acrescentam ao header em vez de substituir). O servidor de decisão também limita os pedidos que esperam um `min_revision` (`ServerConfig::with_max_revision_waiters`, padrão 64): acima disso, com os dados ainda atrás, a resposta é `503 overloaded` na hora. `Client::check_at_least` e `check_batch_at_least` negam a resposta cuja `revision` não prova a exigida.
+
 ## Observabilidade
 
 Todo crate tem uma feature `tracing` opcional, desligada por padrão. Ela traz spans pelo [`tracing`](https://docs.rs/tracing) e métricas pela fachada [`metrics`](https://docs.rs/metrics), então o backend é escolha sua: Prometheus, OpenTelemetry ou um recorder próprio. As features se encadeiam (`strig-sync/tracing` liga `strig/tracing`, `strig-postgres/tracing` e `strig-redis/tracing` ligam `strig-sync/tracing`, `strig-server/tracing` liga `strig/tracing`).
 
 ```toml
-strig = { version = "0.8", features = ["tracing"] }
-strig-server = { version = "0.8", features = ["tracing"] }
+strig = { version = "0.10", features = ["tracing"] }
+strig-server = { version = "0.10", features = ["tracing"] }
 ```
 
 Com a feature desligada nada é compilado: os pontos instrumentados são a chamada direta. Ligada e sem subscriber nem recorder instalado, uma decisão custa cerca de 110 ns a mais (`decide/simple`: 518 ns desligada, 630 ns ligada, contra 517 ns antes de a feature existir; as operações maiores ficam dentro do ruído). O núcleo continua sem IO e continua compilando para WebAssembly com e sem a feature; lá o histograma de latência de decisão não é gravado, porque `std::time::Instant` não existe em `wasm32-unknown-unknown`. O binding JavaScript ainda não é instrumentado.
@@ -1260,8 +1286,10 @@ Para compilar a partir do repositório: `pip install maturin && cd crates/strig-
 `github.com/The-Hades-Organization/Strig/bindings/go` é o binding de Go sobre o mesmo motor e o mesmo `EngineSpec` JSON das outras APIs. Roda o motor compilado para WebAssembly (`crates/strig-wasi`, uma ABI C simples com JSON na entrada e na saída) no [wazero](https://wazero.io), Go puro e sem cgo, e o módulo vai embutido com `go:embed`. Go 1.22 ou superior.
 
 ```sh
-go get github.com/The-Hades-Organization/Strig/bindings/go@<tag>   # uma tag de release deste repositório
+go get github.com/The-Hades-Organization/Strig/bindings/go@v0.10.0
 ```
+
+O módulo fica num subdiretório, então o Go resolve as versões por tags com o prefixo desse diretório: cada release cria `bindings/go/vX.Y.Z` ao lado de `vX.Y.Z` (o proxy de módulos não enxerga o `vX.Y.Z` simples para ele). Peça o mesmo `X.Y.Z` dos outros pacotes; `go get ...@latest` acha o mais novo.
 
 ```go
 import strig "github.com/The-Hades-Organization/Strig/bindings/go"

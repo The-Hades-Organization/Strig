@@ -1,6 +1,7 @@
 [package]
 name = "strig-axum"
-description = "axum SSE and WebSocket routes for the Strig real-time sessions."
+description = "axum SSE and WebSocket routes for the Strig real-time sessions. Part of Strig, the RBAC, ABAC and ReBAC authorization library."
+documentation = "https://docs.rs/strig-axum"
 keywords = ["authorization", "axum", "sse", "websocket"]
 categories = ["authentication", "web-programming::http-server"]
 readme = "../../README.md"

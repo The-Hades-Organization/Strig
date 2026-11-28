@@ -204,6 +204,7 @@ impl<L: GrantLoader> EngineProvider<L> {
                 revision,
             ));
         }
+        let generation = self.cache.as_ref().map(|cache| cache.generation());
         let revision = self.settle(required).await?;
         let grants = self
             .loader
@@ -213,10 +214,13 @@ impl<L: GrantLoader> EngineProvider<L> {
         let set = self.engine.capabilities(&Context::new(&grants).at(now), subject, scope);
         // From the candidates, not from the set: a grant that starts later is not in the set yet.
         let next_boundary = strig::next_boundary(now, &grants, &subject.roles);
-        if let Some(cache) = &self.cache {
+        if let (Some(cache), Some(generation)) = (&self.cache, generation) {
+            // A change that arrived while the grants were loading refuses the insert: the set may
+            // predate it, and the entry the change cleared must not come back.
             // Measured when the entry is stored, not when it was evaluated: the TTL counts from the
             // insert, so time spent loading must come off the lifetime.
-            cache.insert_revised(
+            cache.insert_revised_at(
+                generation,
                 subject,
                 scope,
                 set.clone(),

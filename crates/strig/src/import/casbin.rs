@@ -1359,7 +1359,7 @@ fn field(def: &ModelDef, line: &Line, dim: Dim) -> Option<String> {
         .and_then(|i| line.fields.get(&i).cloned())
 }
 
-#[derive(PartialEq, Eq, Clone)]
+#[derive(PartialEq, Eq, Clone, Hash)]
 struct GrantKey {
     subject: String,
     permission: String,
@@ -1452,7 +1452,7 @@ fn build(
 
     let mut ids = BTreeSet::new();
     let mut grants: Vec<Grant> = Vec::new();
-    let mut seen: Vec<GrantKey> = Vec::new();
+    let mut seen: std::collections::HashSet<GrantKey> = std::collections::HashSet::new();
     let mut dropped_deny = 0_usize;
     let mut dropped_allow = 0_usize;
     let mut dropped_at: Option<Location> = None;
@@ -1539,12 +1539,17 @@ fn build(
                 },
                 Some(SubSpec::Lit(s)) => matchers.push(SubjectMatcher::user(s.clone())),
                 Some(SubSpec::LinkP(_)) => match field(def, line, Dim::Sub) {
-                    Some(s) if role_names.contains(s.as_str()) => matchers.push(SubjectMatcher::role(s)),
+                    // Casbin's `g(a, a)` holds, so a name that is also a role still matches itself as a user.
+                    Some(s) if role_names.contains(s.as_str()) => {
+                        matchers.push(SubjectMatcher::role(s.clone()));
+                        matchers.push(SubjectMatcher::user(s));
+                    }
                     Some(s) => matchers.push(SubjectMatcher::user(s)),
                     None => continue,
                 },
                 Some(SubSpec::LinkLit(role, _)) => {
                     matchers.push(SubjectMatcher::role(role.clone()));
+                    matchers.push(SubjectMatcher::user(role.clone()));
                 }
                 None => matchers.push(SubjectMatcher::Any),
             }
@@ -1571,10 +1576,9 @@ fn build(
                         scope: format!("{scope:?}"),
                         condition: format!("{condition:?}"),
                     };
-                    if seen.contains(&probe) {
+                    if !seen.insert(probe) {
                         continue;
                     }
-                    seen.push(probe);
                     let id = unique_id(&format!("casbin_{}", line.at.line), &mut ids);
                     let mut grant = Grant::new(
                         id,
@@ -1675,6 +1679,14 @@ fn build(
             if !parents.contains(&link.role) {
                 parents.push(link.role.clone());
                 graph_edges += 1;
+            }
+            // The member is also a user of that name in Casbin: it holds the role as a subject too.
+            let subject = subjects
+                .entry(link.member.clone())
+                .or_insert_with(|| Subject::of_kind("user", link.member.clone()));
+            let assignment = RoleAssignment::new(link.role.clone());
+            if !subject.roles.contains(&assignment) {
+                subject.roles.push(assignment);
             }
         } else {
             let subject = subjects

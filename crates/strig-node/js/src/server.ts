@@ -27,7 +27,27 @@ export interface SessionOptions {
   revision?: (scope: Resource) => Promise<string | undefined> | string | undefined;
   /** A revision the session must reach before it sends any capabilities (the `min_revision` the client asked for). */
   minRevision?: string;
+  /** Most scopes the session watches, counting the ones it opened with. A `watch` past it gets `too_many_scopes`. Default 256. */
+  maxScopes?: number;
+  /** Authorizes the scopes of the session: refused ones are dropped on open and answered `scope_not_allowed` on `watch`. Without it every scope is accepted. */
+  scopeFilter?: (subject: Subject, scope: Resource) => boolean;
+  /** Receives the detail of a provider failure; the client only gets `source_unavailable`. */
+  onError?: (error: unknown) => void;
 }
+
+/** Default of `SessionOptions.maxScopes`. */
+export const DEFAULT_MAX_SCOPES = 256;
+
+const isAnchor = (value: unknown): boolean =>
+  typeof value === 'object' && value !== null && typeof (value as { kind?: unknown }).kind === 'string';
+
+const isScope = (value: unknown): value is Resource =>
+  typeof value === 'object' &&
+  value !== null &&
+  Array.isArray((value as { path?: unknown }).path) &&
+  (value as { path: unknown[] }).path.every(isAnchor);
+
+const isScopeList = (value: unknown): value is Resource[] => Array.isArray(value) && value.every(isScope);
 
 export interface Session {
   ready: Promise<void>;
@@ -109,14 +129,27 @@ export function openSession({
   heartbeatMs = 25_000,
   revision,
   minRevision,
+  maxScopes = DEFAULT_MAX_SCOPES,
+  scopeFilter,
+  onError,
   send,
 }: SessionOptions & { send: (message: ServerMessage) => void }): Session {
-  const watched = [...scopes];
+  const watched = (scopeFilter ? scopes.filter((scope) => scopeFilter(subject, scope)) : [...scopes]).slice(0, Math.max(0, maxScopes));
   let closed = false;
   let pending: Change[] = [];
   let scheduled = false;
 
   let required = minRevision;
+
+  // One operation at a time per session. Two pushes of the same scope that overlapped could finish
+  // out of order, and the slower one, computed from data from before a revocation, would be the last
+  // the client got.
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = queue.then(task, task);
+    queue = run.catch(() => undefined);
+    return run;
+  };
 
   const push = async (scope: Resource): Promise<void> => {
     if (!provider || closed) return;
@@ -132,15 +165,19 @@ export function openSession({
       const set = await provider(subject, scope);
       send(have === undefined ? { type: 'capabilities', scope, set } : { type: 'capabilities', scope, set, revision: have });
     } catch (error) {
-      send({ type: 'error', message: String((error as Error | undefined)?.message ?? error) });
+      try {
+        onError?.(error);
+      } catch {
+        // the hook must not break the session
+      }
+      send({ type: 'error', message: 'source_unavailable' });
     }
   };
   const pushAll = async (): Promise<void> => {
     for (const scope of watched) await push(scope);
   };
 
-  const flush = async (): Promise<void> => {
-    scheduled = false;
+  const flushNow = async (): Promise<void> => {
     const batch = pending;
     pending = [];
     if (batch.some((c) => c.kind === 'resync')) {
@@ -156,6 +193,10 @@ export function openSession({
     }
     for (const scope of affected) await push(scope);
   };
+  const flush = (): Promise<void> => {
+    scheduled = false;
+    return serial(flushNow);
+  };
 
   const unsubscribe = hub.subscribe((item) => {
     pending.push(item);
@@ -168,29 +209,40 @@ export function openSession({
   (timer as { unref?: () => void } | undefined)?.unref?.();
 
   send({ type: 'hello', origin: hub.origin, subject: subject.id, version: PROTOCOL_VERSION });
-  const ready = pushAll();
+  const ready = serial(pushAll);
 
   return {
     ready,
-    async handle(input) {
-      const message: ClientMessage = typeof input === 'string' ? (JSON.parse(input) as ClientMessage) : input;
-      if (message.type === 'watch') {
-        for (const scope of message.scopes) {
-          if (watched.some((s) => sameScope(s, scope))) continue;
-          watched.push(scope);
-          await push(scope);
+    handle(input) {
+      const message = (typeof input === 'string' ? JSON.parse(input) : input) as ClientMessage;
+      return serial(async () => {
+        if (typeof message !== 'object' || message === null) {
+          send({ type: 'error', message: 'invalid_message' });
+        } else if (message.type === 'watch') {
+          if (!isScopeList(message.scopes)) return send({ type: 'error', message: 'invalid_message' });
+          for (const scope of message.scopes) {
+            if (watched.some((s) => sameScope(s, scope))) continue;
+            if (watched.length >= maxScopes) return send({ type: 'error', message: 'too_many_scopes' });
+            if (scopeFilter && !scopeFilter(subject, scope)) {
+              send({ type: 'error', message: 'scope_not_allowed' });
+              continue;
+            }
+            watched.push(scope);
+            await push(scope);
+          }
+        } else if (message.type === 'unwatch') {
+          if (!isScopeList(message.scopes)) return send({ type: 'error', message: 'invalid_message' });
+          for (const scope of message.scopes) {
+            const at = watched.findIndex((s) => sameScope(s, scope));
+            if (at >= 0) watched.splice(at, 1);
+          }
+        } else if (message.type === 'refresh') {
+          await pushAll();
+        } else if (message.type === 'refresh_at_least') {
+          required = message.revision;
+          await pushAll();
         }
-      } else if (message.type === 'unwatch') {
-        for (const scope of message.scopes) {
-          const at = watched.findIndex((s) => sameScope(s, scope));
-          if (at >= 0) watched.splice(at, 1);
-        }
-      } else if (message.type === 'refresh') {
-        await pushAll();
-      } else if (message.type === 'refresh_at_least') {
-        required = message.revision;
-        await pushAll();
-      }
+      });
     },
     close() {
       closed = true;

@@ -22,23 +22,43 @@ public final class Engine implements AutoCloseable {
   private static final TypeReference<List<Boolean>> BOOLS = new TypeReference<>() {};
 
   private final JsonNode spec;
+  private final String policyVersion;
+  private final boolean policyHash;
   private final Wasm wasm;
   private final long handle;
   private boolean closed;
 
   public Engine(Object spec) {
-    this(Wasm.JSON.valueToTree(spec));
+    this(spec, null, false);
   }
 
-  private Engine(JsonNode spec) {
+  /**
+   * An engine that stamps each decision with {@code policyVersion} (a label of your own, may be
+   * {@code null}) and, when {@code policyHash} is true, with the canonical hash of the spec.
+   */
+  public Engine(Object spec, String policyVersion, boolean policyHash) {
+    this(Wasm.JSON.valueToTree(spec), policyVersion, policyHash);
+  }
+
+  private Engine(JsonNode spec, String policyVersion, boolean policyHash) {
     this.spec = spec;
+    this.policyVersion = policyVersion;
+    this.policyHash = policyHash;
     this.wasm = new Wasm();
-    this.handle = wasm.invoke("engine.new", args("spec", spec)).asLong();
+    Map<String, Object> a = new HashMap<>();
+    a.put("spec", spec);
+    if (policyVersion != null) {
+      a.put("policyVersion", policyVersion);
+    }
+    if (policyHash) {
+      a.put("policyHash", true);
+    }
+    this.handle = wasm.invoke("engine.new", a).asLong();
   }
 
   /** An independent engine over the same spec, with its own instance, for another thread. */
   public Engine fork() {
-    return new Engine(spec);
+    return new Engine(spec, policyVersion, policyHash);
   }
 
   /** Creates a context with no grants, tuples or environment. */
