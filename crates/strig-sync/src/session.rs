@@ -27,7 +27,9 @@ pub const DEFAULT_MAX_SCOPES: usize = 256;
 
 /// Decides whether a subject may watch a scope. See [`SessionOptions::with_scope_filter`].
 #[derive(Clone)]
-pub struct ScopeFilter(Arc<dyn Fn(&Subject, &Resource) -> bool + Send + Sync>);
+pub struct ScopeFilter(Arc<ScopePredicate>);
+
+type ScopePredicate = dyn Fn(&Subject, &Resource) -> bool + Send + Sync;
 
 impl ScopeFilter {
     fn allows(&self, subject: &Subject, scope: &Resource) -> bool {
