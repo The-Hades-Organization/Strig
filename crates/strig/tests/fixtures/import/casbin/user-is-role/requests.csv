@@ -1,0 +1,4 @@
+sub,obj,act,allowed
+bob,data1,read,false
+alice,data1,read,false
+carol,data1,read,true

@@ -155,3 +155,19 @@ fn a_refusal_status_is_reported() {
         Err(TimestampError::NotGranted(2))
     );
 }
+
+#[test]
+fn bytes_after_the_response_are_refused() {
+    let mut padded = RESPONSE.to_vec();
+    padded.push(0x00);
+    assert!(verify_response(&padded, &options()).is_err());
+}
+
+#[test]
+fn a_non_minimal_length_is_refused() {
+    // The outer SEQUENCE re-encoded with a long-form length where the short form would do.
+    let mut bytes = RESPONSE.to_vec();
+    assert_eq!(bytes[1], 0x82, "the fixture uses a two-byte length");
+    bytes.splice(1..4, [0x83, 0x00, bytes[2], bytes[3]]);
+    assert!(verify_response(&bytes, &options()).is_err());
+}

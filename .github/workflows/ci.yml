@@ -34,6 +34,13 @@ jobs:
       - run: cargo clippy -p strig-server --features envoy,tracing --all-targets -- -D warnings
       - run: cargo test -p strig-server --features envoy,tracing
 
+  doc-versions:
+    name: doc versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sh scripts/check-doc-versions.sh
+
   semver:
     name: semver (public Rust API against the last release)
     runs-on: ubuntu-latest

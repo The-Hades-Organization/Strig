@@ -103,7 +103,14 @@ impl<T: TupleIndex + ?Sized> TupleIndex for &T {
 
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryTuples {
-    map: HashMap<(ObjectRef, String), Vec<TupleSubject>>,
+    map: HashMap<(ObjectRef, String), Subjects>,
+}
+
+/// The subjects of one `(object, relation)`: in insertion order, with a set for the membership test.
+#[derive(Debug, Clone, Default)]
+struct Subjects {
+    list: Vec<TupleSubject>,
+    seen: HashSet<TupleSubject>,
 }
 
 impl InMemoryTuples {
@@ -114,10 +121,10 @@ impl InMemoryTuples {
     /// Returns `false` if the tuple already existed.
     pub fn insert(&mut self, tuple: Tuple) -> bool {
         let entry = self.map.entry((tuple.object, tuple.relation)).or_default();
-        if entry.contains(&tuple.subject) {
+        if !entry.seen.insert(tuple.subject.clone()) {
             return false;
         }
-        entry.push(tuple.subject);
+        entry.list.push(tuple.subject);
         true
     }
 
@@ -126,13 +133,15 @@ impl InMemoryTuples {
         let Some(entry) = self.map.get_mut(&key) else {
             return false;
         };
-        let before = entry.len();
-        entry.retain(|s| s != &tuple.subject);
-        before != entry.len()
+        if !entry.seen.remove(&tuple.subject) {
+            return false;
+        }
+        entry.list.retain(|s| s != &tuple.subject);
+        true
     }
 
     pub fn len(&self) -> usize {
-        self.map.values().map(Vec::len).sum()
+        self.map.values().map(|e| e.list.len()).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -153,7 +162,7 @@ impl FromIterator<Tuple> for InMemoryTuples {
 impl TupleStore for InMemoryTuples {
     fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject)) {
         if let Some(subjects) = self.map.get(&(object.clone(), relation.to_string())) {
-            for subject in subjects {
+            for subject in &subjects.list {
                 visitor(subject);
             }
         }
@@ -170,7 +179,7 @@ impl TupleIndex for InMemoryTuples {
     fn visit_subjects(&self, object: &ObjectRef, visitor: &mut dyn FnMut(&str, &TupleSubject)) {
         for ((o, relation), subjects) in &self.map {
             if o == object {
-                subjects.iter().for_each(|s| visitor(relation, s));
+                subjects.list.iter().for_each(|s| visitor(relation, s));
             }
         }
     }
@@ -247,6 +256,9 @@ pub enum RebacError {
     DepthExceeded(usize),
     #[error("orçamento de nós de relação ({0}) excedido")]
     BudgetExceeded(usize),
+    /// The relation being exclusion-subtracted is derived from itself, so its answer is undefined.
+    #[error("ciclo de relação sob uma exclusão")]
+    Cycle,
 }
 
 /// Default of the most `(object, relation)` nodes one [`RelationSchema::check`] may evaluate.
@@ -376,10 +388,10 @@ impl RelationSchema {
         relation: &str,
         max_depth: usize,
     ) -> Result<Vec<TupleSubject>, RebacError> {
-        let mut out = Vec::new();
+        let mut out = Collected::default();
         let mut visiting = HashSet::new();
         self.collect_subjects(index, object, relation, 0, max_depth, &mut visiting, &mut out)?;
-        Ok(out)
+        Ok(out.list)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -391,7 +403,7 @@ impl RelationSchema {
         depth: usize,
         max_depth: usize,
         visiting: &mut HashSet<(ObjectRef, String)>,
-        out: &mut Vec<TupleSubject>,
+        out: &mut Collected,
     ) -> Result<(), RebacError> {
         if depth > max_depth {
             return Err(RebacError::DepthExceeded(max_depth));
@@ -424,13 +436,13 @@ impl RelationSchema {
         depth: usize,
         max_depth: usize,
         visiting: &mut HashSet<(ObjectRef, String)>,
-        out: &mut Vec<TupleSubject>,
+        out: &mut Collected,
     ) -> Result<(), RebacError> {
         match rewrite {
             Rewrite::This => {
                 index.visit(object, relation, &mut |s| {
-                    if !out.contains(s) {
-                        out.push(s.clone());
+                    if out.seen.insert(s.clone()) {
+                        out.list.push(s.clone());
                     }
                 });
                 Ok(())
@@ -458,6 +470,13 @@ impl RelationSchema {
             }
         }
     }
+}
+
+/// Subjects found by a derivation, in discovery order and without repeats.
+#[derive(Default)]
+struct Collected {
+    list: Vec<TupleSubject>,
+    seen: HashSet<TupleSubject>,
 }
 
 struct Checker<'a> {
@@ -554,7 +573,20 @@ impl<'a> Checker<'a> {
                 Ok(true)
             }
             Rewrite::Exclusion { base, subtract } => {
-                Ok(self.eval(base, object, relation, depth)? && !self.eval(subtract, object, relation, depth)?)
+                if !self.eval(base, object, relation, depth)? {
+                    return Ok(false);
+                }
+                // A cycle met while evaluating `subtract` reads as `false` there, which would let
+                // `but not` subtract nothing: such a derivation has no answer, so it fails closed.
+                let outer_low = std::mem::replace(&mut self.low, usize::MAX);
+                let subtracted = self.eval(subtract, object, relation, depth);
+                let cycle = self.low != usize::MAX;
+                self.low = outer_low.min(self.low);
+                match subtracted? {
+                    true => Ok(false),
+                    false if cycle => Err(RebacError::Cycle),
+                    false => Ok(true),
+                }
             }
         }
     }
