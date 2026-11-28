@@ -95,11 +95,11 @@ func newEngine(spec json.RawMessage, policy engineOptions) (*Engine, error) {
 		return nil, fmt.Errorf("strig: instantiate module: %w", err)
 	}
 	e := &Engine{
-		spec:  spec,
-		mod:   mod,
-		alloc: mod.ExportedFunction("strig_alloc"),
-		free:  mod.ExportedFunction("strig_free"),
-		call:  mod.ExportedFunction("strig_call"),
+		spec:   spec,
+		mod:    mod,
+		alloc:  mod.ExportedFunction("strig_alloc"),
+		free:   mod.ExportedFunction("strig_free"),
+		call:   mod.ExportedFunction("strig_call"),
 		policy: policy,
 	}
 	args := map[string]any{"spec": spec}
