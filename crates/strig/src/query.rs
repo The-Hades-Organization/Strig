@@ -1766,7 +1766,7 @@ impl Engine {
                     match self.relation_parties(ctx, anchor.object_ref(), relation) {
                         Ok(parties) => parties,
                         // A deny that cannot be read must not drop its parties from the answer.
-                        Err(RebacError::DepthExceeded(_) | RebacError::BudgetExceeded(_))
+                        Err(_)
                             if grant.effect == Effect::Deny =>
                         {
                             return Err(QueryError::RelationDepthExceeded {
@@ -1774,7 +1774,7 @@ impl Engine {
                             });
                         }
                         // An allow that cannot be read grants nothing, as in `check`.
-                        Err(RebacError::DepthExceeded(_) | RebacError::BudgetExceeded(_)) => continue,
+                        Err(_) => continue,
                     }
                 }
             };

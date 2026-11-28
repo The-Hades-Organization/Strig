@@ -39,6 +39,8 @@ struct Judged {
 }
 
 const DEFAULT_MAX_RELATION_DEPTH: usize = 32;
+/// Ceiling of `max_relation_depth`: the relation check recurses, so a larger value is clamped.
+pub const MAX_RELATION_DEPTH_CEILING: usize = 256;
 
 /// Stands for "any field no grant names". Not a valid field name, so no grant can list it.
 const OTHER_FIELD: &str = "\0other";
@@ -181,8 +183,11 @@ impl EngineBuilder {
         self
     }
 
+    /// The deepest relation chain a check follows (default 32, at most
+    /// [`MAX_RELATION_DEPTH_CEILING`]: a larger value is clamped, which only makes deep chains
+    /// undecided, never allowed).
     pub fn max_relation_depth(mut self, depth: usize) -> Self {
-        self.engine.max_relation_depth = depth;
+        self.engine.max_relation_depth = depth.min(MAX_RELATION_DEPTH_CEILING);
         self
     }
 
