@@ -666,8 +666,10 @@ pub type Observer = Arc<dyn Fn(&AuditRecord, AuditStatus) + Send + Sync>;
 
 /// A [`Redactor`] that replaces the value of the attributes named in `keys` by `mask`, in the
 /// request metadata, in the actor's and the resource's attributes, and in the same copies inside a
-/// decision trace. Keys are matched exactly. Digests (`before_digest`, `after_digest`) are not
-/// touched: they carry no attribute.
+/// decision trace. The values also come out of the free text that quotes them (the label and the
+/// error of a condition trace, the problems of a grant, the warnings). Keys are matched exactly.
+/// Digests (`before_digest`, `after_digest`) are not touched: they carry no attribute, and neither
+/// is `env`, which is not part of the record.
 pub fn mask_attributes<I, S>(keys: I, mask: impl Into<crate::attr::Value>) -> Redactor
 where
     I: IntoIterator<Item = S>,
@@ -675,6 +677,8 @@ where
 {
     let keys: Vec<String> = keys.into_iter().map(Into::into).collect();
     let mask = mask.into();
+    let keys_for_text = keys.clone();
+    let mask_for_text = mask.clone();
     let apply = move |attrs: &mut Attributes| {
         for key in &keys {
             if let Some(value) = attrs.get_mut(key) {
@@ -683,6 +687,7 @@ where
         }
     };
     Arc::new(move |record: &mut AuditRecord| {
+        let secrets = Secrets::collect(record, &keys_for_text, &mask_for_text);
         apply(&mut record.meta);
         if let Some(actor) = &mut record.actor_detail {
             apply(&mut actor.attrs);
@@ -694,8 +699,102 @@ where
             apply(&mut explanation.subject.attrs);
             apply(&mut explanation.resource.attrs);
         }
+        secrets.scrub_record(record);
         Ok(())
     })
+}
+
+/// The original values of the masked attributes, to take out of the text that quotes them.
+struct Secrets {
+    /// Replaced wherever they appear.
+    anywhere: Vec<(String, String)>,
+    /// Replaced only as `attr (value)`, the form of a trace label.
+    labelled: Vec<(String, String)>,
+}
+
+impl Secrets {
+    fn collect(record: &AuditRecord, keys: &[String], mask: &crate::attr::Value) -> Self {
+        let shown_mask = serde_json::to_string(mask).unwrap_or_default();
+        let mut found: Vec<(&str, crate::attr::Value)> = Vec::new();
+        let mut take = |attrs: &Attributes| {
+            for key in keys {
+                if let Some(value) = attrs.get(key) {
+                    found.push((key.as_str(), value.clone()));
+                }
+            }
+        };
+        take(&record.meta);
+        if let Some(actor) = &record.actor_detail {
+            take(&actor.attrs);
+        }
+        if let Some(resource) = &record.resource {
+            take(&resource.attrs);
+        }
+        if let Some(explanation) = &record.explanation {
+            take(&explanation.subject.attrs);
+            take(&explanation.resource.attrs);
+        }
+        let mut anywhere = Vec::new();
+        let mut labelled = Vec::new();
+        for (key, value) in found {
+            let shown = serde_json::to_string(&value).unwrap_or_default();
+            if shown.is_empty() || shown == shown_mask {
+                continue;
+            }
+            anywhere.push((format!("{value:?}"), shown_mask.clone()));
+            if matches!(value, crate::attr::Value::Str(_)) {
+                anywhere.push((shown.clone(), shown_mask.clone()));
+            }
+            for scope in ["subject", "resource", "env"] {
+                labelled.push((
+                    format!("{scope}.{key} ({shown})"),
+                    format!("{scope}.{key} ({shown_mask})"),
+                ));
+            }
+            labelled.push((format!("{key} ({shown})"), format!("{key} ({shown_mask})")));
+        }
+        Self { anywhere, labelled }
+    }
+
+    fn scrub(&self, text: &mut String) {
+        for (from, to) in self.labelled.iter().chain(&self.anywhere) {
+            if text.contains(from.as_str()) {
+                *text = text.replace(from.as_str(), to);
+            }
+        }
+    }
+
+    fn scrub_trace(&self, trace: &mut crate::explain::ConditionTrace) {
+        self.scrub(&mut trace.label);
+        if let crate::explain::TraceResult::Error(detail) = &mut trace.result {
+            self.scrub(detail);
+        }
+        for child in &mut trace.children {
+            self.scrub_trace(child);
+        }
+    }
+
+    fn scrub_record(&self, record: &mut AuditRecord) {
+        if self.anywhere.is_empty() {
+            return;
+        }
+        if let Some(decision) = &mut record.decision {
+            decision.warnings.iter_mut().for_each(|w| self.scrub(w));
+        }
+        if let Some(explanation) = &mut record.explanation {
+            explanation.decision.warnings.iter_mut().for_each(|w| self.scrub(w));
+            for trace in &mut explanation.grants {
+                if let Some(condition) = &mut trace.condition {
+                    self.scrub_trace(condition);
+                }
+                match &mut trace.verdict {
+                    crate::explain::Verdict::CandidateFailSafe { problem }
+                    | crate::explain::Verdict::ConditionUnresolved { problem } => self.scrub(problem),
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 /// In-memory records, for tests and for callers who drain the trail themselves.
