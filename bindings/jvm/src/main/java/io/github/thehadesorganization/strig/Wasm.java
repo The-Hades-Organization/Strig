@@ -85,7 +85,8 @@ final class Wasm implements AutoCloseable {
       byte[] answer = instance.memory().readBytes(ptr, len);
       free.apply(ptr, len);
       return answer;
-    } catch (RuntimeException e) {
+    } catch (Throwable e) {
+      // Also a StackOverflowError or OutOfMemoryError of the interpreter: it stopped halfway, so nothing may reuse it.
       broken = true;
       throw new StrigException("INTERNAL", "the engine instance trapped and was discarded");
     } finally {
