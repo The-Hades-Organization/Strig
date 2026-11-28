@@ -26,6 +26,12 @@ export interface PermissionClientOptions {
    * later. Until they are, every decision is a deny (fail closed). Raise it with `requireRevision`.
    */
   minRevision?: string;
+  /**
+   * Drops a connection that has been silent this long (the server's `ping` counts) and reconnects,
+   * so a half-open socket cannot hold revocations back for ever. Default 60000 (about 2.4 times the
+   * server's default 25 s heartbeat); `0` turns it off. Set it above your server's heartbeat.
+   */
+  idleTimeoutMs?: number;
 }
 
 type HelloMessage = Extract<ServerMessage, { type: 'hello' }>;
@@ -69,6 +75,11 @@ export class PermissionClient<P extends string = string> {
   private closed = true;
   private abort?: AbortController;
   private socket?: WebSocket;
+  private readonly idleMs: number;
+  private idleTimer?: ReturnType<typeof setTimeout>;
+  private dropSocket?: () => void;
+  /** Set when this client ends the connection itself (to watch another scope), so the entries stay. */
+  private restarting = false;
 
   constructor(options: PermissionClientOptions) {
     this.url = options.url;
@@ -82,6 +93,24 @@ export class PermissionClient<P extends string = string> {
     this.minDelay = options.reconnectMinMs ?? 500;
     this.maxDelay = options.reconnectMaxMs ?? 10_000;
     this.required = options.minRevision;
+    this.idleMs = options.idleTimeoutMs ?? 60_000;
+  }
+
+  private touch(): void {
+    if (this.idleTimer !== undefined) clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+    if (this.closed || this.idleMs <= 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      this.abort?.abort();
+      this.dropSocket?.();
+    }, this.idleMs);
+    (this.idleTimer as { unref?: () => void }).unref?.();
+  }
+
+  private restartSse(): void {
+    this.restarting = true;
+    this.abort?.abort();
   }
 
   on(type: 'open', listener: (message: HelloMessage) => void): () => void;
@@ -109,6 +138,7 @@ export class PermissionClient<P extends string = string> {
 
   close(): void {
     this.closed = true;
+    this.touch();
     this.abort?.abort();
     this.socket?.close();
   }
@@ -129,7 +159,7 @@ export class PermissionClient<P extends string = string> {
   private resubscribe(message: { type: 'watch' | 'unwatch'; scopes: Resource[] }): void {
     if (this.closed) return;
     if (this.transport === 'websocket' && this.socket?.readyState === 1) this.socket.send(JSON.stringify(message));
-    else if (this.transport === 'sse') this.abort?.abort();
+    else if (this.transport === 'sse') this.restartSse();
   }
 
   /** The revision decisions must reach, when one is required. */
@@ -151,7 +181,7 @@ export class PermissionClient<P extends string = string> {
     const message = JSON.stringify({ type: 'refresh_at_least', revision });
     if (this.closed) return;
     if (this.transport === 'websocket' && this.socket?.readyState === 1) this.socket.send(message);
-    else if (this.transport === 'sse') this.abort?.abort();
+    else if (this.transport === 'sse') this.restartSse();
   }
 
   /** The revision the capabilities of `scope` were computed from, when the server sent one. */
@@ -200,6 +230,7 @@ export class PermissionClient<P extends string = string> {
   }
 
   private handle(message: ServerMessage): void {
+    this.touch();
     switch (message.type) {
       case 'hello':
         return this.emit('open', message);
@@ -232,7 +263,13 @@ export class PermissionClient<P extends string = string> {
       } catch (error) {
         if (!this.closed && (error as Error | undefined)?.name !== 'AbortError') this.emit('error', error as Error);
       }
+      if (this.idleTimer !== undefined) clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
       if (this.closed) break;
+      // A connection that ended on its own (or went silent) leaves capabilities the server can no
+      // longer revoke: drop them, so `can()` denies until the new connection has sent fresh ones.
+      if (!this.restarting) this.entries.clear();
+      this.restarting = false;
       this.emit('disconnect', undefined);
       if (Date.now() - started > this.maxDelay) delay = this.minDelay;
       await new Promise((resolve) => setTimeout(resolve, delay));
@@ -246,6 +283,7 @@ export class PermissionClient<P extends string = string> {
     for (const scope of this.scopes) url.searchParams.append('scope', scopeToString(scope));
     if (this.required !== undefined) url.searchParams.set('min_revision', this.required);
     this.abort = new AbortController();
+    this.touch();
     const response = await this.fetch(url, {
       headers: { accept: 'text/event-stream', ...this.headers },
       signal: this.abort.signal,
@@ -258,6 +296,15 @@ export class PermissionClient<P extends string = string> {
     return new Promise((resolve, reject) => {
       const socket = new this.WebSocket(String(this.url));
       this.socket = socket;
+      this.dropSocket = () => {
+        try {
+          socket.close();
+        } catch {
+          // already closed
+        }
+        resolve();
+      };
+      this.touch();
       socket.onopen = () => {
         if (this.scopes.length) socket.send(JSON.stringify({ type: 'watch', scopes: this.scopes }));
         if (this.required !== undefined) socket.send(JSON.stringify({ type: 'refresh_at_least', revision: this.required }));

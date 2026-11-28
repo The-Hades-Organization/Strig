@@ -28,6 +28,7 @@ import './elevation.js';
 import './recert.js';
 import './separation.js';
 import './orm.js';
+import './session-hardening.js';
 import { Hub, change, engineProvider, memoryTransport, openSession, pgTransport, pipeSse, redisTransport, sseResponse } from '../dist/server.js';
 
 interface BunServer {
