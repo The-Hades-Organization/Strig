@@ -10,8 +10,17 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Wasm engine in Next.js and Tauri, all optional: `StrigEngineProvider`, `useCanState` and `useStrigEngine` in `/react` load the engine on the client only (the server render and the first client render deny, so hydration matches; a failed load denies and reports `ready`), `loaded()` returns the engine once it is loaded (never allows before), `loadSync({ wasm })` starts it from a `WebAssembly.Module` or bytes without fetching (invalid input throws and leaves nothing loaded), the subpath `@the-hades-organization/strig/wasm` points at the `.wasm`, `dist/react.js` starts with `'use client'`, and a rejected `load()` is no longer cached. `useCan` and `PermissionClient` are unchanged. Runnable `examples/nextjs` and `examples/tauri`; see Next.js and Tauri in the README.
 
+### Added
+
+- Limits on a real-time session: `SessionOptions::with_max_scopes` (default 256), `with_scope_filter` to authorize the scopes a client watches and `with_min_revision` (Rust, with `Realtime::sse_at_least` in `strig-axum`); `maxScopes`, `scopeFilter` and `onError` in `openSession` and `idleTimeoutMs` in `PermissionClient` (JavaScript). Envoy: `with_path_params(PathParams)`, `with_case_insensitive_paths` and `with_roles_metadata`. Decision server: `ServerConfig::with_max_revision_waiters` (default 64). `CapabilityCache::generation` and `insert_revised_at`. See "Limits on a session" in the README.
+
+### Changed
+
+- Hardening that changes behavior: a `watch` past the scope cap, a refused scope or a message of the wrong shape gets an `error` (`too_many_scopes`, `scope_not_allowed`, `invalid_message`); an `error` from a failing loader is the fixed code `source_unavailable`; an Envoy path with a `;` segment matches no route (deny) unless `PathParams::Strip` is set; a request that waits for a `min_revision` past the waiter cap is answered `503 overloaded`; `PermissionClient` drops a connection silent for 60 s and forgets its capabilities when a connection ends; `Client::check_at_least` and `check_batch_at_least` deny an answer that does not prove the revision.
+
 ### Fixed
 
+- A set loaded before a revocation is no longer stored after it, in `EngineProvider`'s cache, and overlapping pushes of one scope in a JS session reach the client in order.
 - Capability sets include the role `deny` grants a subject holds in a narrower scope than the one preloaded, so a set preloaded for an organization decides like the grants it came from for the resources below it. The `CapabilityCache` key now covers the full subject (kind, id, role assignments with scope and window, principals and attributes) and escapes every component, so two subjects no longer share an entry.
 
 ### Breaking

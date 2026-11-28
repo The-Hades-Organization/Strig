@@ -24,8 +24,19 @@ static_resources:
                         - match: { prefix: "/" }
                           route: { cluster: app }
                 http_filters:
-                  # 1. Validate the JWT and copy `sub` and the roles claim into headers. The client's
-                  #    own x-user / x-roles are overwritten, which is what makes them trustworthy.
+                  # 0. Drop whatever the client sent as x-user / x-roles: `claim_to_headers` only writes
+                  #    a header when the claim exists, and some versions append instead of replacing.
+                  #    Prefer reading the subject and roles from metadata (`payload_in_metadata`) and
+                  #    `with_subject_metadata` / `with_roles_metadata`; headers are shown here.
+                  - name: envoy.filters.http.header_mutation
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
+                      mutations:
+                        request_mutations:
+                          - remove: x-user
+                          - remove: x-roles
+                  # 1. Validate the JWT and copy `sub` and the roles claim into headers. With the client's
+                  #    copies removed above, what reaches Strig comes from the validated token.
                   - name: envoy.filters.http.jwt_authn
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
