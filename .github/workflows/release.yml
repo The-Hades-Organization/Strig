@@ -171,6 +171,26 @@ jobs:
           path: bindings/jvm/wasm/strig.wasm
           if-no-files-found: error
 
+  go-tag:
+    name: go module tag
+    needs: [verify, wasi]
+    runs-on: ubuntu-latest
+    # The Go module is in bindings/go, so the proxy only serves it from a tag with that prefix.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Tag bindings/go at the release commit
+        run: |
+          tag="bindings/go/$GITHUB_REF_NAME"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists"
+            test "$(git rev-parse "$tag^{commit}")" = "$GITHUB_SHA"
+          else
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
+          fi
+
   sbom:
     name: SBOM
     needs: verify
@@ -264,6 +284,10 @@ jobs:
 
           \`\`\`sh
           npm install @the-hades-organization/strig@$version
+          \`\`\`
+
+          \`\`\`sh
+          go get github.com/The-Hades-Organization/Strig/bindings/go@v$version
           \`\`\`
 
           The \`.node\` files are the N-API modules, each shipped in its own npm package (\`@the-hades-organization/strig-<platform>\`); \`SHA256SUMS\` lists their hashes (check the files with \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`, see SECURITY.md) and the \`*.cdx.json\` files are the CycloneDX SBOMs of the crates and of the npm package.
