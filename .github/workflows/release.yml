@@ -185,7 +185,7 @@ jobs:
           tag="bindings/go/$GITHUB_REF_NAME"
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
             echo "$tag already exists"
-            test "$(git rev-parse "$tag^{commit}")" = "$GITHUB_SHA"
+            test "$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)" = "$GITHUB_SHA"
           else
             git tag "$tag" "$GITHUB_SHA"
             git push origin "refs/tags/$tag"
