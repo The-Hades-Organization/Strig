@@ -838,7 +838,7 @@ impl Engine {
     /// connection, a page with many buttons) and serializes for the frontend.
     pub fn capabilities(&self, ctx: &Context<'_>, subject: &Subject, scope: &Resource) -> CapabilitySet {
         let roles = self.roles.expand(subject.roles_at(scope, ctx.now));
-        let denial_roles = self.roles.expand(subject.roles_for_denial(scope, ctx.now));
+        let denial_roles = self.roles.expand(subject.roles_for_preload_denial(ctx.now));
         let mut grants = Vec::new();
         ctx.grants.visit(subject, scope, &mut |grant| {
             if !grant.in_force(ctx.now) {
