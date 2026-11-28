@@ -6,6 +6,7 @@
 // calls of one process and by a lock file (`<file>.lock`, created with `O_EXCL`) between processes. Every
 // mutation re-reads the file under the lock, so two processes never overwrite each other. A file that is missing,
 // corrupt or of an unknown version is an error on load; the store never starts empty on its own.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, openSync, watch as fsWatch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
@@ -14,7 +15,7 @@ import { hostname } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import { PendingStoreError, RecertStoreError, checkRecertUpdate } from './approvals.js';
 import type { Approvals, DecideOptions, PendingStore, RecertStore } from './approvals.js';
-import type { ApplyInput, ApplyResult, Campaign, Grant, PendingRequest, ResolveResult, RoleAssignment, Subject } from './index.js';
+import type { ApplyInput, ApplyResult, Campaign, Grant, PendingRequest, ResolveResult, RoleAssignment, RoleDelta, Subject } from './index.js';
 
 /** The only file version this store reads and writes. */
 export const STORE_VERSION = 1;
@@ -138,12 +139,40 @@ const sameAssignment = (a: RoleAssignment, b: RoleAssignment): boolean =>
   (a.validFrom ?? null) === (b.validFrom ?? null) &&
   (a.validUntil ?? null) === (b.validUntil ?? null);
 
+function mutationSubjects(mutation: ApplyInput['mutation']): Subject[] {
+  if ('assign_role' in mutation) return [mutation.assign_role.subject];
+  if ('revoke_role' in mutation) return [mutation.revoke_role.subject];
+  return [];
+}
+
+function roleDeltaOf(mutation: ApplyInput['mutation']): RoleDelta | undefined {
+  const assigned = 'assign_role' in mutation;
+  const change = assigned ? mutation.assign_role : 'revoke_role' in mutation ? mutation.revoke_role : undefined;
+  if (!change || change.subject.id === undefined) return undefined;
+  return { subjectKind: change.subject.kind, subjectId: change.subject.id, role: change.role, assigned };
+}
+
+/** Gives or takes the one assignment over what `data` holds, leaving the other assignments of the subject as they are. */
+function applyRoleDelta(data: StoreData, delta: RoleDelta): void {
+  const id = delta.subjectId;
+  if (id === undefined) return;
+  const list = [...(data.roles[id] ?? [])];
+  const next = delta.assigned
+    ? list.some((r) => sameAssignment(r, delta.role)) ? list : [...list, structuredClone(delta.role)]
+    : list.filter((r) => !sameAssignment(r, delta.role));
+  if (next.length === 0) delete data.roles[id];
+  else data.roles[id] = next;
+}
+
 export class JsonFileStore {
   readonly path: string;
   private readonly lockPath: string;
   private readonly options: Required<Pick<JsonFileStoreOptions, 'lockStaleMs' | 'lockTimeoutMs'>> & JsonFileStoreOptions;
   private data: StoreData | undefined;
   private queue: Promise<unknown> = Promise.resolve();
+  // Set while a call holds the lock for a whole read-decide-write step (`approvePending`): what it runs
+  // re-enters `serial`, `lock` and `mutate` without waiting on itself.
+  private readonly held = new AsyncLocalStorage<true>();
   private readonly listeners = new Set<(data: StoreData) => void>();
   private readonly errorListeners = new Set<(error: unknown) => void>();
   private watcher: FSWatcher | undefined;
@@ -303,19 +332,40 @@ export class JsonFileStore {
    * assignments) are persisted before the request is marked approved, so a failed write leaves it pending.
    */
   async approvePending(approvals: Approvals, id: string, approver: Subject, options: Omit<DecideOptions, 'persist'> = {}): Promise<ResolveResult> {
-    const current = (await this.fresh()).grants;
-    return approvals.approve(id, approver, current, {
-      ...options,
-      persist: (result) =>
-        this.mutate((data) => {
-          if (result.grants) data.grants = result.grants;
-          if (result.subject?.id !== undefined) {
-            const roles = result.subject.roles ?? [];
-            if (roles.length === 0) delete data.roles[result.subject.id];
-            else data.roles[result.subject.id] = roles;
-          }
-        }),
+    // The whole step runs under the lock: the grants and the roles the decision judges are the ones the write changes.
+    return this.serial(async () => {
+      const release = await this.lock();
+      try {
+        const data = await this.readFresh(true);
+        this.data = data;
+        return await this.held.run(true, async () => {
+          const request = await approvals.store.get(id);
+          // Whoever the change lands on has exactly the roles the file holds. The actor and the approver keep the roles
+          // they come with when the file holds none for them (they may be identified elsewhere).
+          const targets = request ? mutationSubjects(request.mutation).map((s) => this.storedSubject(data, s)) : [];
+          const others = [approver, ...(request ? [request.actor] : [])].map((s) =>
+            s.id !== undefined && data.roles[s.id] ? this.storedSubject(data, s) : s,
+          );
+          return approvals.approve(id, approver, structuredClone(data.grants), {
+            ...options,
+            subjects: [...targets, ...others],
+            persist: (result) =>
+              this.mutate((fresh) => {
+                if (result.grants) fresh.grants = result.grants;
+                if (result.roleDelta) applyRoleDelta(fresh, result.roleDelta);
+              }),
+          });
+        });
+      } finally {
+        await release();
+      }
     });
+  }
+
+  /** `subject` with the assignments the file holds for it, and no others. */
+  private storedSubject(data: StoreData, subject: Subject): Subject {
+    const roles = subject.id === undefined ? [] : structuredClone(data.roles[subject.id] ?? []);
+    return { ...subject, roles };
   }
 
   private async fresh(): Promise<StoreData> {
@@ -370,7 +420,7 @@ export class JsonFileStore {
   /**
    * Runs the engine's `apply` over the grants the file holds right now and, when the change is accepted, persists
    * the result in the same locked write. A refusal writes nothing and comes back as the engine returned it.
-   * `mutation.subject` of a role change gets the stored assignments when it carries none.
+   * A role change is judged against the assignments the file holds, not the ones `mutation.subject` carries.
    */
   async apply(governance: Governance, input: ApplyMutation): Promise<ApplyResult> {
     return this.serial(async () => {
@@ -384,11 +434,8 @@ export class JsonFileStore {
           return result;
         }
         if (result.grants) data.grants = result.grants;
-        if (result.subject?.id !== undefined) {
-          const roles = result.subject.roles ?? [];
-          if (roles.length === 0) delete data.roles[result.subject.id];
-          else data.roles[result.subject.id] = roles;
-        }
+        const delta = roleDeltaOf(mutation);
+        if (delta) applyRoleDelta(data, delta);
         await this.write(data);
         this.commit(data);
         return result;
@@ -401,7 +448,7 @@ export class JsonFileStore {
   private withStoredRoles(data: StoreData, mutation: ApplyInput['mutation']): ApplyInput['mutation'] {
     const change = 'assign_role' in mutation ? mutation.assign_role : 'revoke_role' in mutation ? mutation.revoke_role : undefined;
     const id = change?.subject.id;
-    if (!change || id === undefined || change.subject.roles !== undefined) return mutation;
+    if (!change || id === undefined) return mutation;
     const subject = { ...change.subject, roles: structuredClone(data.roles[id] ?? []) };
     return 'assign_role' in mutation
       ? { assign_role: { ...mutation.assign_role, subject } }
@@ -414,6 +461,7 @@ export class JsonFileStore {
   }
 
   private serial<T>(task: () => Promise<T>): Promise<T> {
+    if (this.held.getStore()) return task();
     const run = this.queue.then(task, task);
     this.queue = run.catch(() => undefined);
     return run;
@@ -497,6 +545,7 @@ export class JsonFileStore {
   }
 
   private async lock(): Promise<() => Promise<void>> {
+    if (this.held.getStore()) return async () => undefined;
     const token = `${process.pid}:${hostname()}:${randomBytes(8).toString('hex')}`;
     const deadline = Date.now() + this.options.lockTimeoutMs;
     for (;;) {

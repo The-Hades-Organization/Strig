@@ -115,6 +115,11 @@ export interface CallOptions {
   now?: number;
   meta?: Record<string, unknown>;
   tuples?: unknown[];
+  /**
+   * The subjects as the host stores them now, with their current roles. An approval of a role change reads the
+   * actor and the target here and judges the change against what they hold today; without the subject it is refused.
+   */
+  subjects?: Subject[];
 }
 
 export interface ProposeOptions extends CallOptions {
@@ -228,6 +233,7 @@ export class Approvals {
       ...(this.options.audit ? { audit: { ...this.options.audit, ...(this.head === undefined ? {} : { prevHash: this.head }) } } : {}),
       ...(options.meta ? { meta: options.meta } : {}),
       ...(options.tuples ? { tuples: options.tuples } : {}),
+      ...(options.subjects ? { currentSubjects: options.subjects } : {}),
       ...(now === undefined ? {} : { now }),
     };
   }
@@ -358,6 +364,7 @@ export class Elevations {
       ...(this.options.audit ? { audit: { ...this.options.audit, ...(this.head === undefined ? {} : { prevHash: this.head }) } } : {}),
       ...(options.meta ? { meta: options.meta } : {}),
       ...(options.tuples ? { tuples: options.tuples } : {}),
+      ...(options.subjects ? { currentSubjects: options.subjects } : {}),
       ...(now === undefined ? {} : { now }),
       ...input,
     });
@@ -537,6 +544,7 @@ export class Recertifications {
       ...(this.options.audit ? { audit: { ...this.options.audit, ...(this.head === undefined ? {} : { prevHash: this.head }) } } : {}),
       ...(options.meta ? { meta: options.meta } : {}),
       ...(options.tuples ? { tuples: options.tuples } : {}),
+      ...(options.subjects ? { currentSubjects: options.subjects } : {}),
       ...(now === undefined ? {} : { now }),
       ...input,
     });

@@ -133,3 +133,7 @@ required-features = ["timestamp"]
 [[example]]
 name = "timestamp_http"
 required-features = ["timestamp"]
+
+[[test]]
+name = "current_state"
+required-features = ["audit"]

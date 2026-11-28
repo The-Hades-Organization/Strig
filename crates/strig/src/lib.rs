@@ -109,12 +109,12 @@ pub use overrides::{
     FnOverride, Override, OverrideGate, OverrideReach, PermissionHolder, ReachRequest, ResourceOwner, SubjectsRequest,
 };
 pub use pending::elevation::{
-    BreakGlassRule, Elevated, ElevationInfo, ElevationKey, ElevationPolicy, ElevationRequest, ElevationRule,
-    ElevationTarget, Elevations, ReviewState, Revocation, Revoked,
+    BreakGlassRule, Elevated, ElevationInfo, ElevationKey, ElevationLimit, ElevationPolicy, ElevationRequest,
+    ElevationRule, ElevationTarget, Elevations, ReviewState, Revocation, Revoked,
 };
 pub use pending::{
     ApprovalError, ApprovalPolicy, ApprovalRule, Approvals, Approved, ImpactReview, MemoryPendingStore, PendingError,
-    PendingRequest, PendingStatus, PendingStore, Proposed, Review,
+    PendingRequest, PendingStatus, PendingStore, Proposed, Review, RoleDelta, SubjectSource,
 };
 pub use query::{
     AccessFilter, AccessVia, CheckAnswer, Expr, FilterOutcome, FilterResidual, FilterResolution, FilterShape,
