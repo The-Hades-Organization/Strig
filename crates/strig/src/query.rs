@@ -1583,7 +1583,10 @@ impl WhoCan {
                 let empty = Resource::global();
                 let resource = self.resource.as_ref().unwrap_or(&empty);
                 if denying {
-                    engine.roles.expand(subject.roles_for_denial(resource, now)).contains(id)
+                    engine
+                        .roles
+                        .expand(subject.roles_for_denial(resource, now))
+                        .contains(id)
                 } else {
                     engine.roles.expand(subject.roles_at(resource, now)).contains(id)
                 }
@@ -1786,9 +1789,7 @@ impl Engine {
                     match self.relation_parties(ctx, anchor.object_ref(), relation) {
                         Ok(parties) => parties,
                         // A deny that cannot be read must not drop its parties from the answer.
-                        Err(_)
-                            if grant.effect == Effect::Deny =>
-                        {
+                        Err(_) if grant.effect == Effect::Deny => {
                             return Err(QueryError::RelationDepthExceeded {
                                 grant_id: grant.id.clone(),
                             });

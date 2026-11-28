@@ -250,7 +250,9 @@ impl Direct {
     /// Does the tuple user `user` (`type:id`, `type:*` or `type:id#relation`) fit this entry?
     fn admits(&self, user: &TupleSubject) -> bool {
         match user {
-            TupleSubject::Object(o) if o.id == WILDCARD => self.wildcard && self.relation.is_none() && o.kind == self.kind,
+            TupleSubject::Object(o) if o.id == WILDCARD => {
+                self.wildcard && self.relation.is_none() && o.kind == self.kind
+            }
             TupleSubject::Object(o) => !self.wildcard && self.relation.is_none() && o.kind == self.kind,
             TupleSubject::Userset(o, relation) => {
                 !self.wildcard && self.relation.as_deref() == Some(relation.as_str()) && o.kind == self.kind
@@ -756,7 +758,12 @@ struct RawTuple {
     at: Location,
 }
 
-fn read_tuples(text: &str, options: &Options, defined: &BTreeMap<(String, String), Option<Vec<Direct>>>, report: &mut Report) -> Vec<Tuple> {
+fn read_tuples(
+    text: &str,
+    options: &Options,
+    defined: &BTreeMap<(String, String), Option<Vec<Direct>>>,
+    report: &mut Report,
+) -> Vec<Tuple> {
     let file = options.tuples_file.as_str();
     let raw = raw_tuples(text, file, report);
     let mut out: Vec<Tuple> = Vec::new();

@@ -48,8 +48,8 @@ fn override_allow_does_not_widen_fields_past_a_missing_prerequisite() {
 }
 
 mod rebac {
-    use strig::{InMemoryTuples, RebacError, RelationSchema, Rewrite, Tuple};
     use strig::ObjectRef;
+    use strig::{InMemoryTuples, RebacError, RelationSchema, Rewrite, Tuple};
 
     fn o(kind: &str, id: &str) -> ObjectRef {
         ObjectRef::new(kind, id)
@@ -107,7 +107,9 @@ mod dsl {
     use strig::dsl::parse;
 
     fn permission(key: &str, implied_by: Option<&str>) -> String {
-        let implied = implied_by.map(|p| format!("  implied_by = [{p}]\n")).unwrap_or_default();
+        let implied = implied_by
+            .map(|p| format!("  implied_by = [{p}]\n"))
+            .unwrap_or_default();
         format!("\npermission {key} {{\n  targets = [project]\n{implied}}}\n")
     }
 
@@ -152,9 +154,18 @@ mod numbers {
         assert_eq!(big.compare(&float), Some(std::cmp::Ordering::Greater));
         assert_eq!(float.compare(&big), Some(std::cmp::Ordering::Less));
         assert!(Value::Int(3).loosely_eq(&Value::Float(3.0)));
-        assert_eq!(Value::Int(3).compare(&Value::Float(3.5)), Some(std::cmp::Ordering::Less));
-        assert_eq!(Value::Int(-3).compare(&Value::Float(-3.5)), Some(std::cmp::Ordering::Greater));
-        assert_eq!(Value::Int(i64::MAX).compare(&Value::Float(9.3e18)), Some(std::cmp::Ordering::Less));
+        assert_eq!(
+            Value::Int(3).compare(&Value::Float(3.5)),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            Value::Int(-3).compare(&Value::Float(-3.5)),
+            Some(std::cmp::Ordering::Greater)
+        );
+        assert_eq!(
+            Value::Int(i64::MAX).compare(&Value::Float(9.3e18)),
+            Some(std::cmp::Ordering::Less)
+        );
         assert_eq!(Value::Int(1).compare(&Value::Float(f64::NAN)), None);
     }
 }
@@ -176,8 +187,18 @@ mod path {
         let engine = Engine::builder(catalog).build().expect("engine");
         let alice = Subject::user("alice");
         let grants = vec![
-            Grant::allow("all", SubjectMatcher::user("alice"), "doc.read", TargetSelector::kind("global")),
-            Grant::deny("one", SubjectMatcher::user("alice"), "doc.read", TargetSelector::kind("doc")),
+            Grant::allow(
+                "all",
+                SubjectMatcher::user("alice"),
+                "doc.read",
+                TargetSelector::kind("global"),
+            ),
+            Grant::deny(
+                "one",
+                SubjectMatcher::user("alice"),
+                "doc.read",
+                TargetSelector::kind("doc"),
+            ),
         ];
         let honest = Resource::new("doc", "1");
         let sneaky = Resource::new("global", "x").within("doc", "1");
@@ -191,8 +212,7 @@ mod path {
 
 mod who_can {
     use strig::{
-        Catalog, Engine, Grant, PermissionDef, QueryContext, RoleAssignment, Subject, SubjectMatcher,
-        TargetSelector,
+        Catalog, Engine, Grant, PermissionDef, QueryContext, RoleAssignment, Subject, SubjectMatcher, TargetSelector,
     };
 
     #[test]
@@ -204,8 +224,18 @@ mod who_can {
             .expect("catalog");
         let engine = Engine::builder(catalog).build().expect("engine");
         let grants = vec![
-            Grant::allow("e", SubjectMatcher::role("editor"), "doc.edit", TargetSelector::kind("doc")),
-            Grant::deny("s", SubjectMatcher::role("suspended"), "doc.edit", TargetSelector::kind("doc")),
+            Grant::allow(
+                "e",
+                SubjectMatcher::role("editor"),
+                "doc.edit",
+                TargetSelector::kind("doc"),
+            ),
+            Grant::deny(
+                "s",
+                SubjectMatcher::role("suspended"),
+                "doc.edit",
+                TargetSelector::kind("doc"),
+            ),
         ];
         let qctx = QueryContext::new(&grants);
         let doc = strig::Resource::new("doc", "d1");

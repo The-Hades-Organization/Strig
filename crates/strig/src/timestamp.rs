@@ -1096,7 +1096,11 @@ fn verify_signed_attributes(info: &SignerInfo<'_>, signer: &Certificate<'_>, tst
                 return Err(TimestampError::BadSignature);
             }
             ess_seen = true;
-            ess_ok = ess_matches(values.expect(0x30, "signingCertificate")?.content, oid == OID_ESS_SIGNING_CERT_V2, signer)?;
+            ess_ok = ess_matches(
+                values.expect(0x30, "signingCertificate")?.content,
+                oid == OID_ESS_SIGNING_CERT_V2,
+                signer,
+            )?;
         }
         if oid == OID_CONTENT_TYPE {
             content_type_ok = values.expect(0x06, "contentType value")?.content == OID_TST_INFO;
@@ -1255,10 +1259,7 @@ mod tests {
         if !extensions.is_empty() {
             tbs.extend(der(0xa3, &der(0x30, &extensions.concat())));
         }
-        der(
-            0x30,
-            &[der(0x30, &tbs), algorithm, der(0x03, &[0, 9, 9])].concat(),
-        )
+        der(0x30, &[der(0x30, &tbs), algorithm, der(0x03, &[0, 9, 9])].concat())
     }
 
     fn parsed(extensions: &[Vec<u8>]) -> Certificate<'static> {
@@ -1313,7 +1314,14 @@ mod tests {
     #[test]
     fn the_time_stamping_usage_must_be_critical_and_alone() {
         let one = der(0x30, &oid(OID_KP_TIME_STAMPING));
-        let two = der(0x30, &[oid(OID_KP_TIME_STAMPING), oid(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01])].concat());
+        let two = der(
+            0x30,
+            &[
+                oid(OID_KP_TIME_STAMPING),
+                oid(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]),
+            ]
+            .concat(),
+        );
         assert!(parsed(&[extension(OID_EXT_KEY_USAGE, true, &one)]).time_stamping);
         assert!(!parsed(&[extension(OID_EXT_KEY_USAGE, false, &one)]).time_stamping);
         assert!(!parsed(&[extension(OID_EXT_KEY_USAGE, true, &two)]).time_stamping);
