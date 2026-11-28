@@ -215,7 +215,7 @@ let next = governance.apply_with(&engine, &actor, &current, &Mutation::Add(grant
 // persist `next`
 ```
 
-Assigning or revoking a role goes through the same invariants and is audited as `role_assign` or `role_revoke`. The grant set comes back unchanged; the subject to persist comes from `Mutation::subject_after`.
+Assigning or revoking a role goes through the same invariants and is audited as `role_assign` or `role_revoke`. The grant set comes back unchanged; the subject to persist comes from `Mutation::subject_after`, for a change applied on the spot over a subject you just read. A change that waited for approval does not use it (the subject it holds may be old): see `Approved::role_delta` below.
 
 ```rust
 let change = Mutation::AssignRole { subject: bob, role: RoleAssignment::in_scope("editor", org) };
@@ -246,6 +246,8 @@ let Proposed::Pending(request) = flow.propose(&review, &ana, &Mutation::Add(gran
 let approved = flow.approve(&review, &caio, &request.id)?;
 // persist `approved.grants`
 ```
+
+A role change is judged against who the actor and the subject are *now*, not as the request froze them. Give the flow a source of subjects with `with_subjects(&source)` (a closure `Fn(&Subject) -> Result<Subject, String>` over wherever you keep the roles works): on approval it rereads the actor and the target, runs the invariants over those, and returns `Approved::role_delta`, the one role given or taken, to apply over the roles you store (`RoleDelta::apply_to`) instead of writing a stored subject back. Without a source, or when the source cannot read the subject, approving a role change is refused with the violation `current_subject` and the request stays pending; a change to grants needs no source. `Elevations` and `Recertifications` take the same `with_subjects`.
 
 An approver who is the author, lacks the permission, or meets invariants that now refuse gets `ApprovalError::Refused` and the request stays pending; `reject(&review, &caio, id, "reason")` closes it with a reason, and `expire_due(now, &meta)` closes the ones whose expiry came (approving a due request closes it too). With an auditor on the governance, every step is a record (`mutation_propose`, `mutation_approve`, `mutation_reject`, `mutation_expire`; see [`docs/audit-format.md`](docs/audit-format.md)), and the approval record is written before the change is applied. The crate keeps no clock and no database: pass the instant, and serialise approvals of one request when several processes share a store. Not covered: several approvers (quorum) and the author withdrawing their own request.
 
@@ -301,6 +303,7 @@ let target = ElevationTarget::permission("project.edit", TargetSelector::exact("
 let policy = ElevationPolicy::new().with(
     ElevationRule::new(target.key(), 4 * HOUR, "org.approve", org_resource)
         .requiring_justification()
+        .limited_to(TargetSelector::exact("project", "p1"), Some(org())) // the widest target and scope it covers
         .allowing_break_glass(HOUR), // never longer than the rule's own maximum
 );
 let flow = Elevations::new(&governance, &policy, &store); // + .with_impact(&options)
@@ -313,7 +316,8 @@ flow.revoke(&review, &ana, "e1", Some("done"))?;    // early, by the actor or by
 ```
 
 - **Approval.** `approve` is `Approvals::approve` with the window opening at the instant of the approval: the elevation becomes an allow grant `elevation:<id>` or a role assignment with `valid_from` and `valid_until`, so the engine drops it at the instant, with no job. The author never approves their own request, the invariants run again over `current` and the impact (`with_impact`) is in the request, as for any change. A policy tightened after the request refuses an approval that would go past the new maximum. A duration over the maximum, a missing justification and a role or permission the policy does not list are refused when asked.
-- **Break-glass.** `ElevationRequest::break_glass()` is allowed only where the rule has `allowing_break_glass`, with its own, shorter maximum and a justification. The actor approves it themselves: it is in force at once, marked `break_glass` and with a review `pending`. It needs an auditor at `forensic`, and its records are written with `FailMode::Closed` whatever the call, the permission or the auditor say: if the sink fails, the elevation is denied. Another actor who holds the approver permission closes the review with `close_review` (`elevation_review` record, also forensic and closed); `pending_reviews()` lists what is open. The actor cannot close their own.
+- **Limit.** `limited_to(target, scope)` is the widest target and scope the rule covers: a request, and its approval, for a wider one is refused with the violation `elevation_limit`. A target is equal or narrower when it has the same kind and, if the limit names an id, the same id; a request with no scope is wider than a limit that has one. A rule with break-glass needs the limit and refuses break-glass requests without it; a rule without break-glass keeps working with no limit.
+- **Break-glass.** `ElevationRequest::break_glass()` is allowed only where the rule has `allowing_break_glass` and `limited_to`, with its own, shorter maximum and a justification. The actor approves it themselves: it is in force at once, marked `break_glass` and with a review `pending`. It needs an auditor at `forensic`, and its records are written with `FailMode::Closed` whatever the call, the permission or the auditor say: if the sink fails, the elevation is denied. Another actor who holds the approver permission closes the review with `close_review` (`elevation_review` record, also forensic and closed); `pending_reviews()` lists what is open. The actor cannot close their own.
 - **Revocation and renewal.** `revoke` takes the grant or the role back through the governance and keeps the `Revocation` in the request. Renewing is a new request.
 - **Where it is kept.** The elevation is the `elevation` field of the `PendingRequest`, so the stores need no schema change. A decided request is annotated with the revocation or the review through `PendingStore::annotate` (the decision is not touched); implement it in your own store, the default refuses. `Elevations::active(now)` lists what is in force.
 - **Real time.** In `strig-sync`, `hub.elevation_approved(&request, now)` publishes the `Change` of the elevation and schedules the expiry notice at `valid_until` (the same mechanism as the windows the `CapabilityCache` follows); `hub.elevation_revoked(&request)` publishes the revocation.
@@ -323,7 +327,7 @@ In JavaScript, `Elevations` (`@the-hades-organization/strig/approvals`) keeps th
 
 ```js
 const flow = new Elevations(engine, store.pendingStore, {
-  elevation: [{ key: { permission: 'project.edit' }, maxDurationMs: 4 * HOUR, approverPermission: 'org.approve', approverResource: orgResource, requireJustification: true, breakGlass: { maxDurationMs: HOUR } }],
+  elevation: [{ key: { permission: 'project.edit' }, maxDurationMs: 4 * HOUR, approverPermission: 'org.approve', approverResource: orgResource, requireJustification: true, breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' }, scope: org } }],
   invariants,
   audit: { level: 'forensic' },
 });
@@ -431,7 +435,7 @@ let closed = flow.close(&review, &bia, "2026-q4")?; // from the deadline on: the
 ```
 
 - **Campaign.** The scope (an anchor, permissions, roles, subject kinds), the reviewer (whoever holds a permission on a resource, a role, or one declared subject, with `ReviewerRoute`s that send a permission or role to another rule), the deadline, the period a kept item stays certified and the default action. Opening is refused when the opener is anonymous, the deadline is not in the future, the period is zero, an escalation default has no reviewer or nothing falls in the scope. With `with_impact` each item carries what revoking it would take from others.
-- **Decision.** `Keep` certifies the access for the period (the grant is not changed: the certification is the item). `Revoke` becomes a `Mutation` (`Remove` or `RevokeRole`) through the governance with the reviewer as the actor, so the invariants and the audit apply; persist the `grants` and `revoked_role` it returns. `Delegate` hands the item to someone who holds the reviewer permission, with a reason. The reviewer needs the campaign's permission, never reviews their own access, and separation of duties applies to them: a reviewer who has a clash is refused. Nobody decides from the deadline on.
+- **Decision.** `Keep` certifies the access for the period (the grant is not changed: the certification is the item). `Revoke` becomes a `Mutation` (`Remove` or `RevokeRole`) through the governance with the reviewer as the actor, so the invariants and the audit apply; persist the `grants` it returns and the `role_delta` (or the `role_deltas` of `close`), applied over the roles you store; with `with_subjects` they land on the roles held now, never on the roles at the opening. `Delegate` hands the item to someone who holds the reviewer permission, with a reason. The reviewer needs the campaign's permission, never reviews their own access, and separation of duties applies to them: a reviewer who has a clash is refused. Nobody decides from the deadline on.
 - **Closing.** From `due_at`, `close` runs the default action over the items nobody reviewed: `Expire` revokes them through the governance (an item the governance refuses to expire is `Flagged` with the reason), `Flag` leaves them marked and `Escalate` hands them to another reviewer rule. Flagged and escalated items stay in the report as `unresolved`. `Campaign::report()` counts the campaign by outcome and by reviewer.
 - **Audit.** Opening, each decision and the closing are `recert_open`, `recert_decide` and `recert_close` records with the campaign, item, decision and target in the `recert` field (see `docs/audit-format.md`).
 - **Where it is kept.** `RecertStore` is `MemoryRecertStore`, `PgRecertStore` (`strig-postgres`, migration 5 adds `strig_recert`) or `JsonFileStore.recertStore` in JavaScript. A write carries the campaign's `revision`: a stale write is refused, so two reviewers of the same campaign do not overwrite each other; a host with several processes also serialises per campaign before it applies the grants.

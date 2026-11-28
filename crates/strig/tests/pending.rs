@@ -297,11 +297,12 @@ fn a_request_expires_and_cannot_be_decided_afterwards() {
 }
 
 #[test]
-fn a_role_change_is_a_request_too_and_keeps_the_subject_to_write() {
+fn a_role_change_is_a_request_too_and_comes_back_as_a_delta() {
     let scene = Scene::new();
     let (gov, store) = (governance(), MemoryPendingStore::new());
     let policy = ApprovalPolicy::new().require_all("org.manage", project());
-    let flow = Approvals::new(&gov, &policy, &store);
+    let as_stored = |s: &Subject| -> Result<Subject, String> { Ok(s.clone()) };
+    let flow = Approvals::new(&gov, &policy, &store).with_subjects(&as_stored);
     let target = Subject::user("dani");
     let change = Mutation::AssignRole {
         subject: target.clone(),
@@ -316,7 +317,7 @@ fn a_role_change_is_a_request_too_and_keeps_the_subject_to_write() {
     flow.propose(&known.review(T0), &admin("ana"), &change, "r1", None)
         .unwrap();
     let approved = flow.approve(&known.review(T0), &admin("caio"), "r1").unwrap();
-    assert_eq!(approved.request.mutation.subject_after().unwrap().roles.len(), 1);
+    assert_eq!(approved.role_delta.unwrap().role.role, "member");
     assert_eq!(approved.grants.len(), known.grants.len());
     let _ = scene;
 }

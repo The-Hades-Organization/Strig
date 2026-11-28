@@ -40,7 +40,15 @@ fn policy() -> ElevationPolicy {
 }
 
 fn break_glass_policy() -> ElevationPolicy {
-    ElevationPolicy::new().with(rule().allowing_break_glass(HOUR))
+    ElevationPolicy::new().with(
+        rule()
+            .allowing_break_glass(HOUR)
+            .limited_to(TargetSelector::exact("project", PROJECT), Some(org())),
+    )
+}
+
+fn as_stored(subject: &Subject) -> Result<Subject, String> {
+    Ok(subject.clone())
 }
 
 struct Scene {
@@ -123,7 +131,7 @@ fn a_role_elevation_becomes_a_role_assignment_with_a_window() {
     let target = ElevationTarget::role("admin").scoped(org());
     let policy = ElevationPolicy::new().with(ElevationRule::new(target.key(), HOUR, "org.manage", project()));
     let store = MemoryPendingStore::new();
-    let flow = Elevations::new(&gov, &policy, &store);
+    let flow = Elevations::new(&gov, &policy, &store).with_subjects(&as_stored);
 
     pending(
         flow.request(
@@ -410,8 +418,11 @@ fn break_glass_has_a_shorter_cap_than_the_rule() {
 fn break_glass_needs_a_justification() {
     let scene = Scene::new();
     let (gov, _log) = audited(AuditLevel::Forensic);
-    let policy = ElevationPolicy::new()
-        .with(ElevationRule::new(edit().key(), 4 * HOUR, "org.manage", project()).allowing_break_glass(HOUR));
+    let policy = ElevationPolicy::new().with(
+        ElevationRule::new(edit().key(), 4 * HOUR, "org.manage", project())
+            .allowing_break_glass(HOUR)
+            .limited_to(TargetSelector::exact("project", PROJECT), Some(org())),
+    );
     let store = MemoryPendingStore::new();
     let flow = Elevations::new(&gov, &policy, &store);
 

@@ -26,6 +26,7 @@ import './store.js';
 import './approvals.js';
 import './elevation.js';
 import './recert.js';
+import './current-state.js';
 import './separation.js';
 import './orm.js';
 import './session-hardening.js';
