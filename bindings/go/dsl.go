@@ -14,7 +14,7 @@ var (
 func dsl(op string, args map[string]any, out any) error {
 	dslMu.Lock()
 	if dslEngine == nil {
-		engine, err := newEngine(json.RawMessage(`{"catalog":{"targetKinds":[],"broadTargets":[],"permissions":[]}}`))
+		engine, err := newEngine(json.RawMessage(`{"catalog":{"targetKinds":[],"broadTargets":[],"permissions":[]}}`), engineOptions{})
 		if err != nil {
 			dslMu.Unlock()
 			return err

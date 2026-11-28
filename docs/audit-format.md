@@ -38,6 +38,7 @@ A record is one JSON object in **compact JSON** (no whitespace), encoded as UTF-
 | 11 | `decision` | decision summary | `standard`+ on a decision |
 | 11b | `pending` | `{id, author, kind, target, expires_at?, reason?}`, the request of an approval-flow record | `standard`+ on `mutation_*` |
 | 11c | `recert` | `{campaign, item?, decision?, target?, reason?}`, the campaign of a recertification record | `standard`+ on `recert_*` |
+| 11d | `policy` | `{hash?, version?}`, the policy the engine stamped on the decision (see [Policy hash](#policy-hash)) | `standard`+ on a decision, only when the engine stamps one |
 | 12 | `full_grant` | the whole grant | `detailed`+ on a grant change |
 | 13 | `resource` | the whole resource | `detailed`+ on a decision |
 | 14 | `explanation` | the full trace | `forensic` on a decision |
@@ -55,12 +56,39 @@ record that does not carry an impact, so the canonical form and the hash of thos
 Its keys are `gained`, `lost`, `indeterminate` (integers), `partial` (omitted when `false`) and `examples`
 (omitted when empty), in that order.
 
+`policy` is the optional field `11d`, written between `recert` and `full_grant`. Like `impact`, it is absent
+from every record that does not carry it, so the canonical form and the hash of those records do not change:
+a trail written before the field existed verifies as it did, and `AUDIT_FORMAT` stays 1. Its keys are `hash`
+and `version`, in that order, each omitted when not set. The field is part of the record, so the hash of
+the chain covers it: editing the version or the hash of a stored decision makes the record `Tampered`. A
+reader built before the field existed cannot re-serialize a record that has it, so it reports `Tampered`;
+read trails that carry `policy` with this version or a later one.
+
 The order of the nested types is the order of their declaration: a subject is `kind`, `id`, `roles`,
 `principals`, `attrs`; a role assignment is `role` and then its scope and validity fields; a tuple is
 `object`, `relation`, `subject`. The source of truth for the shape of `grant`, `explanation` and
 the rest is the serialization of the Rust types (`serde`, in declaration order); the vector below
 covers a tuple change with a subject, and the `forensic` records your own code produces round-trip
 through `verifyAuditChain` / `verify_chain`, which re-serialize them in this order.
+
+## Policy hash
+
+The `hash` of `policy` (and `decision.policyHash`, `Decision::policy_hash`) is the SHA-256 of one byte string,
+lowercase hex:
+
+1. Take the `EngineSpec` JSON (what `EngineSpec` serializes to: `catalog`, `roles`, `relations`, `strategy`,
+   `overrides`, `maxRelationDepth`; absent optional fields omitted, as in every spec file).
+2. Write it **compact** (no whitespace), UTF-8, with the keys of **every object in ascending byte order** at
+   every depth. Arrays keep their written order, since the order of roles, relations and overrides is part of
+   the policy. Strings are escaped as in the canonical record form above; integers are written in decimal.
+3. SHA-256 of those bytes.
+
+Two spec files that differ only in key order or whitespace give the same hash; any change of a permission,
+role, inheritance, relation, strategy, override or limit gives another. It does not cover the grants, tuples
+and invariants (they are data and code of the application) or the `version`, the label the application gives
+(`policyVersion`), which is stored as given and never interpreted. Rust: `EngineSpec::canonical_json()` and
+`EngineSpec::policy_hash()` (feature `audit`). The test `policy_hash_is_canonical_stable_and_follows_the_policy`
+pins the hash of a reference spec.
 
 ## Hash of the chain
 
@@ -374,7 +402,8 @@ time you verified it.
 `strig audit report <trail.jsonl>` (and `strig::audit_report::ConformanceReport`, feature `audit`)
 reads a JSON Lines trail and summarizes what an auditor asks first: the period; records per action and
 outcome; applied changes per actor; refusals per invariant; every chain break (`unchained`, `broken`,
-`tampered`, `not_genesis`) with the record position; the anchors given, compared with the trail; and each time stamp
+`tampered`, `not_genesis`) with the record position; the anchors given, compared with the trail; and the policies
+(hash and version) the decisions in the trail were made with, with the records and the period of each; each time stamp
 verified against the chain head. Options: `--anchor-head <hash>`, `--anchor-start <hash>`,
 `--timestamp <resp.tsr>` (repeatable) with `--root <ca.pem>` (repeatable, required with a stamp),
 `--json` for the report as JSON. The exit status is `0` when the trail conforms (every line read, the

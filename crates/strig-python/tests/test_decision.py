@@ -187,3 +187,14 @@ def test_why_not_is_none_when_allowed_and_honours_options(engine):
     with pytest.raises(strig.StrigError) as error:
         engine.why_not(ctx, ask(user("ana"), "project.edit", P1), options={"bogus": 1})
     assert code_of(error) == "INVALID_INPUT"
+
+
+def test_decisions_carry_the_policy_stamp_only_when_asked(engine):
+    ctx = strig.Context([allow("g")])
+    request = ask(user("ana"), "project.view", P1)
+    plain = engine.decide(ctx, request)
+    assert "policyHash" not in plain and "policyVersion" not in plain
+    stamped = strig.Engine(SPEC, policy_version="2026.11", policy_hash=True)
+    decision = stamped.decide(ctx, request)
+    assert decision["policyVersion"] == "2026.11"
+    assert len(decision["policyHash"]) == 64

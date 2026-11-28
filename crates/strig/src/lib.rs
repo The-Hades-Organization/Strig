@@ -75,7 +75,7 @@ pub use attr::{Attributes, Value};
 pub use audit::{
     AUDIT_FORMAT, AuditAction, AuditError, AuditLevel, AuditOutcome, AuditRecord, AuditSink, AuditStats, AuditStatus,
     Auditor, ChainError, DropHook, DroppedRecord, Emitted, FailMode, JsonLinesAudit, MemoryAuditLog, PendingQueue,
-    PendingRef, RecertRef, Redactor, RetryPolicy, RoleChange, chain_head, mask_attributes, verify_chain,
+    PendingRef, PolicyRef, RecertRef, Redactor, RetryPolicy, RoleChange, chain_head, mask_attributes, verify_chain,
     verify_chain_anchored, verify_json_lines,
 };
 pub use catalog::{

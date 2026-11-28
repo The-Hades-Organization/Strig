@@ -136,6 +136,8 @@ pub struct Engine {
     pub(crate) overrides: Vec<OverrideEntry>,
     pub(crate) max_relation_depth: usize,
     pub(crate) max_relation_nodes: usize,
+    pub(crate) policy_hash: Option<String>,
+    pub(crate) policy_version: Option<String>,
 }
 
 pub struct EngineBuilder {
@@ -194,6 +196,20 @@ impl EngineBuilder {
         self
     }
 
+    /// Stamps every decision with this version of the policy (a label of the application's own, such
+    /// as a release tag or a commit). It is not interpreted.
+    pub fn policy_version(mut self, version: impl Into<String>) -> Self {
+        self.engine.policy_version = Some(version.into());
+        self
+    }
+
+    /// Stamps every decision with this hash of the policy. [`EngineSpec::policy_hash`](crate::EngineSpec::policy_hash)
+    /// computes the canonical one.
+    pub fn policy_hash(mut self, hash: impl Into<String>) -> Self {
+        self.engine.policy_hash = Some(hash.into());
+        self
+    }
+
     pub fn build(self) -> Result<Engine, EngineError> {
         let engine = self.engine;
         for key in engine.overrides.iter().flat_map(|o| &o.except) {
@@ -226,6 +242,8 @@ impl Engine {
                 overrides: separation,
                 max_relation_depth: DEFAULT_MAX_RELATION_DEPTH,
                 max_relation_nodes: crate::rebac::DEFAULT_MAX_NODES,
+                policy_hash: None,
+                policy_version: None,
             },
         }
     }
@@ -236,6 +254,16 @@ impl Engine {
 
     pub fn roles(&self) -> &RoleGraph {
         &self.roles
+    }
+
+    /// The policy hash the engine stamps on its decisions, when it was built with one.
+    pub fn policy_hash(&self) -> Option<&str> {
+        self.policy_hash.as_deref()
+    }
+
+    /// The policy version the engine stamps on its decisions, when it was built with one.
+    pub fn policy_version(&self) -> Option<&str> {
+        self.policy_version.as_deref()
     }
 
     pub fn check(&self, ctx: &Context<'_>, request: &Request<'_>) -> bool {
@@ -332,6 +360,8 @@ impl Engine {
         mut recorder: Option<&mut Recorder>,
     ) -> Decision {
         let mut decision = self.decide_core(ctx, request, with_overrides, recorder.as_deref_mut());
+        decision.policy_hash.clone_from(&self.policy_hash);
+        decision.policy_version.clone_from(&self.policy_version);
         if !decision.is_allowed() || !self.catalog.has_prerequisites(request.permission) {
             return decision;
         }
@@ -406,6 +436,8 @@ impl Engine {
                         reason: Reason::Override { name },
                         matched: Vec::new(),
                         warnings: Vec::new(),
+                        policy_hash: None,
+                        policy_version: None,
                     };
                 }
             }
@@ -427,6 +459,8 @@ impl Engine {
                     },
                     matched,
                     warnings,
+                    policy_hash: None,
+                    policy_version: None,
                 }
             }
             None => Decision {
@@ -434,6 +468,8 @@ impl Engine {
                 reason: Reason::NoApplicableGrant,
                 matched,
                 warnings,
+                policy_hash: None,
+                policy_version: None,
             },
         }
     }

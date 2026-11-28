@@ -732,6 +732,10 @@ export interface Decision {
   reason: Reason;
   matched?: string[];
   warnings?: string[];
+  /** Hash of the policy the engine decided with; present when the engine was built with `hooks.policyHash`. */
+  policyHash?: string;
+  /** The application's version of the policy; present when the engine was built with `hooks.policyVersion`. */
+  policyVersion?: string;
 }
 
 export interface Explanation {
@@ -1722,6 +1726,16 @@ export interface EngineHooks {
   /** Called with a record that a full retry queue dropped. */
   onAuditDrop?: (record: Record<string, unknown>) => void;
   auditPolicy?: AuditPolicy;
+  /**
+   * A label of your own for the policy (a release tag, a commit). Every decision then carries it as
+   * `policyVersion`, and so does the audit record of the decision (`policy.version`).
+   */
+  policyVersion?: string;
+  /**
+   * Stamps every decision with the canonical hash of `spec` as `policyHash` (SHA-256 of its
+   * canonical JSON, see docs/audit-format.md) and the audit record of the decision with `policy.hash`.
+   */
+  policyHash?: boolean;
 }
 
 export declare class Context {

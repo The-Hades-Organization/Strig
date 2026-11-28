@@ -74,6 +74,10 @@ impl Failure {
 /// The outcome of a check: what the server decided, or the deny the client made up for it.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "boxing the answer would change the public variant; the value is short-lived"
+)]
 pub enum ClientDecision {
     /// The server's answer, allow or deny.
     Remote(CheckResponse),

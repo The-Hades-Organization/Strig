@@ -345,6 +345,14 @@ fn hooks_of(hooks: &JsValue) -> Result<HostCallbacks, JsFailure> {
     if set(&policy) {
         host.set_audit_policy(crate::parse("hooks.auditPolicy", from_js(policy)?).map_err(err)?);
     }
+    let version = field(hooks, "policyVersion")?;
+    if set(&version) {
+        host.set_policy_version(crate::parse("hooks.policyVersion", from_js(version)?).map_err(err)?);
+    }
+    let hash = field(hooks, "policyHash")?;
+    if set(&hash) {
+        host.set_policy_hash(crate::parse("hooks.policyHash", from_js(hash)?).map_err(err)?);
+    }
     Ok(host)
 }
 
