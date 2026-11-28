@@ -388,9 +388,19 @@ impl ConformanceReport {
         report
     }
 
-    /// Adds the results of verifying time stamps.
+    /// Adds the results of verifying time stamps. A stamp that verified but states a time before
+    /// the latest record it is meant to cover is reported as failed (`TIME_BEFORE_RECORDS`): a
+    /// head cannot have been stamped before its last record existed.
     pub fn with_timestamps(mut self, timestamps: Vec<TimestampCheck>) -> Self {
-        self.timestamps = timestamps;
+        let latest_second = self.period.as_ref().map(|p| p.to_ms / 1000);
+        self.timestamps = timestamps
+            .into_iter()
+            .map(|check| match (check.gen_time, latest_second) {
+                (Some(stamped), Some(latest)) if check.ok && u64::try_from(stamped).is_ok_and(|s| s >= latest) => check,
+                (Some(_), Some(_)) if check.ok => TimestampCheck::failed(check.label, "TIME_BEFORE_RECORDS"),
+                _ => check,
+            })
+            .collect();
         self
     }
 

@@ -17,8 +17,12 @@
 //!   and the policy match when you give them;
 //! - the CMS signature over the signed attributes (the `messageDigest` covers the `TSTInfo`);
 //! - the certificate chain from the signer to a root **you supply**, with every signature on the
-//!   way, each certificate valid at the time the TSA states, intermediates marked as CAs, and the
-//!   signer's extended key usage including `id-kp-timeStamping`.
+//!   way, each certificate valid at the time the TSA states, issuers marked as CAs whose key usage
+//!   (when stated) allows `keyCertSign` and whose `pathLenConstraint` holds, any `nameConstraints`
+//!   refused as unsupported, and a signer whose key usage (when stated) allows signing and whose
+//!   critical extended key usage is exactly `id-kp-timeStamping`;
+//! - the `signingCertificate` (ESS) attribute, which must name the signer certificate;
+//! - strict DER: minimal lengths and no bytes after any structure.
 //!
 //! Supported: RSA PKCS#1 v1.5 and ECDSA (P-256, P-384) with SHA-256, SHA-384 or SHA-512, DER
 //! encoding (BER indefinite lengths are refused). Revocation (CRL, OCSP) is not consulted.
@@ -58,7 +62,7 @@ const UNDERSTOOD_EXTENSIONS: &[&[u8]] = &[
     OID_BASIC_CONSTRAINTS,
     OID_SUBJECT_KEY_ID,
     OID_EXT_KEY_USAGE,
-    &[0x55, 0x1d, 0x0f],
+    OID_KEY_USAGE,
     &[0x55, 0x1d, 0x23],
     &[0x55, 0x1d, 0x11],
 ];
@@ -67,6 +71,10 @@ const UNDERSTOOD_EXTENSIONS: &[&[u8]] = &[
 fn critical_extension_is_refused(oid: &[u8], critical: bool) -> bool {
     critical && !UNDERSTOOD_EXTENSIONS.contains(&oid)
 }
+const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
+const OID_NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x1e];
+const OID_ESS_SIGNING_CERT: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x02, 0x0c];
+const OID_ESS_SIGNING_CERT_V2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x02, 0x2f];
 const OID_KP_TIME_STAMPING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08];
 
 /// Why a request could not be built or a response was refused.
@@ -393,10 +401,11 @@ impl<'a> Reader<'a> {
                 return Err(TimestampError::Malformed("length too large"));
             }
             let bytes = self.data.get(2..2 + count).ok_or(short.clone())?;
-            (
-                bytes.iter().fold(0usize, |acc, b| (acc << 8) | usize::from(*b)),
-                2 + count,
-            )
+            let len = bytes.iter().fold(0usize, |acc, b| (acc << 8) | usize::from(*b));
+            if bytes[0] == 0 || len < 0x80 {
+                return Err(TimestampError::Malformed("length is not minimal (not DER)"));
+            }
+            (len, 2 + count)
         };
         let end = header.checked_add(len).ok_or(short.clone())?;
         let raw = self.data.get(..end).ok_or(short)?;
@@ -419,6 +428,15 @@ impl<'a> Reader<'a> {
 
     fn sequence(&mut self, what: &'static str) -> Result<Reader<'a>> {
         Ok(Reader::new(self.expect(0x30, what)?.content))
+    }
+
+    /// DER leaves nothing after the last element of a structure.
+    fn finish(&self) -> Result<()> {
+        if self.data.is_empty() {
+            Ok(())
+        } else {
+            Err(TimestampError::Malformed("trailing bytes after the structure"))
+        }
     }
 }
 
@@ -524,6 +542,13 @@ struct Certificate<'a> {
     signature: &'a [u8],
     key_id: Option<&'a [u8]>,
     is_ca: bool,
+    /// `pathLenConstraint` of basicConstraints, when present.
+    path_len: Option<i64>,
+    /// First byte of the keyUsage bit string (`digitalSignature` 0x80, `nonRepudiation` 0x40,
+    /// `keyCertSign` 0x04), `None` without the extension.
+    key_usage: Option<u8>,
+    has_name_constraints: bool,
+    /// extKeyUsage is critical and lists `id-kp-timeStamping` and nothing else.
     time_stamping: bool,
 }
 
@@ -531,9 +556,11 @@ impl<'a> Certificate<'a> {
     fn parse(raw: &'a [u8]) -> Result<Self> {
         let mut top = Reader::new(raw);
         let mut cert = top.sequence("certificate")?;
+        top.finish()?;
         let tbs = cert.expect(0x30, "tbsCertificate")?;
         let outer_algorithm = cert.expect(0x30, "signatureAlgorithm")?;
         let signature_bits = cert.expect(0x03, "signature")?;
+        cert.finish()?;
         let mut fields = Reader::new(tbs.content);
         if fields.peek_tag() == Some(0xa0) {
             fields.next()?;
@@ -562,6 +589,9 @@ impl<'a> Certificate<'a> {
         }
         let mut key_id = None;
         let mut is_ca = false;
+        let mut path_len = None;
+        let mut key_usage = None;
+        let mut has_name_constraints = false;
         let mut time_stamping = false;
         while !fields.is_empty() {
             let field = fields.next()?;
@@ -585,13 +615,23 @@ impl<'a> Certificate<'a> {
                 if oid == OID_BASIC_CONSTRAINTS {
                     let mut constraints = Reader::new(value).sequence("basicConstraints")?;
                     is_ca = constraints.peek_tag() == Some(0x01) && constraints.next()?.content == [0xff];
+                    if constraints.peek_tag() == Some(0x02) {
+                        path_len = Some(integer_value(constraints.next()?)?);
+                    }
+                } else if oid == OID_KEY_USAGE {
+                    let bits = Reader::new(value).expect(0x03, "keyUsage")?.content;
+                    key_usage = Some(bits.get(1).copied().unwrap_or(0));
+                } else if oid == OID_NAME_CONSTRAINTS {
+                    has_name_constraints = true;
                 } else if oid == OID_SUBJECT_KEY_ID {
                     key_id = Some(Reader::new(value).expect(0x04, "subjectKeyIdentifier")?.content);
                 } else if oid == OID_EXT_KEY_USAGE {
                     let mut usages = Reader::new(value).sequence("extKeyUsage")?;
+                    let mut purposes = Vec::new();
                     while !usages.is_empty() {
-                        time_stamping |= usages.expect(0x06, "key purpose")?.content == OID_KP_TIME_STAMPING;
+                        purposes.push(usages.expect(0x06, "key purpose")?.content);
                     }
+                    time_stamping = critical && purposes == [OID_KP_TIME_STAMPING];
                 }
             }
         }
@@ -619,8 +659,25 @@ impl<'a> Certificate<'a> {
                 .ok_or(TimestampError::Malformed("signature"))?,
             key_id,
             is_ca,
+            path_len,
+            key_usage,
+            has_name_constraints,
             time_stamping,
         })
+    }
+
+    /// Whether this certificate may sign the certificate `below` CA certificates under it.
+    /// Unsupported name constraints are refused rather than ignored.
+    fn may_issue(&self, is_root: bool, below: i64) -> bool {
+        (is_root || self.is_ca)
+            && !self.has_name_constraints
+            && self.key_usage.is_none_or(|usage| usage & 0x04 != 0)
+            && self.path_len.is_none_or(|limit| below <= limit)
+    }
+
+    /// Whether the key usage, when stated, allows signing time stamps.
+    fn may_sign_stamps(&self) -> bool {
+        self.key_usage.is_none_or(|usage| usage & 0xc0 != 0)
     }
 
     fn valid_at(&self, at: i64) -> bool {
@@ -821,6 +878,8 @@ fn chain_is_trusted(
 ) -> Result<()> {
     let mut current = signer;
     let mut visited: Vec<&[u8]> = vec![current.raw];
+    // CA certificates between the signer and the one being considered as issuer.
+    let mut below = 0i64;
     for _ in 0..MAX_CHAIN {
         if !current.valid_at(at) {
             return Err(TimestampError::CertificateNotValid);
@@ -834,7 +893,7 @@ fn chain_is_trusted(
             .chain(pool.iter().map(|c| (c, false)))
             .filter(|(c, _)| c.subject == current.issuer && !visited.contains(&c.raw))
             .find(|(c, is_root)| {
-                (*is_root || c.is_ca)
+                c.may_issue(*is_root, below)
                     && verify_signature(c, current.signature_algorithm, None, current.tbs_raw, current.signature)
                         .is_ok()
             });
@@ -849,6 +908,7 @@ fn chain_is_trusted(
         }
         visited.push(issuer.raw);
         current = issuer;
+        below += 1;
     }
     Err(TimestampError::UntrustedChain)
 }
@@ -863,18 +923,23 @@ pub fn verify_response(response: &[u8], options: &VerifyOptions) -> Result<Times
     }
     let mut top = Reader::new(response);
     let mut resp = top.sequence("TimeStampResp")?;
+    top.finish()?;
     let mut status_info = resp.sequence("PKIStatusInfo")?;
     let status = integer_value(status_info.next()?)?;
     if status != 0 && status != 1 {
         return Err(TimestampError::NotGranted(status));
     }
     let token = resp.expect(0x30, "timeStampToken is missing")?;
+    resp.finish()?;
     let mut content_info = Reader::new(token.content);
     if content_info.expect(0x06, "contentType")?.content != OID_SIGNED_DATA {
         return Err(TimestampError::Malformed("the token is not SignedData"));
     }
     let wrapped = content_info.expect(0xa0, "SignedData wrapper")?;
-    let mut signed_data = Reader::new(wrapped.content).sequence("SignedData")?;
+    content_info.finish()?;
+    let mut wrapped_reader = Reader::new(wrapped.content);
+    let mut signed_data = wrapped_reader.sequence("SignedData")?;
+    wrapped_reader.finish()?;
     if integer_value(signed_data.expect(0x02, "SignedData version")?)? != 3 {
         return Err(TimestampError::Malformed("SignedData version must be 3"));
     }
@@ -884,7 +949,10 @@ pub fn verify_response(response: &[u8], options: &VerifyOptions) -> Result<Times
         return Err(TimestampError::Malformed("the content is not a TSTInfo"));
     }
     let econtent_wrapper = encapsulated.expect(0xa0, "eContent wrapper")?;
-    let tst_info_bytes = Reader::new(econtent_wrapper.content).expect(0x04, "eContent")?.content;
+    encapsulated.finish()?;
+    let mut econtent = Reader::new(econtent_wrapper.content);
+    let tst_info_bytes = econtent.expect(0x04, "eContent")?.content;
+    econtent.finish()?;
 
     let mut embedded: Vec<&[u8]> = Vec::new();
     if signed_data.peek_tag() == Some(0xa0) {
@@ -904,8 +972,11 @@ pub fn verify_response(response: &[u8], options: &VerifyOptions) -> Result<Times
     if !signers.is_empty() {
         return Err(TimestampError::Malformed("exactly one signer is expected"));
     }
+    signed_data.finish()?;
 
-    let mut tst = Reader::new(tst_info_bytes).sequence("TSTInfo")?;
+    let mut tst_top = Reader::new(tst_info_bytes);
+    let mut tst = tst_top.sequence("TSTInfo")?;
+    tst_top.finish()?;
     tst.expect(0x02, "TSTInfo version")?;
     let policy = dotted(tst.expect(0x06, "policy")?.content);
     let mut imprint = tst.sequence("messageImprint")?;
@@ -971,7 +1042,7 @@ pub fn verify_response(response: &[u8], options: &VerifyOptions) -> Result<Times
         .ok_or(TimestampError::MissingSigner)?;
 
     verify_signed_attributes(&signer_info, signer, tst_info_bytes)?;
-    if !signer.time_stamping {
+    if !signer.time_stamping || !signer.may_sign_stamps() {
         return Err(TimestampError::SignerUsage);
     }
     chain_is_trusted(signer, &pool, &roots, gen_time)?;
@@ -988,21 +1059,52 @@ pub fn verify_response(response: &[u8], options: &VerifyOptions) -> Result<Times
     })
 }
 
+/// RFC 5035: the first `ESSCertID` of the `signingCertificate` attribute must hash to the signer
+/// certificate, so a signature cannot be re-attributed to another certificate with the same key.
+fn ess_matches(content: &[u8], v2: bool, signer: &Certificate<'_>) -> Result<bool> {
+    let mut signing = Reader::new(content);
+    let mut certs = signing.sequence("certs")?;
+    let mut first = certs.sequence("ESSCertID")?;
+    let hash = if v2 && first.peek_tag() == Some(0x30) {
+        let mut algorithm = first.sequence("hashAlgorithm")?;
+        HashAlgorithm::from_oid(algorithm.expect(0x06, "hash oid")?.content)?
+    } else {
+        HashAlgorithm::Sha256
+    };
+    let cert_hash = first.expect(0x04, "certHash")?.content;
+    let expected = if v2 {
+        hash.digest(signer.raw)
+    } else {
+        use sha1::Digest as _;
+        sha1::Sha1::digest(signer.raw).to_vec()
+    };
+    Ok(cert_hash == expected.as_slice())
+}
+
 fn verify_signed_attributes(info: &SignerInfo<'_>, signer: &Certificate<'_>, tst_info: &[u8]) -> Result<()> {
     let mut content_type_ok = false;
     let mut digest_ok = false;
+    let mut ess_ok = false;
+    let mut ess_seen = false;
     let mut attributes = Reader::new(info.signed_attrs.content);
     while !attributes.is_empty() {
         let mut attribute = attributes.sequence("attribute")?;
         let oid = attribute.expect(0x06, "attribute oid")?.content;
         let mut values = Reader::new(attribute.expect(0x31, "attribute values")?.content);
+        if oid == OID_ESS_SIGNING_CERT || oid == OID_ESS_SIGNING_CERT_V2 {
+            if ess_seen {
+                return Err(TimestampError::BadSignature);
+            }
+            ess_seen = true;
+            ess_ok = ess_matches(values.expect(0x30, "signingCertificate")?.content, oid == OID_ESS_SIGNING_CERT_V2, signer)?;
+        }
         if oid == OID_CONTENT_TYPE {
             content_type_ok = values.expect(0x06, "contentType value")?.content == OID_TST_INFO;
         } else if oid == OID_MESSAGE_DIGEST {
             digest_ok = values.expect(0x04, "messageDigest value")?.content == info.digest.digest(tst_info).as_slice();
         }
     }
-    if !content_type_ok || !digest_ok {
+    if !content_type_ok || !digest_ok || !ess_ok {
         return Err(TimestampError::BadSignature);
     }
     let mut signed = info.signed_attrs.raw.to_vec();
@@ -1118,5 +1220,132 @@ mod tests {
         assert_eq!(decode_hex("0a"), Some(vec![10]));
         assert_eq!(decode_hex("+a"), None);
         assert_eq!(decode_hex("-1"), None);
+    }
+
+    fn oid(bytes: &[u8]) -> Vec<u8> {
+        der(0x06, bytes)
+    }
+
+    fn extension(oid_bytes: &[u8], critical: bool, value: &[u8]) -> Vec<u8> {
+        let mut body = oid(oid_bytes);
+        if critical {
+            body.extend(der(0x01, &[0xff]));
+        }
+        body.extend(der(0x04, value));
+        der(0x30, &body)
+    }
+
+    /// A syntactically valid certificate (the signature is junk: only parsing is exercised).
+    fn certificate(extensions: &[Vec<u8>]) -> Vec<u8> {
+        let algorithm = der(0x30, &[oid(OID_RSA_SHA256), der(0x05, &[])].concat());
+        let name = der(0x30, &[]);
+        let validity = der(
+            0x30,
+            &[der(0x17, b"200101000000Z"), der(0x17, b"400101000000Z")].concat(),
+        );
+        let spki = der(
+            0x30,
+            &[
+                der(0x30, &[oid(OID_RSA), der(0x05, &[])].concat()),
+                der(0x03, &[0, 1, 2, 3]),
+            ]
+            .concat(),
+        );
+        let mut tbs = [der_integer(7), algorithm.clone(), name.clone(), validity, name, spki].concat();
+        if !extensions.is_empty() {
+            tbs.extend(der(0xa3, &der(0x30, &extensions.concat())));
+        }
+        der(
+            0x30,
+            &[der(0x30, &tbs), algorithm, der(0x03, &[0, 9, 9])].concat(),
+        )
+    }
+
+    fn parsed(extensions: &[Vec<u8>]) -> Certificate<'static> {
+        let raw: &'static [u8] = Box::leak(certificate(extensions).into_boxed_slice());
+        Certificate::parse(raw).unwrap()
+    }
+
+    fn basic(ca: bool, path_len: Option<u8>) -> Vec<u8> {
+        let mut body = der(0x01, &[if ca { 0xff } else { 0x00 }]);
+        if let Some(n) = path_len {
+            body.extend(der_integer(u64::from(n)));
+        }
+        extension(OID_BASIC_CONSTRAINTS, true, &der(0x30, &body))
+    }
+
+    fn key_usage(byte: u8) -> Vec<u8> {
+        extension(OID_KEY_USAGE, true, &der(0x03, &[0, byte]))
+    }
+
+    #[test]
+    fn a_ca_whose_key_usage_lacks_certificate_signing_cannot_issue() {
+        assert!(parsed(&[basic(true, None), key_usage(0x04)]).may_issue(false, 0));
+        assert!(parsed(&[basic(true, None)]).may_issue(false, 0));
+        assert!(!parsed(&[basic(true, None), key_usage(0x80)]).may_issue(false, 0));
+        assert!(!parsed(&[basic(false, None), key_usage(0x04)]).may_issue(false, 0));
+    }
+
+    #[test]
+    fn path_length_limits_the_intermediates_below_a_ca() {
+        let ca = parsed(&[basic(true, Some(1)), key_usage(0x04)]);
+        assert!(ca.may_issue(false, 0));
+        assert!(ca.may_issue(false, 1));
+        assert!(!ca.may_issue(false, 2));
+        assert!(!parsed(&[basic(true, Some(0))]).may_issue(false, 1));
+    }
+
+    #[test]
+    fn name_constraints_in_the_chain_are_refused() {
+        let constraints = extension(OID_NAME_CONSTRAINTS, false, &der(0x30, &[]));
+        assert!(!parsed(&[basic(true, None), constraints]).may_issue(false, 0));
+        assert!(!parsed(&[]).may_issue(false, 0));
+    }
+
+    #[test]
+    fn the_signer_key_usage_must_allow_signing() {
+        assert!(parsed(&[key_usage(0x80)]).may_sign_stamps());
+        assert!(parsed(&[key_usage(0x40)]).may_sign_stamps());
+        assert!(parsed(&[]).may_sign_stamps());
+        assert!(!parsed(&[key_usage(0x20)]).may_sign_stamps());
+    }
+
+    #[test]
+    fn the_time_stamping_usage_must_be_critical_and_alone() {
+        let one = der(0x30, &oid(OID_KP_TIME_STAMPING));
+        let two = der(0x30, &[oid(OID_KP_TIME_STAMPING), oid(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01])].concat());
+        assert!(parsed(&[extension(OID_EXT_KEY_USAGE, true, &one)]).time_stamping);
+        assert!(!parsed(&[extension(OID_EXT_KEY_USAGE, false, &one)]).time_stamping);
+        assert!(!parsed(&[extension(OID_EXT_KEY_USAGE, true, &two)]).time_stamping);
+        assert!(!parsed(&[]).time_stamping);
+    }
+
+    #[test]
+    fn the_signing_certificate_attribute_must_name_the_signer() {
+        use sha1::Digest as _;
+        let signer = parsed(&[]);
+        // SigningCertificate content: certs SEQUENCE { ESSCertID SEQUENCE { certHash } }.
+        let v1 = |hash: &[u8]| der(0x30, &der(0x30, &der(0x04, hash)));
+        assert!(ess_matches(&v1(&sha1::Sha1::digest(signer.raw)), false, &signer).unwrap());
+        assert!(!ess_matches(&v1(&[0u8; 20]), false, &signer).unwrap());
+        let v2 = v1;
+        assert!(ess_matches(&v2(&Sha256::digest(signer.raw)), true, &signer).unwrap());
+        assert!(!ess_matches(&v2(&[0u8; 32]), true, &signer).unwrap());
+    }
+
+    #[test]
+    fn der_lengths_must_be_minimal_and_nothing_may_trail() {
+        assert!(Reader::new(&[0x04, 0x81, 0x01, 0xaa]).next().is_err());
+        assert!(Reader::new(&[0x04, 0x82, 0x00, 0x80]).next().is_err());
+        assert!(Reader::new(&[0x04, 0x01, 0xaa]).next().is_ok());
+        let mut long = vec![0x04, 0x81, 0x80];
+        long.extend([0u8; 0x80]);
+        assert!(Reader::new(&long).next().is_ok());
+        let mut reader = Reader::new(&[0x04, 0x01, 0xaa, 0x00]);
+        reader.next().unwrap();
+        assert!(reader.finish().is_err());
+        let mut padded = certificate(&[]);
+        padded.push(0);
+        assert!(Certificate::parse(&padded).is_err());
     }
 }
