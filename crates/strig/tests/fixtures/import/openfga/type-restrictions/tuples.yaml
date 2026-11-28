@@ -1,0 +1,12 @@
+- user: user:*
+  relation: viewer
+  object: document:public
+- user: group:x#member
+  relation: viewer
+  object: document:shared
+- user: user:anne
+  relation: viewer
+  object: document:own
+- user: user:eve
+  relation: member
+  object: group:x

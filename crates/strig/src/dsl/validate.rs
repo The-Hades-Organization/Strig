@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::dsl::error::{Diagnostic, Location, MAX_DIAGNOSTICS, capped};
-use crate::dsl::grammar::closest;
+use crate::dsl::grammar::closest_of;
 use crate::dsl::policy::{Origins, Policy, ids};
 use crate::{
     Catalog, CatalogError, Condition, InvariantSpec, Operand, OverrideRule, Rewrite, RoleAssignment, SubjectMatcher,
@@ -34,6 +34,21 @@ impl Report<'_> {
         let mut diagnostic = Diagnostic::new(self.at(id), message);
         diagnostic.hint = hint;
         self.out.push(diagnostic);
+    }
+
+    /// "did you mean `x`?" when `name` is a slip away from one of `names`, followed by `rest`.
+    /// Nothing is listed when no name is close, since the set can be large. Only the first
+    /// [`MAX_DIAGNOSTICS`] problems get the search, as a report shows no more than that: the cost
+    /// of a policy full of unknown names stays linear in its size.
+    fn near<'a>(&self, name: &str, names: impl IntoIterator<Item = &'a str>, rest: Option<String>) -> Option<String> {
+        if self.out.len() >= MAX_DIAGNOSTICS {
+            return rest;
+        }
+        match (closest_of(name, names), rest) {
+            (Some(c), Some(rest)) => Some(format!("did you mean `{c}`? or {rest}")),
+            (Some(c), None) => Some(format!("did you mean `{c}`?")),
+            (None, rest) => rest,
+        }
     }
 }
 
@@ -69,18 +84,6 @@ fn catalog(policy: &Policy, report: &mut Report<'_>) -> Option<Catalog> {
     }
 }
 
-/// "did you mean `x`?" when `name` is a slip away from one of `names`, followed by `rest`.
-/// Nothing is listed when no name is close, since the set can be large.
-fn near<'a>(name: &str, names: impl IntoIterator<Item = &'a str>, rest: Option<String>) -> Option<String> {
-    let names: BTreeSet<&str> = names.into_iter().collect();
-    let names: Vec<&str> = names.into_iter().collect();
-    match (closest(name, &names), rest) {
-        (Some(c), Some(rest)) => Some(format!("did you mean `{c}`? or {rest}")),
-        (Some(c), None) => Some(format!("did you mean `{c}`?")),
-        (None, rest) => rest,
-    }
-}
-
 fn permission_keys(policy: &Policy) -> impl Iterator<Item = &str> {
     policy.catalog.permissions.iter().map(|p| p.key.as_str())
 }
@@ -100,12 +103,12 @@ fn catalog_error(error: CatalogError, policy: &Policy, report: &mut Report<'_>) 
         CatalogError::UnknownParent { key, parent } => report.error(
             &format!("{}/implied_by/{parent}", ids::permission(&key)),
             format!("`{key}` is implied by `{parent}`, which is not in the catalog"),
-            near(&parent, permission_keys(policy), hint("declare it or fix the name")),
+            report.near(&parent, permission_keys(policy), hint("declare it or fix the name")),
         ),
         CatalogError::UnknownPrerequisite { key, prerequisite } => report.error(
             &format!("{}/depends_on/{prerequisite}", ids::permission(&key)),
             format!("`{key}` depends on `{prerequisite}`, which is not in the catalog"),
-            near(&prerequisite, permission_keys(policy), hint("declare it or fix the name")),
+            report.near(&prerequisite, permission_keys(policy), hint("declare it or fix the name")),
         ),
         CatalogError::UnreachablePrerequisite {
             key,
@@ -129,7 +132,7 @@ fn catalog_error(error: CatalogError, policy: &Policy, report: &mut Report<'_>) 
         CatalogError::UnknownTarget { key, target } => report.error(
             &format!("{}/targets/{target}", ids::permission(&key)),
             format!("`{key}` targets `{target}`, which is not in target_kinds or broad_targets"),
-            near(
+            report.near(
                 &target,
                 policy
                     .catalog
@@ -191,12 +194,12 @@ fn catalog_error(error: CatalogError, policy: &Policy, report: &mut Report<'_>) 
         CatalogError::UnknownSetMember { set, member } => report.error(
             &ids::separation(&set),
             format!("`{set}` names the permission `{member}`, which is not in the catalog"),
-            near(&member, permission_keys(policy), hint("declare it or fix the name")),
+            report.near(&member, permission_keys(policy), hint("declare it or fix the name")),
         ),
         CatalogError::UnknownSetAnchor { set, anchor } => report.error(
             &ids::separation(&set),
             format!("`{set}` is scoped to `{anchor}`, which is not in target_kinds or broad_targets"),
-            near(
+            report.near(
                 &anchor,
                 policy
                     .catalog
@@ -215,7 +218,7 @@ fn catalog_error(error: CatalogError, policy: &Policy, report: &mut Report<'_>) 
         CatalogError::UnknownConflictPermission { rule, permission } => report.error(
             &ids::separation(&rule),
             format!("`{rule}` names the permission `{permission}`, which is not in the catalog"),
-            near(&permission, permission_keys(policy), hint("declare it or fix the name")),
+            report.near(&permission, permission_keys(policy), hint("declare it or fix the name")),
         ),
         CatalogError::InvalidHistoryAttr { rule, attr } => report.error(
             &ids::separation(&rule),
@@ -238,7 +241,7 @@ fn roles(policy: &Policy, report: &mut Report<'_>) {
                 report.error(
                     &format!("{id}/inherits/{parent}"),
                     format!("role `{}` inherits `{parent}`, which is not declared", role.role),
-                    near(
+                    report.near(
                         parent,
                         policy.roles.iter().map(|r| r.role.as_str()),
                         Some(format!("declare it with: role {parent} {{ }}")),
@@ -464,7 +467,7 @@ fn grants(policy: &Policy, catalog: Option<&Catalog>, report: &mut Report<'_>) {
             report.error(
                 &ids::field(&id, "permission"),
                 format!("unknown permission `{}`", grant.permission),
-                near(
+                report.near(
                     &grant.permission,
                     permission_keys(policy),
                     Some("declare it as a permission block".into()),
@@ -487,7 +490,7 @@ fn grants(policy: &Policy, catalog: Option<&Catalog>, report: &mut Report<'_>) {
                 report.error(
                     &format!("{id}/fields/{field}"),
                     format!("`{}` does not declare the field `{field}`", grant.permission),
-                    near(
+                    report.near(
                         field,
                         def.fields.iter().map(String::as_str),
                         Some(format!("declared: {}", def.fields.join(", "))),
@@ -667,7 +670,7 @@ fn assignments(policy: &Policy, report: &mut Report<'_>) {
                 report.error(
                     &id,
                     format!("role `{role}` is not declared"),
-                    near(
+                    report.near(
                         role,
                         policy.roles.iter().map(|r| r.role.as_str()),
                         Some(format!("declare it with: role {role} {{ }}")),
@@ -714,7 +717,7 @@ fn overrides(policy: &Policy, catalog: Option<&Catalog>, report: &mut Report<'_>
                 report.error(
                     &id,
                     format!("unknown permission `{key}`"),
-                    near(key, permission_keys(policy), None),
+                    report.near(key, permission_keys(policy), None),
                 );
             }
         }
@@ -745,7 +748,7 @@ fn invariants(policy: &Policy, catalog: Option<&Catalog>, report: &mut Report<'_
                     report.error(
                         &id,
                         format!("unknown permission `{key}`"),
-                        near(key, permission_keys(policy), None),
+                        report.near(key, permission_keys(policy), None),
                     );
                 }
             }
@@ -764,7 +767,7 @@ fn invariants(policy: &Policy, catalog: Option<&Catalog>, report: &mut Report<'_
                         report.error(
                             &id,
                             format!("role `{role}` is not declared"),
-                            near(role, policy.roles.iter().map(|r| r.role.as_str()), None),
+                            report.near(role, policy.roles.iter().map(|r| r.role.as_str()), None),
                         );
                     }
                 }

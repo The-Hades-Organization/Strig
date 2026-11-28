@@ -188,6 +188,19 @@ fn a_failed_timestamp_makes_the_report_nonconforming() {
 }
 
 #[test]
+fn a_timestamp_older_than_the_records_it_covers_is_refused() {
+    let records = trail();
+    let last = records.iter().map(|r| r.at).max().unwrap() as i64 / 1000;
+    let before = TimestampCheck::verified("early.tsr", last - 1, "1.2.3".into(), "01".into());
+    let report = ConformanceReport::build(&records, &Anchors::default()).with_timestamps(vec![before]);
+    assert!(!report.is_conforming());
+    assert_eq!(report.timestamps[0].error.as_deref(), Some("TIME_BEFORE_RECORDS"));
+    let same = TimestampCheck::verified("same.tsr", last, "1.2.3".into(), "01".into());
+    let report = ConformanceReport::build(&records, &Anchors::default()).with_timestamps(vec![same]);
+    assert!(report.is_conforming());
+}
+
+#[test]
 fn merkle_proofs_over_the_trail_hand_one_record_to_an_auditor() {
     let records = trail();
     let tree = MerkleTree::from_records(&records).unwrap();

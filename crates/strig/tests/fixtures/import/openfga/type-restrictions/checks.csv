@@ -1,0 +1,5 @@
+user,relation,object,allowed
+user:zed,viewer,document:public,false
+user:eve,viewer,document:shared,false
+user:anne,viewer,document:own,true
+user:eve,viewer,document:own,false
