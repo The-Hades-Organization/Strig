@@ -1,0 +1,30 @@
+---
+description: Using Strig, the RBAC, ABAC and ReBAC authorization engine, in an application (catalog, grants, check, explain, why_not, who_can)
+globs: "**/*.strig"
+alwaysApply: false
+---
+
+Strig is an authorization library with one decision engine for RBAC, ABAC and ReBAC, for Rust (`cargo add strig`), Node, Bun and the browser (`npm install @the-hades-organization/strig`), Python (`pip install strig-auth`), Go and the JVM. It does not authenticate: the subject you pass is taken as established.
+
+## Model
+
+- A catalog lists dotted permission keys (`project.edit`) and the target kinds each accepts.
+- A resource is a path from the most specific step to the broadest (`project:p1/org:acme`).
+- A subject has an id, roles (optionally scoped), principals and attributes.
+- A grant says who, which permission, on which target, allow or deny, with an optional scope and condition.
+- The grant closest to the resource decides, and a deny wins on the same step. With no applicable grant the answer is deny. A condition that cannot be evaluated never opens access.
+
+## Questions
+
+- May it? `check` / `decide`. Why? `explain`. What would allow it? `why_not` (`whyNot` in JavaScript). Who holds it? `who_can`. Which resources? `list`.
+- Grants change under rules through `Governance` (Rust) or `engine.apply` (other languages), which audits the outcome.
+
+## Mistakes to avoid
+
+- A denial is the default answer, not an error: read `explain`.
+- Validity windows fail closed without an instant: pass `now` (milliseconds, UTC).
+- Spec, grants and results use camelCase fields in every language. Match on the `errorCode`, not the message.
+- Custom conditions, overrides and invariants are not supported in Go and Java yet.
+- The browser client shapes the interface; the server still decides on every operation.
+
+Minimal example per language, run by CI: `AGENTS.md`. Documentation: https://strig.vercel.app/docs, index for tools at https://strig.vercel.app/llms.txt, Rust API at https://docs.rs/strig.

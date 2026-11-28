@@ -12,6 +12,7 @@ import './revision.js';
 import './fields.js';
 import './binding-hardening.js';
 import './why-not.js';
+import './agents-guide.js';
 import './audit.js';
 import './audit-proofs.js';
 import './dsl.js';
