@@ -360,7 +360,18 @@ impl PendingStore for MemoryPendingStore {
     fn annotate(&self, request: PendingRequest) -> Result<(), PendingError> {
         match self.lock().get_mut(&request.id) {
             None => Err(PendingError::Unknown(request.id)),
+            Some(stored) if stored.status != request.status => Err(PendingError::NotPending(request.id)),
             Some(stored) => {
+                let mut request = request;
+                // A concurrent annotation of the other kind (a revocation, a review) is not lost.
+                if let (Some(kept), Some(next)) = (stored.elevation.as_ref(), request.elevation.as_mut()) {
+                    if next.revoked.is_none() {
+                        next.revoked.clone_from(&kept.revoked);
+                    }
+                    if matches!(kept.review, Some(elevation::ReviewState::Closed { .. })) {
+                        next.review.clone_from(&kept.review);
+                    }
+                }
                 *stored = request;
                 Ok(())
             }
@@ -483,6 +494,8 @@ pub struct Approvals<'a> {
     impact: Option<&'a ImpactOptions<'a>>,
     subjects: Option<&'a dyn SubjectSource>,
     distinct_roles: bool,
+    /// Set by the elevation flow, which decides its own requests through this type.
+    elevations: bool,
     #[cfg(feature = "audit")]
     call_mode: Option<FailMode>,
 }
@@ -503,6 +516,7 @@ impl<'a> Approvals<'a> {
             impact: None,
             subjects: None,
             distinct_roles: false,
+            elevations: false,
             #[cfg(feature = "audit")]
             call_mode: None,
         }
@@ -867,6 +881,12 @@ impl<'a> Approvals<'a> {
             .ok_or_else(|| PendingError::Unknown(id.to_string()))?;
         if !request.is_pending() {
             return Err(PendingError::NotPending(id.to_string()).into());
+        }
+        if request.elevation.is_some() && !self.elevations {
+            return Err(ApprovalError::refused(
+                "elevation_policy",
+                "um pedido de elevação é decidido por Elevations, não por Approvals",
+            ));
         }
         if request.is_due(review.now) {
             self.expire(request, review.now, review.meta)?;

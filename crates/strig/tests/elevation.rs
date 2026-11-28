@@ -493,3 +493,131 @@ fn a_pending_elevation_that_is_never_approved_expires() {
     let error = flow.approve(&scene.review(T0 + 101), &admin("bia"), "e1").unwrap_err();
     assert!(!matches!(error, ApprovalError::Refused(ref v) if v.is_empty()));
 }
+
+fn admin_role_target() -> ElevationTarget {
+    ElevationTarget::role("admin").scoped(org())
+}
+
+fn admin_role_policy() -> ElevationPolicy {
+    ElevationPolicy::new().with(
+        ElevationRule::new(admin_role_target().key(), HOUR, "org.manage", project())
+            .allowing_break_glass(HOUR)
+            .limited_to(TargetSelector::exact("project", PROJECT), Some(org())),
+    )
+}
+
+#[test]
+fn a_role_elevation_is_revoked_early() {
+    let mut scene = Scene::new();
+    let gov = governance();
+    let (policy, store) = (admin_role_policy(), MemoryPendingStore::new());
+    let applied = std::sync::atomic::AtomicBool::new(false);
+    let host = |subject: &Subject| -> Result<Subject, String> {
+        // The host holds the role the elevation gave once it was applied.
+        Ok(match subject.id.as_deref() {
+            Some("ana") if applied.load(std::sync::atomic::Ordering::SeqCst) => ana().with_assignment(
+                strig::RoleAssignment::in_scope("admin", org()).valid_between(T0 + 10, T0 + 10 + HOUR),
+            ),
+            _ => subject.clone(),
+        })
+    };
+    let flow = Elevations::new(&gov, &policy, &store).with_subjects(&host);
+    pending(
+        flow.request(
+            &scene.review(T0),
+            &ElevationRequest::new("r1", ana(), admin_role_target(), HOUR),
+            None,
+        )
+        .unwrap(),
+    );
+    flow.approve(&scene.review(T0 + 10), &admin("bia"), "r1").unwrap();
+    applied.store(true, std::sync::atomic::Ordering::SeqCst);
+    scene.grants = base_grants();
+    let revoked = flow
+        .revoke(&scene.review(T0 + 20), &ana(), "r1", Some("terminei"))
+        .unwrap();
+    let delta = revoked.role_delta.expect("role delta");
+    assert!(!delta.assigned);
+    assert!(flow.active(T0 + 21).unwrap().is_empty());
+}
+
+#[test]
+fn a_break_glass_role_elevation_is_revoked_without_a_source() {
+    let scene = Scene::new();
+    let (gov, _log) = audited(AuditLevel::Forensic);
+    let (policy, store) = (admin_role_policy(), MemoryPendingStore::new());
+    let flow = Elevations::new(&gov, &policy, &store);
+
+    let request = ElevationRequest::new("r1", ana(), admin_role_target(), HOUR)
+        .justified("incidente")
+        .break_glass();
+    let Elevated::Active(_) = flow.request(&scene.review(T0), &request, None).unwrap() else {
+        panic!("break-glass deveria aplicar na hora")
+    };
+    assert_eq!(flow.active(T0 + 1).unwrap().len(), 1);
+    let revoked = flow
+        .revoke(&scene.review(T0 + 5), &admin("bia"), "r1", Some("abuso"))
+        .unwrap();
+    assert!(!revoked.role_delta.expect("role delta").assigned);
+    assert!(flow.active(T0 + 6).unwrap().is_empty());
+}
+
+#[test]
+fn the_plain_approval_flow_does_not_decide_an_elevation_request() {
+    let scene = Scene::new();
+    let gov = governance();
+    let (policy, store) = (policy(), MemoryPendingStore::new());
+    let flow = Elevations::new(&gov, &policy, &store);
+    pending(flow.request(&scene.review(T0), &ask("e1", HOUR), None).unwrap());
+
+    let general = strig::ApprovalPolicy::new().require_all("org.manage", project());
+    let approvals = strig::Approvals::new(&gov, &general, &store);
+    let approve = approvals
+        .approve(&scene.review(T0 + 1), &admin("bia"), "e1")
+        .unwrap_err();
+    assert_eq!(violations_of(approve), ["elevation_policy"]);
+    let reject = approvals
+        .reject(&scene.review(T0 + 1), &admin("bia"), "e1", "no")
+        .unwrap_err();
+    assert_eq!(violations_of(reject), ["elevation_policy"]);
+    assert!(store.get("e1").unwrap().unwrap().is_pending());
+    flow.approve(&scene.review(T0 + 2), &admin("bia"), "e1").unwrap();
+}
+
+#[test]
+fn a_refused_approver_leaves_the_stored_request_untouched() {
+    let scene = Scene::new();
+    let gov = governance();
+    let (policy, store) = (policy(), MemoryPendingStore::new());
+    let flow = Elevations::new(&gov, &policy, &store);
+    pending(flow.request(&scene.review(T0), &ask("e1", HOUR), None).unwrap());
+    let before = store.get("e1").unwrap().unwrap();
+
+    flow.approve(
+        &scene.review(T0 + 500),
+        &Subject::user("caio").with_role_in("member", org()),
+        "e1",
+    )
+    .unwrap_err();
+    assert_eq!(store.get("e1").unwrap().unwrap(), before);
+}
+
+#[test]
+fn a_break_glass_is_not_renewed_while_the_previous_one_waits_for_its_review() {
+    let scene = Scene::new();
+    let (gov, _log) = audited(AuditLevel::Forensic);
+    let (policy, store) = (break_glass_policy(), MemoryPendingStore::new());
+    let flow = Elevations::new(&gov, &policy, &store);
+
+    flow.request(&scene.review(T0), &ask("e1", HOUR).break_glass(), None)
+        .unwrap();
+    let again = flow
+        .request(&scene.review(T0 + 2 * HOUR), &ask("e2", HOUR).break_glass(), None)
+        .unwrap_err();
+    assert_eq!(violations_of(again), ["break_glass"]);
+
+    flow.close_review(&scene.review(T0 + 2 * HOUR), &admin("bia"), "e1", "uso legítimo")
+        .unwrap();
+    flow.request(&scene.review(T0 + 2 * HOUR + 1), &ask("e2", HOUR).break_glass(), None)
+        .unwrap();
+}
