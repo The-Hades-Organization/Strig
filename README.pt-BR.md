@@ -1121,6 +1121,58 @@ O guard de rota espera as primeiras capacidades (`waitMs`, padrão 5000 ms) para
 
 React e Angular são peer dependencies opcionais e entram por import estático, para que o seu bundler resolva a própria cópia (uma cópia carregada por fora poderia ser um segundo React e quebrar os hooks). Por isso, um peer ausente falha na resolução do módulo, com o erro do próprio loader citando o pacote, e não com `MissingPeerError` como nas integrações Express, Fastify e NestJS. O pacote entrega o Angular como saída Ivy parcial, para o linker do Angular. Vue e Svelte podem seguir o mesmo caminho: a ponte em `client-bridge.ts` é neutra de framework e cada binding tem cerca de cem linhas.
 
+### Next.js e Tauri
+
+Nada aqui é obrigatório: `load()`, `useCan` e `PermissionClient` funcionam como antes. Esta seção é para os dois lugares em que o motor do navegador pede um pouco de cuidado. As versões executáveis estão em `examples/nextjs` (App Router, um Server Component e um Client Component) e `examples/tauri` (frontend Vite com `await load()` no boot).
+
+**O motor carrega só no client.** O `StrigEngineProvider` chama `load()` num efeito, então o servidor nunca toca o `.wasm`. Ele renderiza a mesma coisa no servidor e na primeira renderização do client (motor `loading`, toda checagem nega), então a hidratação não diverge. Com o motor pronto, ele monta o seu client com `create(strig)` e o entrega aos mesmos `useCan`, `<Can>` e `useStrigStatus`:
+
+```tsx
+'use client';
+import { PermissionClient } from '@the-hades-organization/strig/client';
+import { StrigEngineProvider, useCanState, useStrigEngine } from '@the-hades-organization/strig/react';
+
+const create = (strig) =>
+  new PermissionClient({ url: '/strig/stream', scopes: [project], strig, engine: new strig.Engine(spec) });
+
+<StrigEngineProvider create={create}>
+  <Edit />
+</StrigEngineProvider>;
+
+function Edit() {
+  const { allowed, ready } = useCanState('document.edit', doc); // useCan mantém a assinatura e continua síncrono
+  const engine = useStrigEngine(); // { status: 'loading' | 'ready' | 'error', strig, error }
+  if (!ready) return <Spinner />; // não é "negado": ainda não há resposta final
+  return allowed ? <Editor /> : <SoLeitura />;
+}
+```
+
+O `useCan` nega enquanto o motor carrega, no servidor e quando a carga falha; o `useCanState` soma `ready`, que é `false` até as capacidades chegarem. Carga que falhou é `ready: true, allowed: false` para sempre, com o erro em `useStrigEngine()`, para a tela não esperar eternamente. Decisões calculadas no servidor e passadas como valor inicial não são oferecidas: valor que o client ainda não confirmou é valor para desconfiar, e a renderização que nega primeiro custa um quadro.
+
+**Fora do React.** Depois que `await load()` resolve, `loaded()` devolve o motor (ou `undefined` antes disso) para código síncrono. Nada é permitido antes da carga:
+
+```ts
+import { load, loaded } from '@the-hades-organization/strig';
+await load({ wasm }); // uma vez, no boot
+const strig = loaded(); // Strig | undefined
+```
+
+**Carga síncrona, opcional.** Se você já tem o módulo, `loadSync({ wasm })` aceita um `WebAssembly.Module` ou os bytes, não busca nada e devolve o motor. Entrada inválida lança erro e não deixa nada carregado. O `.wasm` não vai embutido no bundle por padrão, e o `loadSync` não é o caminho padrão:
+
+| Caminho | Use quando | Custo |
+| --- | --- | --- |
+| `load()` (assíncrono) | A maioria dos apps: navegador, Next.js, Tauri com o `.wasm` como asset | Uma requisição a mais pelo `.wasm` (6,6 MB, cerca de 1,5 MB em gzip) |
+| `loadSync({ wasm: bytes })` | Os bytes já estão na memória: Tauri com o arquivo embutido ou lido do disco, testes | Compila na thread que chama (cerca de 5 ms com cache quente no Chromium 159, na máquina do autor; a compilação a frio é mais lenta), e os navegadores limitam a compilação síncrona de módulos grandes na thread principal: confira o limite dos navegadores que você suporta |
+| `loadSync({ wasm: module })` | Um `WebAssembly.Module` compilado em outro lugar (um worker com `WebAssembly.compile`, um `load` anterior) | Só a instanciação |
+
+No Node, `loadSync()` carrega o módulo nativo e `loadSync({ wasm })` lança erro; use `load({ backend: 'wasm' })` lá.
+
+**O asset `.wasm`.** `@the-hades-organization/strig/wasm` aponta para o arquivo. Deixe o bundler resolver a URL, ou copie para `public/`, e passe a `load({ wasm })` (URL, `Response`, bytes ou `WebAssembly.Module`). Next.js (webpack) e Vite emitem o asset sozinhos quando a entrada do navegador é importada; a opção `wasm` serve para quando você quer escolher a URL. Se o servidor responder com o MIME errado, o `instantiateStreaming` falha e a carga cai para a leitura dos bytes: resolve, nunca trava, e um `.wasm` ausente rejeita sem permitir nada. Um `load()` rejeitado não fica em cache, então chamar de novo tenta outra vez.
+
+**Next.js.** O `dist/react.js` começa com `'use client'`, então um Server Component pode importar `Can` e o provider sem arquivo intermediário. A condição `node` dos `exports` resolve o addon nativo no bundle do servidor, e o `next build` de `examples/nextjs` passa sem `serverExternalPackages`, porque o motor só é importado por código que roda no navegador. Se você importar `@the-hades-organization/strig` em código de servidor, isso é o addon nativo: mantenha-o fora dos Client Components.
+
+**Tauri.** A webview serve seus arquivos por um protocolo próprio (`tauri://localhost`, `http://tauri.localhost`, WebKitGTK no Linux). Importe o `.wasm` como URL (`?url` no Vite), faça `await load({ wasm })` antes da primeira renderização e chame `loaded()` depois. Inclua `'wasm-unsafe-eval'` no `script-src` do CSP. O exemplo rodou no Chromium headless; o `tauri build` em si não foi executado nas checagens do repositório.
+
 ### Filtrando uma listagem no Prisma, Drizzle e Kysely
 
 `engine.list(...)` diz o que um sujeito alcança num kind; `/prisma`, `/drizzle` e `/kysely` transformam essa resposta no `where` do seu ORM, com o mesmo significado que o `PgTables` tem em Rust. Cada um recebe o resultado do `list` e um mapa de onde o recurso guarda o que o filtro lê, e devolve `{ permission, where, settled?, residual }`. Drizzle e Kysely são peers opcionais (o Kysely nunca é importado: o builder chega como argumento do callback); o Prisma não precisa de nenhum, pois o `where` é um objeto simples.

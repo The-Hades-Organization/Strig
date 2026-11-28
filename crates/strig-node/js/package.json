@@ -24,6 +24,7 @@
     "./fastify": { "types": "./dist/fastify.d.ts", "default": "./dist/fastify.js" },
     "./types": { "types": "./dist/types-gen.d.ts", "default": "./dist/types-gen.js" },
     "./nestjs": { "types": "./dist/nestjs.d.ts", "default": "./dist/nestjs.js" },
+    "./wasm": "./wasm/strig_bg.wasm",
     "./react": { "types": "./dist/react.d.ts", "default": "./dist/react.js" },
     "./angular": { "types": "./dist/angular.d.ts", "default": "./dist/angular.js" },
     "./prisma": { "types": "./dist/prisma.d.ts", "default": "./dist/prisma.js" },
