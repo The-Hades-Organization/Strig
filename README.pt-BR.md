@@ -194,7 +194,7 @@ Horário comercial é local, então `time_between` e `weekday_in` aceitam um fus
 
 Guarde tuplas `object#relation@subject` num `TupleStore` e descreva cada tipo num `RelationSchema` com `This`, `Computed`, `TupleToUserset`, `Union`, `Intersection` e `Exclusion`. `user:*` vale para todo usuário.
 
-Um grant com `SubjectMatcher::relation("editor")` vale para quem tem `editor` no degrau em que o alvo dele corresponde. A busca para em `max_relation_depth` (32 por padrão) e corta ciclos.
+Um grant com `SubjectMatcher::relation("editor")` vale para quem tem `editor` no degrau em que o alvo dele corresponde. A busca para em `max_relation_depth` (32 por padrão) e corta ciclos. Cada `(objeto, relação)` é avaliado uma vez por checagem, e uma checagem que precise de mais de `max_relation_nodes` nós (10000 por padrão, `EngineBuilder::max_relation_nodes`) não é decidida: o grant não vale, como quando a profundidade estoura.
 
 ## Governança
 

@@ -194,7 +194,7 @@ Office hours are local, so `time_between` and `weekday_in` take an optional IANA
 
 Store `object#relation@subject` tuples in a `TupleStore` and describe each type in a `RelationSchema` with `This`, `Computed`, `TupleToUserset`, `Union`, `Intersection` and `Exclusion`. `user:*` stands for every user.
 
-A grant with `SubjectMatcher::relation("editor")` applies to whoever holds `editor` on the step its target matched. The search stops at `max_relation_depth` (32 by default) and cuts cycles.
+A grant with `SubjectMatcher::relation("editor")` applies to whoever holds `editor` on the step its target matched. The search stops at `max_relation_depth` (32 by default) and cuts cycles. Each `(object, relation)` is evaluated once per check, and a check that needs more than `max_relation_nodes` nodes (10000 by default, `EngineBuilder::max_relation_nodes`) is not decided: the grant does not apply, as when the depth is exceeded.
 
 ## Governance
 
@@ -784,7 +784,7 @@ if client.check(&request).await.is_allowed() {
 
 ### AuthZEN
 
-`DecisionServer::new(source).with_authzen(AuthzenConfig::default())` also serves the [OpenID AuthZEN Authorization API 1.0](https://openid.net/specs/authorization-api-1_0.html) (Final, January 2026) next to `/v1`, so gateways and platforms that speak the standard query Strig with no adapter: `POST /access/v1/evaluation`, `/access/v1/evaluations` (with the three `evaluations_semantic`s), `/access/v1/search/subject`, `/access/v1/search/action`, `/access/v1/search/resource` (with a `ResourceCatalog`) and `GET /.well-known/authzen-configuration` (with an issuer). `subject.properties` become attributes, with `roles` and `principals` properties for roles and principals; the broader steps of the resource path come from a `path` property or from a `PathResolver` the server owns; `context` is `env`. It fails closed like `/v1`: a malformed request is a `400`, a permission that is not in the catalog is `{"decision": false}`, and a server that cannot decide answers `500`. The mapping and what is left out are in [`crates/strig-server/API.md`](crates/strig-server/API.md#authzen-authorization-api).
+`DecisionServer::new(source).with_authzen(AuthzenConfig::default())` also serves the [OpenID AuthZEN Authorization API 1.0](https://openid.net/specs/authorization-api-1_0.html) (Final, January 2026) next to `/v1`, so gateways and platforms that speak the standard query Strig with no adapter: `POST /access/v1/evaluation`, `/access/v1/evaluations` (with the three `evaluations_semantic`s), `/access/v1/search/subject`, `/access/v1/search/action`, `/access/v1/search/resource` (with a `ResourceCatalog`) and `GET /.well-known/authzen-configuration` (with an issuer). `subject.properties` become attributes, with `roles` and `principals` properties for roles and principals; the broader steps of the resource path come from a `path` property or from a `PathResolver` the server owns; `context` is `env`. It fails closed like `/v1`: a malformed request is a `400` (so is one whose attribute names, attribute count or nesting go past `with_max_attribute_key_bytes`, `with_max_attributes` and `with_max_attribute_depth`; 256 bytes, 1024 and 16 by default), a permission that is not in the catalog is `{"decision": false}`, and a server that cannot decide answers `500`. The mapping and what is left out are in [`crates/strig-server/API.md`](crates/strig-server/API.md#authzen-authorization-api).
 
 ```rust
 let config = AuthzenConfig::default()
