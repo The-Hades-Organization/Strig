@@ -27,12 +27,18 @@ mode="${1:-all}"
 # Keep in sync with the toolchain of the go, jvm and wasi jobs in .github/workflows.
 WASI_TOOLCHAIN=1.99.0
 
+# rustc applies the last matching --remap-path-prefix, so the general rules come first. A toolchain with the
+# rust-src component reports the standard library under its sysroot, while one without it reports /rustc/<hash>:
+# both are mapped to the second form.
 reproducible_flags() {
+  sysroot="$(rustc --print sysroot)"
+  commit="$(rustc -vV | sed -n 's/^commit-hash: //p')"
   printf '%s' \
-    "--remap-path-prefix=$(pwd)=/strig" \
+    "--remap-path-prefix=$HOME=/home" \
+    " --remap-path-prefix=$(pwd)=/strig" \
     " --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
-    " --remap-path-prefix=$(rustc --print sysroot)=/rustc-sysroot" \
-    " --remap-path-prefix=$HOME=/home"
+    " --remap-path-prefix=$sysroot=/rustc-sysroot" \
+    " --remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$commit"
 }
 
 build() {
