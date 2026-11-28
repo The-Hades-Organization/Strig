@@ -1551,7 +1551,16 @@ fn common_violations(review: &Review<'_>, who: &Subject, campaign: &Campaign, it
         .holder_role
         .as_ref()
         .is_some_and(|role| held_roles(review.engine, who, review.now).contains(role));
-    if item.holder.as_deref() == Some(id) || own_role {
+    // A grant to `any`, or to a principal the reviewer holds, is the reviewer's own access too.
+    let own_matcher = match &item.target {
+        RecertTarget::Grant { grant } => match &grant.subject {
+            SubjectMatcher::Any => true,
+            SubjectMatcher::Principal { name } => who.principals.contains(name),
+            _ => false,
+        },
+        _ => false,
+    };
+    if item.holder.as_deref() == Some(id) || own_role || own_matcher {
         violations.push(Violation::new(SELF_REVIEW, "ninguém revisa o próprio acesso"));
     }
     if let Some(clash) = clashes_of(review.engine, who, review.current, Some(review.now)).first() {
