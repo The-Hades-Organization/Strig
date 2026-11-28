@@ -24,6 +24,7 @@ type Engine struct {
 	closed bool
 	broken bool
 	opts   options
+	policy engineOptions
 }
 
 // Context holds the grants, tuples, environment and instant of the decisions of one Engine.
@@ -47,17 +48,40 @@ func WithNow(t time.Time) Option {
 	return func(o *options) { o.now = &ms }
 }
 
+type engineOptions struct {
+	policyVersion *string
+	policyHash    bool
+}
+
+// EngineOption changes how an engine is built.
+type EngineOption func(*engineOptions)
+
+// WithPolicyVersion stamps every decision with a version of the policy of your own (a release tag, a
+// commit): Decision.PolicyVersion, and the audit record of the decision.
+func WithPolicyVersion(version string) EngineOption {
+	return func(o *engineOptions) { o.policyVersion = &version }
+}
+
+// WithPolicyHash stamps every decision with the canonical hash of the spec (Decision.PolicyHash).
+func WithPolicyHash() EngineOption {
+	return func(o *engineOptions) { o.policyHash = true }
+}
+
 // NewEngine builds an engine from spec, anything encoding/json turns into the EngineSpec JSON
 // (a map, a struct, a json.RawMessage).
-func NewEngine(spec any) (*Engine, error) {
+func NewEngine(spec any, opts ...EngineOption) (*Engine, error) {
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		return nil, &Error{Code: "INVALID_ARGUMENT", Message: "spec is not JSON: " + err.Error()}
 	}
-	return newEngine(raw)
+	var o engineOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return newEngine(raw, o)
 }
 
-func newEngine(spec json.RawMessage) (*Engine, error) {
+func newEngine(spec json.RawMessage, policy engineOptions) (*Engine, error) {
 	ctx := context.Background()
 	rt, module, err := load(ctx)
 	if err != nil {
@@ -68,14 +92,22 @@ func newEngine(spec json.RawMessage) (*Engine, error) {
 		return nil, fmt.Errorf("strig: instantiate module: %w", err)
 	}
 	e := &Engine{
-		spec:  spec,
-		mod:   mod,
-		alloc: mod.ExportedFunction("strig_alloc"),
-		free:  mod.ExportedFunction("strig_free"),
-		call:  mod.ExportedFunction("strig_call"),
+		spec:   spec,
+		mod:    mod,
+		alloc:  mod.ExportedFunction("strig_alloc"),
+		free:   mod.ExportedFunction("strig_free"),
+		call:   mod.ExportedFunction("strig_call"),
+		policy: policy,
+	}
+	args := map[string]any{"spec": spec}
+	if policy.policyVersion != nil {
+		args["policyVersion"] = *policy.policyVersion
+	}
+	if policy.policyHash {
+		args["policyHash"] = true
 	}
 	var handle uint64
-	if err := e.invoke("engine.new", map[string]any{"spec": spec}, &handle); err != nil {
+	if err := e.invoke("engine.new", args, &handle); err != nil {
 		_ = mod.Close(ctx)
 		return nil, err
 	}
@@ -86,7 +118,7 @@ func newEngine(spec json.RawMessage) (*Engine, error) {
 // Fork returns an independent engine over the same spec, with its own instance and no shared
 // state, for another goroutine.
 func (e *Engine) Fork() (*Engine, error) {
-	return newEngine(e.spec)
+	return newEngine(e.spec, e.policy)
 }
 
 // Close releases the instance. Contexts of the engine become unusable.
@@ -216,6 +248,10 @@ type Decision struct {
 	Reason   json.RawMessage `json:"reason"`
 	Matched  []string        `json:"matched,omitempty"`
 	Warnings []string        `json:"warnings,omitempty"`
+	// PolicyHash and PolicyVersion say which policy decided, when the engine was built with
+	// WithPolicyHash or WithPolicyVersion.
+	PolicyHash    string `json:"policyHash,omitempty"`
+	PolicyVersion string `json:"policyVersion,omitempty"`
 }
 
 // Allowed reports whether the effect is allow.

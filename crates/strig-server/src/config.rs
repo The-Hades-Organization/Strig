@@ -40,6 +40,10 @@ pub struct ServerConfig {
     /// deadline is answered 503 `overloaded`. The slot is held until the work really ends, so a
     /// request that timed out cannot pile up work behind it.
     pub max_concurrent_work: usize,
+    /// Most requests that may wait at once for the data to reach the `min_revision` they require
+    /// (each wait re-reads the source). A request past the cap, with data still behind, is answered
+    /// 503 `overloaded` at once. A request that finds the data already there never counts.
+    pub max_revision_waiters: usize,
 }
 
 impl ServerConfig {
@@ -53,6 +57,8 @@ impl ServerConfig {
     pub const DEFAULT_MAX_PARTIES: usize = 1_000;
     /// Default of the `max_decisions` ceiling of [`ServerConfig::query_limits`].
     pub const DEFAULT_MAX_DECISIONS: usize = 100_000;
+    /// Default of [`ServerConfig::max_revision_waiters`].
+    pub const DEFAULT_MAX_REVISION_WAITERS: usize = 64;
 
     #[must_use]
     pub fn with_max_body_bytes(mut self, bytes: usize) -> Self {
@@ -103,6 +109,13 @@ impl ServerConfig {
         self
     }
 
+    /// At least one waiter: zero would refuse every request that has to wait.
+    #[must_use]
+    pub fn with_max_revision_waiters(mut self, waiters: usize) -> Self {
+        self.max_revision_waiters = waiters.max(1);
+        self
+    }
+
     /// The deadline of a request: the header when it has one, the default otherwise, never more
     /// than the ceiling.
     pub(crate) fn timeout_for(&self, headers: &HeaderMap) -> Result<Duration, ApiError> {
@@ -133,6 +146,7 @@ impl Default for ServerConfig {
             max_work: Self::DEFAULT_MAX_WORK,
             // One slot per core: the work is CPU-bound, more only adds queueing.
             max_concurrent_work: std::thread::available_parallelism().map_or(2, std::num::NonZero::get),
+            max_revision_waiters: Self::DEFAULT_MAX_REVISION_WAITERS,
         }
     }
 }

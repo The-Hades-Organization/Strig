@@ -70,6 +70,22 @@ class EngineTest {
   }
 
   @Test
+  void decisionsCarryThePolicyVersionAndHashWhenAsked() {
+    try (Engine engine = new Engine(SPEC, "2026.11", true);
+        Context ctx = engine.newContext(Map.of("grants", List.of(grant("v", Map.of()))))) {
+      Decision decision = engine.decide(ctx, request("project.view", "p1"));
+      assertEquals("2026.11", decision.policyVersion());
+      assertEquals(64, decision.policyHash().length());
+    }
+    try (Engine plain = new Engine(SPEC);
+        Context ctx = plain.newContext()) {
+      Decision decision = plain.decide(ctx, request("project.view", "p1"));
+      assertEquals(null, decision.policyVersion());
+      assertEquals(null, decision.policyHash());
+    }
+  }
+
+  @Test
   void contextMutationShowsInTheNextDecision() {
     try (Engine engine = new Engine(SPEC);
         Context ctx = engine.newContext()) {

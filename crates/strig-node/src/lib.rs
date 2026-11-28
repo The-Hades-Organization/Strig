@@ -808,9 +808,15 @@ impl EngineHandle {
     /// overrides enter the engine; invariants wait for an `apply` that names them.
     pub fn with_host(spec: Value, host: HostCallbacks) -> BindingResult<Self> {
         let spec: EngineSpec = parse("spec", spec)?;
-        let builder = spec
+        let mut builder = spec
             .builder()
             .map_err(|e| BindingError::new("INVALID_SPEC", e.to_string()))?;
+        if host.stamps_policy_hash() {
+            builder = builder.policy_hash(spec.policy_hash());
+        }
+        if let Some(version) = host.policy_version() {
+            builder = builder.policy_version(version);
+        }
         let engine = host
             .extend(builder)
             .build()

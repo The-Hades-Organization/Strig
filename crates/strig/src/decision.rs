@@ -67,6 +67,13 @@ pub struct Decision {
     /// Problems that did not prevent the decision (condition with a missing attribute, ReBAC without a store).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Hash of the policy the engine decided with (see [`EngineSpec::policy_hash`](crate::EngineSpec::policy_hash)),
+    /// when the engine was built to stamp it. Lets a stored decision be re-evaluated against the policy in force at the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_hash: Option<String>,
+    /// The version of the policy the application gave the engine, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<String>,
 }
 
 impl Decision {
@@ -80,6 +87,8 @@ impl Decision {
             reason,
             matched: Vec::new(),
             warnings: Vec::new(),
+            policy_hash: None,
+            policy_version: None,
         }
     }
 }

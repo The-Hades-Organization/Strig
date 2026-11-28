@@ -169,6 +169,23 @@ pub struct DecisionSummary {
     pub warnings: Vec<String>,
 }
 
+/// The policy a decision was made with, kept from [`AuditLevel::Standard`] upward: the canonical
+/// hash of the loaded policy and the version the application gave it, either of which may be absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PolicyRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+impl PolicyRef {
+    pub fn new(hash: Option<String>, version: Option<String>) -> Self {
+        Self { hash, version }
+    }
+}
+
 fn path_text(resource: &Resource) -> String {
     resource
         .path
@@ -300,6 +317,11 @@ pub struct AuditRecord {
     /// The campaign of a recertification record, from `standard` upward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recert: Option<RecertRef>,
+    /// The policy a decision was made with (`policy_hash`, `policy_version`), from `standard` upward,
+    /// when the engine stamped one. Absent from every other record, so their canonical form and
+    /// hash do not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicyRef>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_grant: Option<Grant>,
@@ -989,6 +1011,7 @@ impl Auditor {
             decision: None,
             pending: None,
             recert: None,
+            policy: None,
             full_grant: None,
             resource: None,
             explanation: None,
@@ -1016,7 +1039,10 @@ impl Auditor {
     ) -> (Decision, Result<AuditRecord, AuditError>) {
         let (mut decision, record) = self.decide(engine, ctx, request, meta);
         if record.is_err() && decision.is_allowed() {
+            let (hash, version) = (decision.policy_hash.take(), decision.policy_version.take());
             decision = Decision::deny(Reason::NoApplicableGrant);
+            decision.policy_hash = hash;
+            decision.policy_version = version;
             decision
                 .warnings
                 .push("audit: the record was refused, access denied".to_string());
@@ -1090,6 +1116,12 @@ impl Auditor {
         let object = format!("{permission}@{path}");
         let mut record = self.base(subject, AuditAction::Decision, object, outcome);
         if self.level >= AuditLevel::Standard {
+            if decision.policy_hash.is_some() || decision.policy_version.is_some() {
+                record.policy = Some(PolicyRef {
+                    hash: decision.policy_hash.clone(),
+                    version: decision.policy_version.clone(),
+                });
+            }
             record.decision = Some(DecisionSummary {
                 permission: permission.to_string(),
                 resource: path,
@@ -1667,6 +1699,46 @@ pub(crate) mod tests {
         assert!(forensic.hash.is_some());
         let back: AuditRecord = serde_json::from_str(&serde_json::to_string(&forensic).unwrap()).unwrap();
         assert_eq!(back, forensic);
+    }
+
+    #[test]
+    fn decision_record_carries_the_policy_and_the_chain_covers_it() {
+        let auditor = Auditor::new(AuditLevel::Forensic, Arc::new(MemoryAuditLog::new())).with_clock(|| 1);
+        let catalog = crate::catalog::Catalog::builder()
+            .target_kinds(["doc"])
+            .permission(crate::catalog::PermissionDef::new("doc.view").targets(["doc"]))
+            .build()
+            .unwrap();
+        let engine = Engine::builder(catalog)
+            .policy_hash("ab".repeat(32))
+            .policy_version("v7")
+            .build()
+            .unwrap();
+        let grants: Vec<Grant> = Vec::new();
+        let subject = Subject::user("u");
+        let resource = Resource::new("doc", "d");
+        let (decision, record) = auditor.decide(
+            &engine,
+            &Context::new(&grants),
+            &Request::new(&subject, "doc.view", &resource),
+            &Attributes::new(),
+        );
+        assert_eq!(decision.policy_version.as_deref(), Some("v7"));
+        let record = record.unwrap();
+        let policy = record.policy.clone().expect("the record names the policy");
+        assert_eq!(policy.version.as_deref(), Some("v7"));
+        assert_eq!(policy.hash.as_deref(), Some("ab".repeat(32).as_str()));
+        let line = serde_json::to_string(&record).unwrap();
+        assert!(line.contains(r#""policy":{"hash":"#));
+        verify_chain(std::slice::from_ref(&record)).expect("a record with a policy verifies");
+        // The field is under the hash: editing it breaks the record.
+        let mut forged = record.clone();
+        forged.policy.as_mut().unwrap().version = Some("v1".into());
+        assert!(verify_chain(&[forged]).is_err());
+        // An engine that stamps nothing leaves the field out of the canonical form.
+        let plain = reference_decision_record(AuditLevel::Forensic);
+        assert!(plain.policy.is_none());
+        assert!(!serde_json::to_string(&plain).unwrap().contains("policy"));
     }
 
     #[test]

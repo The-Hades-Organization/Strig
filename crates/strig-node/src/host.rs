@@ -231,9 +231,29 @@ pub struct HostCallbacks {
     audit_on_drop: Option<Arc<dyn HostFn>>,
     audit_policy: AuditPolicy,
     queue: OnceLock<Arc<PendingQueue>>,
+    policy_version: Option<String>,
+    policy_hash: bool,
 }
 
 impl HostCallbacks {
+    /// Stamps every decision with this version of the policy (`hooks.policyVersion`).
+    pub fn set_policy_version(&mut self, version: String) {
+        self.policy_version = Some(version);
+    }
+
+    /// Stamps every decision with the canonical hash of the spec (`hooks.policyHash: true`).
+    pub fn set_policy_hash(&mut self, on: bool) {
+        self.policy_hash = on;
+    }
+
+    pub(crate) fn policy_version(&self) -> Option<&str> {
+        self.policy_version.as_deref()
+    }
+
+    pub(crate) fn stamps_policy_hash(&self) -> bool {
+        self.policy_hash
+    }
+
     pub fn is_empty(&self) -> bool {
         self.conditions.is_empty()
             && self.overrides.is_empty()

@@ -155,6 +155,73 @@ impl EngineSpec {
     pub fn build(&self) -> Result<Engine, SpecError> {
         Ok(self.builder()?.build()?)
     }
+
+    /// The canonical form the policy hash is taken over: the spec as JSON, compact, every object
+    /// with its keys in ascending byte order, arrays in their written order (the order of roles,
+    /// relations and overrides is part of the policy). Strings are escaped as `serde_json` does and
+    /// numbers are written in their shortest form. Absent optional fields are omitted, as in the
+    /// serialization of the spec. The same spec gives the same bytes on every platform.
+    pub fn canonical_json(&self) -> String {
+        let value = serde_json::to_value(self).expect("EngineSpec always serializes");
+        let mut out = String::new();
+        write_canonical(&value, &mut out);
+        out
+    }
+
+    /// The policy hash: lowercase hex of the SHA-256 of [`EngineSpec::canonical_json`]. It covers the
+    /// catalog, roles, relations, strategy, overrides and the relation depth limit, and changes when
+    /// any of them does. It does not cover grants, tuples, invariants or the application's
+    /// functions, which are data or code outside the spec.
+    #[cfg(feature = "audit")]
+    pub fn policy_hash(&self) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(self.canonical_json().as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Like [`EngineSpec::builder`], and the engine stamps each decision with this spec's
+    /// [`policy hash`](EngineSpec::policy_hash) and, when given, the application's `version`.
+    #[cfg(feature = "audit")]
+    pub fn stamped_builder(&self, version: Option<&str>) -> Result<EngineBuilder, SpecError> {
+        let mut builder = self.builder()?.policy_hash(self.policy_hash());
+        if let Some(version) = version {
+            builder = builder.policy_version(version);
+        }
+        Ok(builder)
+    }
+}
+
+fn write_canonical(value: &serde_json::Value, out: &mut String) {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+            out.push('{');
+            for (i, key) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(key.clone()).to_string());
+                out.push(':');
+                write_canonical(&map[key], out);
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical(item, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
 }
 
 /// Ready-made governance invariants, in declarative form.
@@ -303,6 +370,65 @@ mod tests {
 
         let back: EngineSpec = serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
         assert_eq!(back, spec);
+    }
+
+    #[cfg(feature = "audit")]
+    #[test]
+    fn policy_hash_is_canonical_stable_and_follows_the_policy() {
+        let spec: EngineSpec = serde_json::from_str(SPEC).unwrap();
+        // Same policy written with the keys in another order and other whitespace: same hash.
+        let reordered: EngineSpec = serde_json::from_str(
+            r#"{"maxRelationDepth":8,"overrides":[{"except":["project.delete"],"attr":"owner","kind":"resource_owner"}],
+            "strategy":"deny_overrides","relations":[{"rewrite":{"of":[{"rewrite":"this"},{"relation":"owner","rewrite":"computed"}],"rewrite":"union"},"relation":"viewer","kind":"project"}],
+            "roles":[{"inherits":["member"],"role":"admin"}],
+            "catalog":{"permissions":[{"targets":["project"],"key":"project.view"},{"key":"project.delete","targets":["project"]},{"impliedBy":["project.view"],"targets":["project","document"],"key":"document.view"}],
+            "broadTargets":["org"],"targetKinds":["project","document"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(spec.policy_hash(), reordered.policy_hash());
+        assert_eq!(spec.policy_hash().len(), 64);
+        // Pinned: a change here is a change of the documented hash definition.
+        assert_eq!(
+            spec.policy_hash(),
+            "4815476502acd3f4381471414b02f889ad8af4c1e03690f7363d6c58ea520849"
+        );
+        let mut changed = spec.clone();
+        changed.strategy = StrategySpec::PermitOverrides;
+        assert_ne!(spec.policy_hash(), changed.policy_hash());
+        let mut changed = spec.clone();
+        changed.roles[0].inherits.push("viewer".into());
+        assert_ne!(spec.policy_hash(), changed.policy_hash());
+    }
+
+    #[cfg(feature = "audit")]
+    #[test]
+    fn stamped_engine_puts_hash_and_version_on_decisions_and_the_default_does_not() {
+        let spec: EngineSpec = serde_json::from_str(SPEC).unwrap();
+        let grants = vec![Grant::allow(
+            "g",
+            SubjectMatcher::role("member"),
+            "project.view",
+            TargetSelector::kind("project"),
+        )];
+        let member = Subject::user("a").with_role("member");
+        let project = Resource::new("project", "p1");
+        let ctx = Context::new(&grants);
+        let plain = spec
+            .build()
+            .unwrap()
+            .decide(&ctx, &Request::new(&member, "project.view", &project));
+        assert_eq!((plain.policy_hash, plain.policy_version), (None, None));
+
+        let engine = spec.stamped_builder(Some("2026.11")).unwrap().build().unwrap();
+        for permission in ["project.view", "project.delete", "nope"] {
+            let decision = engine.decide(&ctx, &Request::new(&member, permission, &project));
+            assert_eq!(decision.policy_hash.as_deref(), Some(spec.policy_hash().as_str()));
+            assert_eq!(decision.policy_version.as_deref(), Some("2026.11"));
+        }
+        let without_version = spec.stamped_builder(None).unwrap().build().unwrap();
+        let decision = without_version.decide(&ctx, &Request::new(&member, "project.view", &project));
+        assert_eq!(decision.policy_version, None);
+        assert!(decision.policy_hash.is_some());
     }
 
     #[test]
