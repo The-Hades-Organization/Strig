@@ -6,8 +6,8 @@ need action. The rules for what counts as breaking are in [versioning.md](versio
 
 ## 0.10 → 1.0
 
-The public API is frozen from `1.0.0-rc.1` (see the promise in [versioning.md](versioning.md)). This is the last
-window for breaking changes, and it breaks only Rust code that names the types below. The JavaScript package, the
+The public API is frozen from `1.0.0` (see the promise in [versioning.md](versioning.md)). This is the last
+release that breaks the API before a new major, and it breaks only Rust code that names the types below. The JavaScript package, the
 Python, Go and JVM bindings, the JSON protocol, the policy language, the stored data and the audit hash need no edit.
 
 ### Rust: growing enums and result structs are `#[non_exhaustive]`

@@ -8,13 +8,13 @@ All crates, the npm package, the Python package, the Go module tag and the Java 
 
 ## The promise from 1.0
 
-From `1.0.0-rc.1` the public API below is frozen. Anything that breaks it needs a new **major** version, a line under
+From `1.0.0` the public API below is frozen. Anything that breaks it needs a new **major** version, a line under
 **Breaking** in the [changelog](../CHANGELOG.md) and a section in [migration.md](migration.md). Minor versions add
 features and deprecations; patches only fix. Four gates in CI keep the promise, so it does not rest on review alone:
 
 | Gate | What it locks | Fails when |
 |---|---|---|
-| `cargo semver-checks` (`semver` job) | The public Rust API of `strig`, `strig-sync`, `strig-redis`, `strig-postgres`, `strig-axum`, `strig-server` and `strig-macros` against the last version on crates.io | An item is removed, renamed or changed without the crate version carrying a major. While the workspace version is `0.x` the job runs with `--release-type major` (the break is declared and only reported); from `1.0.0-rc.1` it infers the type from the version. The job reads the version from `Cargo.toml` |
+| `cargo semver-checks` (`semver` job) | The public Rust API of `strig`, `strig-sync`, `strig-redis`, `strig-postgres`, `strig-axum`, `strig-server` and `strig-macros` against the last version on crates.io | An item is removed, renamed or changed without the crate version carrying a major. While the workspace version is `0.x` the job runs with `--release-type major` (the break is declared and only reported); from `1.0.0` it infers the type from the version. The job reads the version from `Cargo.toml` |
 | API snapshots | `crates/strig-node/js/api/strig.d.ts.snap` (every published `.d.ts`) and `crates/strig-python/api/strig.pyi.snap` | The JS or Python surface changes and the snapshot was not updated. Update with `node scripts/api-snapshot.mjs --update` in `crates/strig-node/js` (after compiling the TypeScript, as the CI job does) and `python3 scripts/api_snapshot.py --update` in `crates/strig-python`; the diff is then part of the review |
 | Frozen fixtures | `DSL_SCHEMA` (policy JSON: text to JSON to text for every supported schema), `AUDIT_FORMAT` (a serialized audit record and the chain hash), the sync protocol version 2 (one fixture per message) and the `strig-server` wire (one per request and error body) | The output changes by one byte. `STRIG_UPDATE_FROZEN=1 cargo test` rewrites them; a rewritten fixture is a break unless the change is additive and documented |
 | `errorCode` lists | The closed lists below | A code is removed or changed |
@@ -128,7 +128,7 @@ the larger ones are written out in [migration.md](migration.md).
 - **From 1.0** (`x.y.z`): a major version is the only one that breaks the public API; a minor adds features and
   deprecations; a patch only fixes. Security fixes ship in a patch of every supported line (see
   [SECURITY.md](../SECURITY.md)).
-- A pre-release (`1.0.0-rc.1`) can change until the final version.
+- A pre-release (a version with a hyphen, such as `1.0.1-rc.1`) can change until the final version. It is published under the `next` tag on npm and as a pre-release on GitHub, so `latest` stays on the last stable version.
 
 ## Supported toolchains
 
