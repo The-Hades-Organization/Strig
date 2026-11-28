@@ -8,7 +8,7 @@
     "test": "node --test dist-node/test/smoke.js dist-node/test/inspector.js"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
-    "typescript": "~5.9.3"
+    "@types/node": "^26.6.10",
+    "typescript": "~7.0.2"
   }
 }
