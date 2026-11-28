@@ -71,6 +71,9 @@ pub enum BreakKind {
     Broken,
     /// The `hash` does not match the record's content: it was edited.
     Tampered,
+    /// The first record continues another one and no start anchor was given: the trail does not
+    /// open the chain.
+    NotGenesis,
 }
 
 /// One place where the chain does not hold.
@@ -287,6 +290,13 @@ impl ConformanceReport {
                 }
             }
             previous = record.hash.as_deref();
+        }
+
+        if anchors.start.is_none() && records.first().is_some_and(|first| first.prev_hash.is_some()) {
+            breaks.push(ChainBreak {
+                index: 0,
+                kind: BreakKind::NotGenesis,
+            });
         }
 
         let head = records.last().and_then(|r| r.hash.clone());

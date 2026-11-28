@@ -482,9 +482,9 @@ The numbers are checked: the `estimates_match_reference_records` and `decision_e
 
 ### Hash chain
 
-At the `forensic` level each record carries the hash of the previous one. `audit::verify_chain` detects an edited or removed record, and `Auditor::resume_chain` continues the chain after a restart.
+At the `forensic` level each record carries the hash of the previous one. `audit::verify_chain` detects an edited or removed record (including the ones at the start: the first record must open the chain unless you check against a start anchor, see below), and `Auditor::resume_chain` continues the chain after a restart.
 
-The exact bytes of a record and the hash computation, with a test vector another language can reproduce, are in [docs/audit-format.md](docs/audit-format.md). The same page explains how to take only the records and chain them in your own log, and how to anchor the head of the chain outside (`Auditor::chain_head`, then `verify_chain_anchored(&records, start, head)`), which is what catches records cut off the end.
+The exact bytes of a record and the hash computation, with a test vector another language can reproduce, are in [docs/audit-format.md](docs/audit-format.md). The same page explains how to take only the records and chain them in your own log, and how to anchor the head of the chain outside (`Auditor::chain_head`, then `verify_chain_anchored(&records, start, head)`), which is what catches records cut off the end. A trail that does not begin at the start of the chain is checked with its start anchor (`verify_chain_anchored(&records, Some(start), head)`, `--anchor-start` in the report).
 
 ### Verifiable by third parties
 

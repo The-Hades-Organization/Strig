@@ -482,9 +482,9 @@ Os números são conferidos: os testes `estimates_match_reference_records` e `de
 
 ### Cadeia de hash
 
-No nível `forensic`, cada registro leva o hash do anterior. `audit::verify_chain` detecta um registro editado ou removido, e `Auditor::resume_chain` continua a cadeia depois de um reinício.
+No nível `forensic`, cada registro leva o hash do anterior. `audit::verify_chain` detecta um registro editado ou removido (inclusive no começo: o primeiro registro precisa abrir a cadeia, a menos que você confira com uma âncora de início, veja abaixo), e `Auditor::resume_chain` continua a cadeia depois de um reinício.
 
-Os bytes exatos de um registro e o cálculo do hash, com um vetor de teste que outra linguagem consegue reproduzir, estão em [docs/audit-format.md](docs/audit-format.md) (em inglês). A mesma página explica como pegar só os registros e encadear no seu próprio log, e como ancorar a cabeça da cadeia fora (`Auditor::chain_head`, depois `verify_chain_anchored(&records, start, head)`), que é o que pega registros cortados do fim.
+Os bytes exatos de um registro e o cálculo do hash, com um vetor de teste que outra linguagem consegue reproduzir, estão em [docs/audit-format.md](docs/audit-format.md) (em inglês). A mesma página explica como pegar só os registros e encadear no seu próprio log, e como ancorar a cabeça da cadeia fora (`Auditor::chain_head`, depois `verify_chain_anchored(&records, start, head)`), que é o que pega registros cortados do fim. Uma trilha que não começa no início da cadeia é conferida com a âncora de início (`verify_chain_anchored(&records, Some(start), head)`, `--anchor-start` no relatório).
 
 ### Verificável por terceiros
 

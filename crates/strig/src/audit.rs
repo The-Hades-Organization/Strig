@@ -1339,10 +1339,23 @@ pub enum ChainError {
     AnchorMismatch,
     #[error("a cadeia não termina na âncora publicada")]
     HeadMismatch,
+    #[error("o primeiro registro continua outro: a cadeia não abre aqui, informe a âncora de início")]
+    NotGenesis,
 }
 
-/// Checks a sequence of forensic records, in the order they were written.
+/// Checks a sequence of forensic records, in the order they were written. The first record must
+/// open the chain (no `prev_hash`); a sequence that starts further in is [`ChainError::NotGenesis`]
+/// unless it is checked against its start anchor with [`verify_chain_anchored`].
 pub fn verify_chain(records: &[AuditRecord]) -> Result<(), ChainError> {
+    verify_links(records)?;
+    if records.first().is_some_and(|first| first.prev_hash.is_some()) {
+        return Err(ChainError::NotGenesis);
+    }
+    Ok(())
+}
+
+/// The links and hashes of `records`, without asking where the sequence starts.
+fn verify_links(records: &[AuditRecord]) -> Result<(), ChainError> {
     let mut previous: Option<&str> = None;
     for (index, record) in records.iter().enumerate() {
         let Some(hash) = record.hash.as_deref() else {
@@ -1374,7 +1387,7 @@ pub fn verify_chain_anchored(
     start: Option<&str>,
     head: Option<&str>,
 ) -> Result<(), ChainError> {
-    verify_chain(records)?;
+    verify_links(records)?;
     if let Some(first) = records.first()
         && first.prev_hash.as_deref() != start
     {
@@ -1623,6 +1636,14 @@ pub(crate) mod tests {
         let mut removed = records.clone();
         removed.remove(1);
         assert_eq!(verify_chain(&removed), Err(ChainError::Broken { index: 1 }));
+
+        let start = records[0].hash.clone().unwrap();
+        assert_eq!(verify_chain(&records[1..]), Err(ChainError::NotGenesis));
+        assert_eq!(verify_chain_anchored(&records[1..], Some(&start), None), Ok(()));
+        assert_eq!(
+            verify_chain_anchored(&records[1..], None, None),
+            Err(ChainError::AnchorMismatch)
+        );
     }
 
     #[test]

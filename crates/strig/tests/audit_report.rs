@@ -116,6 +116,27 @@ fn a_removed_record_is_a_broken_link() {
 }
 
 #[test]
+fn a_trail_must_open_the_chain_unless_a_start_anchor_is_given() {
+    let records = trail();
+    let start = records[0].hash.clone().unwrap();
+    let segment = &records[1..];
+
+    let report = ConformanceReport::build(segment, &Anchors::default());
+    assert!(!report.chain.ok);
+    assert!(!report.is_conforming());
+    assert_eq!(
+        (report.chain.breaks[0].index, report.chain.breaks[0].kind),
+        (0, BreakKind::NotGenesis)
+    );
+
+    let report = ConformanceReport::build(segment, &Anchors::default().start(start));
+    assert!(report.chain.ok);
+    assert!(report.is_conforming());
+
+    assert!(ConformanceReport::build(&records, &Anchors::default()).chain.ok);
+}
+
+#[test]
 fn a_trail_without_hashes_is_unchained() {
     let mut records = trail();
     for record in &mut records {
