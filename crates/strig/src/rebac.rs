@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
@@ -123,6 +124,8 @@ pub struct CaveatContext<'a> {
     pub conditions: &'a ConditionRegistry,
     /// Instant of the decision, in milliseconds since the Unix epoch.
     pub now: Option<u64>,
+    /// Where the check writes why a tuple was left out as not in force, for `explain`.
+    notes: Option<&'a RefCell<Vec<String>>>,
 }
 
 impl<'a> CaveatContext<'a> {
@@ -134,6 +137,7 @@ impl<'a> CaveatContext<'a> {
             env: &NO_ATTRIBUTES,
             conditions: &NO_CONDITIONS,
             now: None,
+            notes: None,
         }
     }
 
@@ -144,7 +148,14 @@ impl<'a> CaveatContext<'a> {
             env: &NO_ATTRIBUTES,
             conditions,
             now: None,
+            notes: None,
         }
+    }
+
+    /// Collects why each tuple left out of the check was not in force.
+    pub fn with_notes(mut self, notes: &'a RefCell<Vec<String>>) -> Self {
+        self.notes = Some(notes);
+        self
     }
 
     pub fn with_subject(mut self, subject: &'a Subject) -> Self {
@@ -1004,7 +1015,17 @@ impl<'a> Checker<'a> {
                 .map_or(Standing::Holds, |c| c.standing(caveats))
             {
                 Standing::Holds => out.push(subject.clone()),
-                Standing::Lapsed => {}
+                Standing::Lapsed => {
+                    if let Some(notes) = caveats.notes {
+                        let why = match (caveat.and_then(|c| c.expires_at), caveats.now) {
+                            (Some(at), Some(now)) if now >= at => format!("expired at {at}"),
+                            _ => "its condition is false".to_string(),
+                        };
+                        notes
+                            .borrow_mut()
+                            .push(format!("tuple {object}#{relation}@{subject} is not in force: {why}"));
+                    }
+                }
                 Standing::Unknown(why) => {
                     doubt.get_or_insert(why);
                 }

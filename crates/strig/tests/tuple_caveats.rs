@@ -265,6 +265,49 @@ fn json_of_a_caveated_tuple_round_trips() {
     assert_eq!(back, tuple);
 }
 
+#[test]
+fn explain_says_which_tuple_was_not_in_force_and_why() {
+    let grants = grants("viewer");
+    let engine = engine();
+    let ana = Subject::user("ana").with_attr("clearance", 1);
+    let doc = Resource::new("doc", "d1").with_attr("level", 2);
+    let explain = |tuple: Tuple, now: u64| {
+        let store: InMemoryTuples = [tuple].into_iter().collect();
+        let ctx = Context::new(&grants).with_tuples(&store).at(now);
+        engine.explain(&ctx, &Request::new(&ana, "doc.view", &doc))
+    };
+    let expired = explain(viewer().expires_at(100), 200);
+    assert!(!expired.decision.is_allowed());
+    assert!(
+        expired
+            .decision
+            .warnings
+            .iter()
+            .any(|w| w.contains("doc:d1#viewer@user:ana is not in force: expired at 100")),
+        "{:?}",
+        expired.decision.warnings
+    );
+    let false_condition = explain(
+        viewer()
+            .when(Condition::ge(
+                Operand::attr("subject.clearance"),
+                Operand::attr("resource.level"),
+            ))
+            .with_param("x", 1),
+        1,
+    );
+    assert!(!false_condition.decision.is_allowed());
+    assert!(
+        false_condition
+            .decision
+            .warnings
+            .iter()
+            .any(|w| w.contains("its condition is false"))
+    );
+    // a tuple in force adds no note
+    assert!(explain(viewer().expires_at(500), 200).decision.warnings.is_empty());
+}
+
 #[cfg(feature = "dsl")]
 mod dsl {
     use strig::dsl::{Language, parse, print};

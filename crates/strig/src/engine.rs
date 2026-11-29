@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -764,9 +765,17 @@ impl Engine {
         };
         let fail_safe = grant.effect == Effect::Deny;
         let mut problem = None;
-        match self.subject_matches(ctx, request, roles, &grant.subject, anchor) {
+        let lapsed = RefCell::new(Vec::new());
+        match self.subject_matches(ctx, request, roles, &grant.subject, anchor, &lapsed) {
             Ok(true) => {}
             Ok(false) => {
+                // A tuple that was in the way and was not in force is part of the answer.
+                warnings.extend(
+                    lapsed
+                        .into_inner()
+                        .into_iter()
+                        .map(|note| format!("grant {}: {note}", grant.id)),
+                );
                 judged.verdict = Verdict::SubjectMismatch;
                 return judged;
             }
@@ -814,6 +823,7 @@ impl Engine {
         roles: &BTreeSet<String>,
         matcher: &SubjectMatcher,
         anchor: &Anchor,
+        lapsed: &RefCell<Vec<String>>,
     ) -> Result<bool, String> {
         let subject = request.subject;
         match matcher {
@@ -831,6 +841,7 @@ impl Engine {
                     .with_subject(request.subject)
                     .with_resource(request.resource)
                     .with_env(ctx.env)
+                    .with_notes(lapsed)
                     .at(ctx.now);
                 schema
                     .check_with(
