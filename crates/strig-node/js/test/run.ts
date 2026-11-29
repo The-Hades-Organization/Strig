@@ -34,6 +34,7 @@ import './current-state.js';
 import './separation.js';
 import './orm.js';
 import './session-hardening.js';
+import './tuple-caveats.js';
 import { Hub, change, engineProvider, memoryTransport, openSession, pgTransport, pipeSse, redisTransport, sseResponse } from '../dist/server.js';
 
 interface BunServer {
