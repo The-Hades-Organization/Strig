@@ -17,7 +17,7 @@ Strig é uma biblioteca de autorização para Rust, Node, Bun, navegador, Python
 
 O núcleo não faz IO, não precisa de runtime assíncrono e compila para WebAssembly. Tempo real, transportes e os bindings JavaScript ficam em crates separados e opcionais.
 
-[Documentação](https://strig.vercel.app/docs) · [Playground](https://strig-playground.vercel.app) · [API no docs.rs](https://docs.rs/strig) · [Changelog](CHANGELOG.md)
+[Documentação](https://strig.vercel.app/docs) · [Playground](https://strig-playground.vercel.app) · [API no docs.rs](https://docs.rs/strig) · [Changelog](CHANGELOG.md) · [Para agentes de IA](https://strig.vercel.app/docs/for-ai-agents) · [AGENTS.md](AGENTS.md)
 
 > [!NOTE]
 > A Strig é pré-1.0 até a `1.0.0-rc.1`, quando a API pública congela: daí em diante só uma versão maior a quebra, e o CI confere a API Rust (`cargo semver-checks`), os snapshots de `.d.ts` e `.pyi`, o JSON da política, o formato de auditoria e o protocolo contra fixtures congeladas. Até o congelamento, a API pode mudar entre versões menores. Até a 0.5.0 o projeto saiu com o nome Themis. A [política de versão e depreciação](docs/versioning.md) diz o que é API pública e o que a quebra, o [migration.md](docs/migration.md) mostra o que mudar ao atualizar e os [benchmarks](docs/benchmarks.md) trazem os números (os três guias estão em inglês).
@@ -85,11 +85,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 ```text
-Deny Grant { grant_id: "g2", permission: "document.invoice.export", rank: 1, strategy: "most_specific" }
-Allow Grant { grant_id: "g1", permission: "document.export", rank: 3, strategy: "most_specific" }
+Deny Grant { grant_id: "g2", permission: "document.invoice.export", rank: 1, strategy: "deny_overrides" }
+Allow Grant { grant_id: "g1", permission: "document.export", rank: 3, strategy: "deny_overrides" }
 ```
 
-O Dave exporta documentos em qualquer lugar de `acme` (`g1`), mas não faturas: `g2` está em `doc_type:invoice`, a um degrau do documento (`rank: 1`), e `g1` está em `org:acme`, a três degraus (`rank: 3`). O rank conta os degraus a partir do próprio recurso (rank 0), e a estratégia padrão deixa o menor rank decidir.
+O Dave exporta documentos em qualquer lugar de `acme` (`g1`), mas não faturas: `g2` está em `doc_type:invoice`, a um degrau do documento (`rank: 1`), e `g1` está em `org:acme`, a três degraus (`rank: 3`). O rank conta os degraus a partir do próprio recurso (rank 0), e o `MostSpecific` deixa o menor rank decidir (o padrão, `DenyOverrides`, deixa qualquer `deny` aplicável vencer, qualquer que seja o rank).
 
 O mesmo motor roda no Node, no Bun e no navegador; veja [JavaScript](#javascript-node-bun-e-navegador).
 
@@ -157,8 +157,8 @@ Uma condição ou relação que não pode ser avaliada (atributo ausente, motor 
 
 | Estratégia | Regra |
 |---|---|
-| `MostSpecific` (padrão) | Decide o degrau mais específico que tem algum grant; nesse degrau, `deny` vence. |
-| `DenyOverrides` | Qualquer `deny` vence. |
+| `DenyOverrides` (padrão) | Qualquer `deny` aplicável vence, em qualquer degrau. Um `deny` na organização não é reaberto por um `allow` no projeto. |
+| `MostSpecific` | Decide o degrau mais específico que tem algum grant; nesse degrau, `deny` vence. Um `allow` mais estreito vence um `deny` mais amplo. Ative com `EngineBuilder::strategy(MostSpecific)`, `strategy most_specific` na DSL ou `"strategy": "most_specific"` no JSON spec. O `strig lint` avisa quando um `deny` é sobreposto assim (`L010`). |
 | `PermitOverrides` | Qualquer `allow` vence. |
 | `FirstApplicable` | Decide o primeiro grant na ordem da fonte. |
 
@@ -1489,7 +1489,7 @@ permissão sem titular, papel sem uso, `implied_by` redundante, condição sempr
 
 ```sh
 strig diff main/policies policies --fail-on allow     # exit 1 se algum acesso ampliou
-strig lint policies/ --json                           # códigos L001..L009, severidade, posição, dica
+strig lint policies/ --json                           # códigos L001..L010, severidade, posição, dica
 ```
 
 ```js
@@ -1586,7 +1586,7 @@ strig-inspect explain --scenario crates/strig-inspect/examples/scenario.json \
 
 ```text
 DENIED — ben asks document.view on document:secret → project:roadmap → org:acme → global
-reason: grant no-secret (document.view, step 0) chosen by strategy most_specific
+reason: grant no-secret (document.view, step 0) chosen by strategy deny_overrides
 permissions that grant: document.view, project.view
 effective roles: member
 override resource_owner: abstained

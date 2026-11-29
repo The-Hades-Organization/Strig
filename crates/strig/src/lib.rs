@@ -10,8 +10,9 @@
 //!   subject of a grant ([`SubjectMatcher::Relation`]).
 //!
 //! A decision goes through three stages: overrides ([`Override`]), collection of the applicable
-//! grants and combination by a [`Strategy`]. The default strategy ([`MostSpecific`]) lets the most
-//! specific target decide and, within it, `deny` beats `allow`.
+//! grants and combination by a [`Strategy`]. The default strategy ([`DenyOverrides`]) lets any applicable
+//! `deny` win, at any target. [`MostSpecific`] lets the most specific target decide instead and,
+//! within it, `deny` beats `allow`.
 //!
 //! Grant changes and role assignments go through [`Governance`], which applies invariants
 //! (no self-management, no leaving a scope without an administrator, prohibitions) before the
