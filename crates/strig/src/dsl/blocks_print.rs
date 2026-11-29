@@ -334,6 +334,22 @@ pub(crate) fn matcher(m: &SubjectMatcher) -> Printed<String> {
     })
 }
 
+/// What follows a tuple in the syntax: ` with name = value`, ` when <condition>`, ` until <date>`.
+/// Empty for a tuple that has none, so such a tuple prints as it always did.
+pub(crate) fn tuple_clauses(tuple: &crate::Tuple) -> Printed<String> {
+    let mut out = String::new();
+    if !tuple.caveat.params.is_empty() {
+        out.push_str(&format!(" with {}", pairs(&tuple.caveat.params)?));
+    }
+    if let Some(when) = &tuple.caveat.condition {
+        out.push_str(&format!(" when {}", condition(when, 0)?));
+    }
+    if let Some(until) = tuple.caveat.expires_at {
+        out.push_str(&format!(" until {}", date(until)?));
+    }
+    Ok(out)
+}
+
 /// `key = value, key = value`
 pub(crate) fn pairs(entries: &BTreeMap<String, Value>) -> Printed<String> {
     let parts: Printed<Vec<String>> = entries
@@ -848,7 +864,8 @@ impl Printer {
                 word(relation, "tuple subject relation")?;
             }
             let text = tuple.to_string();
-            self.leaf(1, &ids::tuple(&text), &text, at + 1 == count);
+            let shown = format!("{text}{}", tuple_clauses(tuple)?);
+            self.leaf(1, &ids::tuple(&text), &shown, at + 1 == count);
         }
         self.close(0, ids::TUPLES, true);
         Ok(())

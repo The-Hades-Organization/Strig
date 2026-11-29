@@ -305,6 +305,7 @@ mod tests {
             subject: &subject,
             resource: &resource,
             env: &env,
+            tuple: None,
         };
         let cond = Condition::all([
             Condition::eq(Operand::attr("subject.plan"), Operand::lit("pro")),

@@ -537,7 +537,7 @@ Um texto é uma lista de declarações. As configurações de topo são `target_
 | `grant <id> { }` | `effect` (`allow` ou `deny`), `subject`, `permission`, `target`, `scope`, `when`, `fields`, `valid_from`, `valid_until` |
 | `relation <tipo#nome> { }` | `rewrite` |
 | `relations = []` | declara que a política não usa relações |
-| `tuples { }` | um `objeto#relação@sujeito` por linha |
+| `tuples { }` | um `objeto#relação@sujeito [with k = v, ...] [when <condição>] [until <data>]` por linha |
 | `override resource_owner { }` | `attr`, `except` |
 | `override permission_holder { }` | `permission`, `except` |
 | `invariant <tipo> { }` | depende do tipo, abaixo |
@@ -582,7 +582,7 @@ Os títulos começam na primeira coluna e as linhas abaixo são recuadas.
 | `principal <id>`, `relation <nome>`, `anyone` | as linhas `allow` e `deny` |
 | `catalog` | `kinds`, `broad`, depois cada permissão como em rules, sem a palavra `permission` |
 | `relations` | `doc#viewer = this \| owner`, uma por linha |
-| `tuples` | `doc:d1#owner@user:bob`, uma por linha |
+| `tuples` | `doc:d1#owner@user:bob [with k = v] [when <condição>] [until <data>]`, uma por linha |
 | `engine` | `strategy`, `depth` e `override ...` |
 | `governance` | as palavras de invariante, como em rules sem `always` |
 
@@ -942,3 +942,14 @@ grant g-read {
   target = doc
 }
 ```
+
+Uma tupla pode levar `with <nome> = <valor>, ...` (valores guardados na tupla), `when <condição>` e `until <data>`, em qualquer ordem e uma vez cada, depois do sujeito. A condição é a linguagem do `when` de um grant e lê os valores guardados como `tuple.<nome>`:
+
+```strig
+tuples {
+  doc:d2#viewer@user:ana with min = 2 when subject.clearance >= tuple.min until 2026-12-31
+  doc:d3#viewer@user:bob when env.region == "br"
+}
+```
+
+Uma tupla cuja condição é falsa ou não pode ser avaliada, ou cuja data passou, não vale. Uma tupla é o seu `objeto#relação@sujeito`: uma segunda linha para o mesmo trio é um erro.

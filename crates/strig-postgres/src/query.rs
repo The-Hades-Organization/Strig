@@ -213,6 +213,9 @@ impl PgTables {
                 subject_kind text NOT NULL, \
                 subject_id text NOT NULL, \
                 subject_relation text NOT NULL DEFAULT '', \
+                caveat jsonb, \
+                expires_at bigint, \
+                CHECK (expires_at IS NOT DISTINCT FROM (caveat->>'expiresAt')::bigint), \
                 PRIMARY KEY (object_kind, object_id, relation, subject_kind, subject_id, subject_relation));\
             CREATE INDEX IF NOT EXISTS {tk} ON {tuples} (object_kind);",
             gp = index(&self.grants, "permission_idx"),
@@ -262,7 +265,8 @@ impl PgTables {
         Ok(())
     }
 
-    /// Writes a tuple (a repeated one is left as it is).
+    /// Writes a tuple. A tuple is its object, relation and subject: writing one that is there again
+    /// replaces its condition and expiry (and drops them when the new one has none).
     ///
     /// # Errors
     ///
@@ -270,9 +274,16 @@ impl PgTables {
     /// [`PgQueryError::Database`] when the statement fails.
     pub async fn put_tuple<C: GenericClient>(&self, client: &C, tuple: &Tuple) -> Result<(), PgQueryError> {
         let (subject, set_relation) = tuple_subject_columns(tuple)?;
+        let caveat = (!tuple.caveat.is_empty())
+            .then(|| serde_json::to_string(&tuple.caveat))
+            .transpose()
+            .map_err(PgQueryError::Decode)?;
+        let expires_at = tuple.caveat.expires_at.map(|at| at as i64);
         let sql = format!(
-            "INSERT INTO {} (object_kind, object_id, relation, subject_kind, subject_id, subject_relation) \
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+            "INSERT INTO {} (object_kind, object_id, relation, subject_kind, subject_id, subject_relation, \
+             caveat, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8) \
+             ON CONFLICT (object_kind, object_id, relation, subject_kind, subject_id, subject_relation) \
+             DO UPDATE SET caveat = EXCLUDED.caveat, expires_at = EXCLUDED.expires_at",
             self.qualified(&self.tuples)
         );
         client
@@ -285,6 +296,8 @@ impl PgTables {
                     &subject.kind,
                     &subject.id,
                     &set_relation,
+                    &caveat,
+                    &expires_at,
                 ],
             )
             .await?;
@@ -438,6 +451,38 @@ impl PgTables {
         Ok(row.is_some())
     }
 
+    /// The tuple as stored, with its condition and expiry, or `None` when the table has no tuple
+    /// with this object, relation and subject. What `tuple` carries besides that identity is ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`PgQueryError::EmptyUsersetRelation`] for a userset with an empty relation,
+    /// [`PgQueryError::Database`] when the statement fails, [`PgQueryError::Decode`] when the stored
+    /// condition does not decode.
+    pub async fn stored_tuple<C: GenericClient>(
+        &self,
+        client: &C,
+        tuple: &Tuple,
+    ) -> Result<Option<Tuple>, PgQueryError> {
+        let (subject, set_relation) = tuple_subject_columns(tuple)?;
+        let found = self
+            .tuples_where(
+                client,
+                "object_kind = $1 AND object_id = $2 AND relation = $3 AND subject_kind = $4 \
+                 AND subject_id = $5 AND subject_relation = $6",
+                &[
+                    &tuple.object.kind,
+                    &tuple.object.id,
+                    &tuple.relation,
+                    &subject.kind,
+                    &subject.id,
+                    &set_relation,
+                ],
+            )
+            .await?;
+        Ok(found.into_iter().next())
+    }
+
     /// Deletes a grant and returns it, or `None` if there was none.
     ///
     /// # Errors
@@ -525,25 +570,29 @@ impl PgTables {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Tuple>, PgQueryError> {
         let sql = format!(
-            "SELECT object_kind, object_id, relation, subject_kind, subject_id, subject_relation \
+            "SELECT object_kind, object_id, relation, subject_kind, subject_id, subject_relation, caveat::text \
              FROM {} WHERE {condition} ORDER BY object_kind, object_id, relation, subject_kind, subject_id, \
              subject_relation",
             self.qualified(&self.tuples)
         );
         let rows = client.query(&sql, params).await?;
-        Ok(rows
-            .iter()
+        rows.iter()
             .map(|row| {
                 let object = ObjectRef::new(row.get::<_, String>(0), row.get::<_, String>(1));
                 let subject = ObjectRef::new(row.get::<_, String>(3), row.get::<_, String>(4));
                 let set_relation: String = row.get(5);
-                if set_relation.is_empty() {
+                let mut tuple = if set_relation.is_empty() {
                     Tuple::new(object, row.get::<_, String>(2), subject)
                 } else {
                     Tuple::userset(object, row.get::<_, String>(2), subject, set_relation)
+                };
+                // A caveat that does not decode is an error, never a tuple without its condition.
+                if let Some(text) = row.get::<_, Option<String>>(6) {
+                    tuple.caveat = serde_json::from_str(&text).map_err(PgQueryError::Decode)?;
                 }
+                Ok(tuple)
             })
-            .collect())
+            .collect()
     }
 }
 

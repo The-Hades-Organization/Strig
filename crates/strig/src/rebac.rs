@@ -1,9 +1,15 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::resource::ObjectRef;
+use crate::attr::{Attributes, Value};
+use crate::condition::{Condition, ConditionRegistry, EvalContext};
+use crate::resource::{ObjectRef, Resource};
+use crate::subject::Subject;
+use std::hash::{Hash, Hasher};
+use std::sync::LazyLock;
 
 /// Wildcard id: the tuple `document:42#viewer@user:*` holds for every subject of kind `user`.
 pub const WILDCARD: &str = "*";
@@ -27,13 +33,176 @@ impl fmt::Display for TupleSubject {
     }
 }
 
-/// Relation fact: `object#relation@subject`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Condition and expiry of a tuple.
+///
+/// The condition is the same [`Condition`] that guards a grant. It reads the request through
+/// `subject.`, `resource.` and `env.`, and the parameters stored with the tuple through `tuple.`:
+/// `tuple.clearance >= resource.level`. A tuple whose condition is false, whose expiry has passed or
+/// whose condition cannot be evaluated (a missing attribute, no decision instant) is not in force.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TupleCaveat {
+    /// The condition, if any. `None` means the tuple holds unconditionally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<Condition>,
+    /// Values stored with the tuple, read by the condition as `tuple.<name>`.
+    #[serde(default, skip_serializing_if = "Attributes::is_empty")]
+    pub params: Attributes,
+    /// Instant, in milliseconds since the Unix epoch, at which the tuple stops holding (exclusive).
+    #[serde(
+        default,
+        rename = "expiresAt",
+        alias = "expires_at",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expires_at: Option<u64>,
+}
+
+impl TupleCaveat {
+    /// True when the tuple has neither a condition nor an expiry: it holds as a plain tuple.
+    pub fn is_empty(&self) -> bool {
+        self.condition.is_none() && self.expires_at.is_none()
+    }
+
+    /// Is the tuple in force for this decision? Three answers: it holds, it does not (the condition
+    /// is false or the expiry has passed), or it cannot be told.
+    pub fn standing(&self, ctx: &CaveatContext<'_>) -> Standing {
+        let mut undecided: Option<String> = None;
+        if let Some(expires_at) = self.expires_at {
+            match ctx.now {
+                Some(now) if now >= expires_at => return Standing::Lapsed,
+                Some(_) => {}
+                None => undecided = Some("a tuple with an expiry needs the instant of the decision".to_string()),
+            }
+        }
+        if let Some(condition) = &self.condition {
+            let eval = EvalContext::new(
+                ctx.subject.unwrap_or(&ANONYMOUS),
+                ctx.resource.unwrap_or(&NOWHERE),
+                ctx.env,
+            )
+            .with_tuple(&self.params);
+            match condition.evaluate_at(&eval, ctx.conditions, ctx.now) {
+                Ok(true) => {}
+                Ok(false) => return Standing::Lapsed,
+                Err(error) => undecided = Some(undecided.unwrap_or_else(|| error.to_string())),
+            }
+        }
+        match undecided {
+            Some(why) => Standing::Unknown(why),
+            None => Standing::Holds,
+        }
+    }
+}
+
+/// Whether a tuple is in force for a decision (see [`TupleCaveat::standing`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Standing {
+    Holds,
+    /// Definitely not in force: the condition is false or the expiry has passed.
+    Lapsed,
+    /// Cannot be told: the condition failed to evaluate, or the instant is missing. Where the tuple
+    /// grants, this reads as not in force; where it subtracts (`but not`), the check fails closed.
+    Unknown(String),
+}
+
+static ANONYMOUS: LazyLock<Subject> = LazyLock::new(Subject::anonymous);
+static NOWHERE: LazyLock<Resource> = LazyLock::new(|| Resource::new("", ""));
+static NO_CONDITIONS: LazyLock<ConditionRegistry> = LazyLock::new(ConditionRegistry::new);
+static NO_ATTRIBUTES: Attributes = Attributes::new();
+
+/// What the conditions and expiries of tuples read while a relation is checked: the request
+/// (subject, resource, environment), the registry of custom condition functions and the instant.
+/// Whatever is missing makes a condition that reads it unresolved, never true.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct CaveatContext<'a> {
+    pub subject: Option<&'a Subject>,
+    pub resource: Option<&'a Resource>,
+    pub env: &'a Attributes,
+    pub conditions: &'a ConditionRegistry,
+    /// Instant of the decision, in milliseconds since the Unix epoch.
+    pub now: Option<u64>,
+    /// Where the check writes why a tuple was left out as not in force, for `explain`.
+    notes: Option<&'a RefCell<Vec<String>>>,
+}
+
+impl<'a> CaveatContext<'a> {
+    /// No request and no instant: a tuple with a condition or an expiry is unresolved.
+    pub fn none() -> CaveatContext<'static> {
+        CaveatContext {
+            subject: None,
+            resource: None,
+            env: &NO_ATTRIBUTES,
+            conditions: &NO_CONDITIONS,
+            now: None,
+            notes: None,
+        }
+    }
+
+    pub fn new(conditions: &'a ConditionRegistry) -> Self {
+        Self {
+            subject: None,
+            resource: None,
+            env: &NO_ATTRIBUTES,
+            conditions,
+            now: None,
+            notes: None,
+        }
+    }
+
+    /// Collects why each tuple left out of the check was not in force.
+    pub fn with_notes(mut self, notes: &'a RefCell<Vec<String>>) -> Self {
+        self.notes = Some(notes);
+        self
+    }
+
+    pub fn with_subject(mut self, subject: &'a Subject) -> Self {
+        self.subject = Some(subject);
+        self
+    }
+
+    pub fn with_resource(mut self, resource: &'a Resource) -> Self {
+        self.resource = Some(resource);
+        self
+    }
+
+    pub fn with_env(mut self, env: &'a Attributes) -> Self {
+        self.env = env;
+        self
+    }
+
+    pub fn at(mut self, now: Option<u64>) -> Self {
+        self.now = now;
+        self
+    }
+}
+
+/// Relation fact: `object#relation@subject`, with an optional condition and expiry.
+///
+/// Two tuples are the same fact when object, relation and subject agree (that is what a store keys
+/// on, and what [`Hash`] reads); writing the same fact again replaces its condition and expiry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Tuple {
     pub object: ObjectRef,
     pub relation: String,
     pub subject: TupleSubject,
+    #[serde(flatten)]
+    pub caveat: TupleCaveat,
+}
+
+// Equality compares the caveat too, so `Eq` rests on `Value` (a float that is NaN is not equal to
+// itself); the hash reads only the fact, which equal tuples share.
+impl Eq for Tuple {}
+
+impl Hash for Tuple {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.object.hash(state);
+        self.relation.hash(state);
+        self.subject.hash(state);
+    }
 }
 
 impl fmt::Display for Tuple {
@@ -48,6 +217,7 @@ impl Tuple {
             object,
             relation: relation.into(),
             subject: TupleSubject::Object(subject),
+            caveat: TupleCaveat::default(),
         }
     }
 
@@ -61,7 +231,26 @@ impl Tuple {
             object,
             relation: relation.into(),
             subject: TupleSubject::Userset(set, set_relation.into()),
+            caveat: TupleCaveat::default(),
         }
+    }
+
+    /// Guards the tuple with `condition` (read it with `tuple.<name>` for the stored parameters).
+    pub fn when(mut self, condition: Condition) -> Self {
+        self.caveat.condition = Some(condition);
+        self
+    }
+
+    /// Stores a parameter the condition reads as `tuple.<name>`.
+    pub fn with_param(mut self, name: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.caveat.params.insert(name.into(), value.into());
+        self
+    }
+
+    /// The tuple stops holding at `at`, in milliseconds since the Unix epoch (exclusive).
+    pub fn expires_at(mut self, at: u64) -> Self {
+        self.caveat.expires_at = Some(at);
+        self
     }
 }
 
@@ -90,6 +279,26 @@ pub trait TupleStore {
     ) -> Result<(), TupleStoreError> {
         self.visit(object, relation, visitor);
         Ok(())
+    }
+
+    /// Like [`TupleStore::try_visit`], with the condition and expiry each tuple was written with
+    /// (`None` for a tuple that has neither). The relation checks of the engine call this one and
+    /// leave out a tuple that is not in force (see [`TupleCaveat::standing`]).
+    ///
+    /// A store that keeps conditions or expiries must override this: the default hands every tuple
+    /// over as unconditional, which is right only for a store that cannot hold a caveat. A wrapper
+    /// must forward it, or the caveats it wraps stop applying.
+    ///
+    /// # Errors
+    ///
+    /// [`TupleStoreError`] when the answer is unknown. The visitor may already have seen some tuples.
+    fn try_visit_guarded(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject, Option<&TupleCaveat>),
+    ) -> Result<(), TupleStoreError> {
+        self.try_visit(object, relation, &mut |subject| visitor(subject, None))
     }
 }
 
@@ -121,6 +330,15 @@ impl<T: TupleStore + ?Sized> TupleStore for &T {
         visitor: &mut dyn FnMut(&TupleSubject),
     ) -> Result<(), TupleStoreError> {
         (**self).try_visit(object, relation, visitor)
+    }
+
+    fn try_visit_guarded(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject, Option<&TupleCaveat>),
+    ) -> Result<(), TupleStoreError> {
+        (**self).try_visit_guarded(object, relation, visitor)
     }
 }
 
@@ -157,7 +375,7 @@ pub struct InMemoryTuples {
 /// The subjects of one `(object, relation)`: in insertion order, with a set for the membership test.
 #[derive(Debug, Clone, Default)]
 struct Subjects {
-    list: Vec<TupleSubject>,
+    list: Vec<(TupleSubject, TupleCaveat)>,
     seen: HashSet<TupleSubject>,
 }
 
@@ -166,13 +384,17 @@ impl InMemoryTuples {
         Self::default()
     }
 
-    /// Returns `false` if the tuple already existed.
+    /// Returns `false` if the tuple already existed. Writing a tuple that exists replaces its
+    /// condition and expiry (the fact is `object#relation@subject`; the caveat is what it carries).
     pub fn insert(&mut self, tuple: Tuple) -> bool {
         let entry = self.map.entry((tuple.object, tuple.relation)).or_default();
         if !entry.seen.insert(tuple.subject.clone()) {
+            if let Some(slot) = entry.list.iter_mut().find(|(s, _)| s == &tuple.subject) {
+                slot.1 = tuple.caveat;
+            }
             return false;
         }
-        entry.list.push(tuple.subject);
+        entry.list.push((tuple.subject, tuple.caveat));
         true
     }
 
@@ -184,7 +406,7 @@ impl InMemoryTuples {
         if !entry.seen.remove(&tuple.subject) {
             return false;
         }
-        entry.list.retain(|s| s != &tuple.subject);
+        entry.list.retain(|(s, _)| s != &tuple.subject);
         true
     }
 
@@ -210,10 +432,24 @@ impl FromIterator<Tuple> for InMemoryTuples {
 impl TupleStore for InMemoryTuples {
     fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject)) {
         if let Some(subjects) = self.map.get(&(object.clone(), relation.to_string())) {
-            for subject in &subjects.list {
+            for (subject, _) in &subjects.list {
                 visitor(subject);
             }
         }
+    }
+
+    fn try_visit_guarded(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject, Option<&TupleCaveat>),
+    ) -> Result<(), TupleStoreError> {
+        if let Some(subjects) = self.map.get(&(object.clone(), relation.to_string())) {
+            for (subject, caveat) in &subjects.list {
+                visitor(subject, (!caveat.is_empty()).then_some(caveat));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -227,7 +463,7 @@ impl TupleIndex for InMemoryTuples {
     fn visit_subjects(&self, object: &ObjectRef, visitor: &mut dyn FnMut(&str, &TupleSubject)) {
         for ((o, relation), subjects) in &self.map {
             if o == object {
-                subjects.list.iter().for_each(|s| visitor(relation, s));
+                subjects.list.iter().for_each(|(s, _)| visitor(relation, s));
             }
         }
     }
@@ -310,6 +546,10 @@ pub enum RebacError {
     /// The tuple store could not answer ([`TupleStore::try_visit`]); the check is undecided.
     #[error("repositório de tuplas indisponível: {0}")]
     Unavailable(String),
+    /// A tuple that subtracts (`but not`) has a condition or expiry that cannot be evaluated, so
+    /// what it removes is unknown. It never reads as "removes nothing".
+    #[error("tupla com condição ou expiração indecidível sob uma exclusão: {0}")]
+    Undecided(String),
 }
 
 /// Default of the most `(object, relation)` nodes one [`RelationSchema::check`] may evaluate.
@@ -361,16 +601,44 @@ impl RelationSchema {
         max_depth: usize,
         max_nodes: usize,
     ) -> Result<bool, RebacError> {
+        self.check_with(
+            store,
+            object,
+            relation,
+            subject,
+            max_depth,
+            max_nodes,
+            &CaveatContext::none(),
+        )
+    }
+
+    /// Like [`RelationSchema::check_bounded`], with what the conditions and expiries of tuples read
+    /// (see [`CaveatContext`]). A tuple that is not in force is left out; one whose condition cannot
+    /// be evaluated is left out too, and when it sits under a `but not` the check ends with
+    /// [`RebacError::Undecided`] instead of reading it as absent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_with(
+        &self,
+        store: &dyn TupleStore,
+        object: &ObjectRef,
+        relation: &str,
+        subject: &ObjectRef,
+        max_depth: usize,
+        max_nodes: usize,
+        caveats: &CaveatContext<'_>,
+    ) -> Result<bool, RebacError> {
         Checker {
             schema: self,
             store,
             subject,
+            caveats,
             max_depth,
             max_nodes,
             nodes: 0,
             visiting: HashMap::new(),
             memo: HashMap::new(),
             low: usize::MAX,
+            unresolved: None,
         }
         .relation(object, relation, 0)
     }
@@ -402,6 +670,31 @@ impl RelationSchema {
         max_depth: usize,
         max_nodes: usize,
     ) -> (BTreeSet<ObjectRef>, BTreeSet<ObjectRef>) {
+        self.objects_with_in(
+            index,
+            kind,
+            relation,
+            subject,
+            max_depth,
+            max_nodes,
+            &CaveatContext::none(),
+        )
+    }
+
+    /// Like [`RelationSchema::objects_with_bounded`], with what the conditions and expiries of
+    /// tuples read (see [`CaveatContext`]). An object whose derivation ends undecided is reported
+    /// in the second list.
+    #[allow(clippy::too_many_arguments)]
+    pub fn objects_with_in(
+        &self,
+        index: &dyn TupleIndex,
+        kind: &str,
+        relation: &str,
+        subject: &ObjectRef,
+        max_depth: usize,
+        max_nodes: usize,
+        caveats: &CaveatContext<'_>,
+    ) -> (BTreeSet<ObjectRef>, BTreeSet<ObjectRef>) {
         let mut candidates = BTreeSet::new();
         index.visit_objects(kind, &mut |o| {
             candidates.insert(o.clone());
@@ -409,7 +702,7 @@ impl RelationSchema {
         let mut holds = BTreeSet::new();
         let mut failed = BTreeSet::new();
         for object in candidates {
-            match self.check_bounded(index, &object, relation, subject, max_depth, max_nodes) {
+            match self.check_with(index, &object, relation, subject, max_depth, max_nodes, caveats) {
                 Ok(true) => {
                     holds.insert(object);
                 }
@@ -439,7 +732,29 @@ impl RelationSchema {
         relation: &str,
         max_depth: usize,
     ) -> Result<Vec<TupleSubject>, RebacError> {
-        let mut out = Collected::default();
+        self.subjects_of_in(index, object, relation, max_depth, &CaveatContext::none())
+    }
+
+    /// Like [`RelationSchema::subjects_of`], leaving out the tuples that are known not to be in
+    /// force (an expiry that has passed at `caveats.now`, a condition that is false). A tuple whose
+    /// condition cannot be evaluated stays: the answer lists who *may* hold the relation.
+    ///
+    /// # Errors
+    ///
+    /// [`RebacError::DepthExceeded`] when the derivation is deeper than `max_depth`.
+    pub fn subjects_of_in(
+        &self,
+        index: &dyn TupleIndex,
+        object: &ObjectRef,
+        relation: &str,
+        max_depth: usize,
+        caveats: &CaveatContext<'_>,
+    ) -> Result<Vec<TupleSubject>, RebacError> {
+        let mut out = Collected {
+            caveats,
+            list: Vec::new(),
+            seen: HashSet::new(),
+        };
         let mut visiting = HashSet::new();
         self.collect_subjects(index, object, relation, 0, max_depth, &mut visiting, &mut out)?;
         Ok(out.list)
@@ -454,7 +769,7 @@ impl RelationSchema {
         depth: usize,
         max_depth: usize,
         visiting: &mut HashSet<(ObjectRef, String)>,
-        out: &mut Collected,
+        out: &mut Collected<'_>,
     ) -> Result<(), RebacError> {
         if depth > max_depth {
             return Err(RebacError::DepthExceeded(max_depth));
@@ -487,23 +802,34 @@ impl RelationSchema {
         depth: usize,
         max_depth: usize,
         visiting: &mut HashSet<(ObjectRef, String)>,
-        out: &mut Collected,
+        out: &mut Collected<'_>,
     ) -> Result<(), RebacError> {
         match rewrite {
-            Rewrite::This => index
-                .try_visit(object, relation, &mut |s| {
-                    if out.seen.insert(s.clone()) {
-                        out.list.push(s.clone());
-                    }
-                })
-                .map_err(|error| RebacError::Unavailable(error.message)),
+            Rewrite::This => {
+                let caveats = out.caveats;
+                index
+                    .try_visit_guarded(object, relation, &mut |s, caveat| {
+                        if caveat.is_some_and(|c| c.standing(caveats) == Standing::Lapsed) {
+                            return;
+                        }
+                        if out.seen.insert(s.clone()) {
+                            out.list.push(s.clone());
+                        }
+                    })
+                    .map_err(|error| RebacError::Unavailable(error.message))
+            }
             Rewrite::Computed { relation: other } => {
                 self.collect_subjects(index, object, other, depth + 1, max_depth, visiting, out)
             }
             Rewrite::TupleToUserset { tupleset, computed } => {
                 let mut parents = Vec::new();
+                let caveats = out.caveats;
                 index
-                    .try_visit(object, tupleset, &mut |s| parents.push(s.clone()))
+                    .try_visit_guarded(object, tupleset, &mut |s, caveat| {
+                        if caveat.is_none_or(|c| c.standing(caveats) != Standing::Lapsed) {
+                            parents.push(s.clone());
+                        }
+                    })
                     .map_err(|error| RebacError::Unavailable(error.message))?;
                 for parent in parents {
                     let (TupleSubject::Object(p) | TupleSubject::Userset(p, _)) = parent;
@@ -525,8 +851,8 @@ impl RelationSchema {
 }
 
 /// Subjects found by a derivation, in discovery order and without repeats.
-#[derive(Default)]
-struct Collected {
+struct Collected<'a> {
+    caveats: &'a CaveatContext<'a>,
     list: Vec<TupleSubject>,
     seen: HashSet<TupleSubject>,
 }
@@ -535,6 +861,7 @@ struct Checker<'a> {
     schema: &'a RelationSchema,
     store: &'a dyn TupleStore,
     subject: &'a ObjectRef,
+    caveats: &'a CaveatContext<'a>,
     max_depth: usize,
     max_nodes: usize,
     nodes: usize,
@@ -545,6 +872,9 @@ struct Checker<'a> {
     /// The highest stack position (smallest index) of a node still being evaluated that the current
     /// evaluation ran into; `usize::MAX` for none.
     low: usize,
+    /// Why a tuple met so far could not be told in force or not. While it is set, no answer is
+    /// memoised: a later question under a `but not` must see the same doubt.
+    unresolved: Option<String>,
 }
 
 impl<'a> Checker<'a> {
@@ -568,14 +898,19 @@ impl<'a> Checker<'a> {
         let position = self.visiting.len();
         self.visiting.insert(key.clone(), position);
         let outer_low = std::mem::replace(&mut self.low, usize::MAX);
+        let outer_unresolved = self.unresolved.take();
         let schema = self.schema;
         let result = self.eval(schema.rewrite(&object.kind, relation), object, relation, depth);
         self.visiting.remove(&key);
         let own_low = self.low;
+        let doubt = self.unresolved.take();
+        let clean = doubt.is_none();
+        self.unresolved = outer_unresolved.or(doubt);
         if own_low >= position {
-            // Nothing above this node was reached, so the answer holds wherever it is asked.
-            if let Ok(answer) = result {
-                self.memo.insert(key, answer);
+            // Nothing above this node was reached, so the answer holds wherever it is asked, unless
+            // a tuple on the way could not be told in force.
+            if let (Ok(answer), true) = (result.as_ref(), clean) {
+                self.memo.insert(key, *answer);
             }
             self.low = outer_low;
         } else {
@@ -631,13 +966,20 @@ impl<'a> Checker<'a> {
                 // A cycle met while evaluating `subtract` reads as `false` there, which would let
                 // `but not` subtract nothing: such a derivation has no answer, so it fails closed.
                 let outer_low = std::mem::replace(&mut self.low, usize::MAX);
+                let outer_unresolved = self.unresolved.take();
                 let subtracted = self.eval(subtract, object, relation, depth);
                 let cycle = self.low != usize::MAX;
                 self.low = outer_low.min(self.low);
+                let doubt = self.unresolved.take();
+                self.unresolved = outer_unresolved.or(doubt.clone());
+                // Likewise a tuple of `subtract` that cannot be told in force: not "subtracts nothing".
                 match subtracted? {
                     true => Ok(false),
                     false if cycle => Err(RebacError::Cycle),
-                    false => Ok(true),
+                    false => match doubt {
+                        Some(why) => Err(RebacError::Undecided(why)),
+                        None => Ok(true),
+                    },
                 }
             }
         }
@@ -662,11 +1004,36 @@ impl<'a> Checker<'a> {
         Ok(false)
     }
 
-    fn subjects(&self, object: &ObjectRef, relation: &str) -> Result<Vec<TupleSubject>, RebacError> {
+    /// The subjects of `(object, relation)` whose tuples are in force. A tuple that cannot be told
+    /// in force is left out and remembered in `unresolved`.
+    fn subjects(&mut self, object: &ObjectRef, relation: &str) -> Result<Vec<TupleSubject>, RebacError> {
         let mut out = Vec::new();
+        let mut doubt: Option<String> = None;
+        let caveats = self.caveats;
         self.store
-            .try_visit(object, relation, &mut |s| out.push(s.clone()))
+            .try_visit_guarded(object, relation, &mut |subject, caveat| match caveat
+                .map_or(Standing::Holds, |c| c.standing(caveats))
+            {
+                Standing::Holds => out.push(subject.clone()),
+                Standing::Lapsed => {
+                    if let Some(notes) = caveats.notes {
+                        let why = match (caveat.and_then(|c| c.expires_at), caveats.now) {
+                            (Some(at), Some(now)) if now >= at => format!("expired at {at}"),
+                            _ => "its condition is false".to_string(),
+                        };
+                        notes
+                            .borrow_mut()
+                            .push(format!("tuple {object}#{relation}@{subject} is not in force: {why}"));
+                    }
+                }
+                Standing::Unknown(why) => {
+                    doubt.get_or_insert(why);
+                }
+            })
             .map_err(|error| RebacError::Unavailable(error.message))?;
+        if doubt.is_some() && self.unresolved.is_none() {
+            self.unresolved = doubt;
+        }
         Ok(out)
     }
 }
