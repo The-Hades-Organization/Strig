@@ -6,7 +6,7 @@ chamada de linguagem de políticas ou DSL. Ela exige a feature `dsl` do `strig`;
 também `dsl-fs`.
 
 ```toml
-strig = { version = "0.10", features = ["dsl", "dsl-fs"] }
+strig = { version = "1.0", features = ["dsl", "dsl-fs"] }
 ```
 
 Ler o texto produz uma `Policy`, o mesmo valor que você montaria em código.
@@ -362,11 +362,11 @@ Códigos de saída: `0` tudo passou, `1` caso falhou ou deu erro, `2` política,
 diretório não tem arquivo de teste. No GitHub Actions:
 
 ```yaml
-- uses: The-Hades-Organization/Strig/.github/actions/strig-test@v0.10.0
+- uses: The-Hades-Organization/Strig/.github/actions/strig-test@v1.0.0
   with:
     path: policies
     junit: test-results/strig.xml
-    version: 0.10.0   # fixe a versão do strig-cli
+    version: 1.0.0   # fixe a versão do strig-cli
 ```
 
 Em JavaScript, `strig.runTests(policy, tests)` roda o mesmo runner sobre um documento de política e arquivos de teste
@@ -380,8 +380,8 @@ não compila.
 
 ```toml
 [dependencies]
-strig = { version = "0.10", features = ["dsl"] }
-strig-macros = "0.10"
+strig = { version = "1.0", features = ["dsl"] }
+strig-macros = "1.0"
 ```
 
 ```rust

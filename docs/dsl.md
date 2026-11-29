@@ -5,7 +5,7 @@ or load it from JSON, and you can also write it as text. This guide covers the t
 or DSL. It needs the `dsl` feature of `strig`; reading and writing files needs `dsl-fs` as well.
 
 ```toml
-strig = { version = "0.10", features = ["dsl", "dsl-fs"] }
+strig = { version = "1.0", features = ["dsl", "dsl-fs"] }
 ```
 
 Parsing the text produces a `Policy`, the same value you would build in code.
@@ -363,11 +363,11 @@ Exit codes: `0` all passed, `1` a case failed or errored, `2` the policy, a test
 directory has no test file. In GitHub Actions:
 
 ```yaml
-- uses: The-Hades-Organization/Strig/.github/actions/strig-test@v0.10.0
+- uses: The-Hades-Organization/Strig/.github/actions/strig-test@v1.0.0
   with:
     path: policies
     junit: test-results/strig.xml
-    version: 0.10.0   # pin the strig-cli version
+    version: 1.0.0   # pin the strig-cli version
 ```
 
 In JavaScript, `strig.runTests(policy, tests)` runs the same runner over a policy document and test files (objects or
@@ -381,8 +381,8 @@ build.
 
 ```toml
 [dependencies]
-strig = { version = "0.10", features = ["dsl"] }
-strig-macros = "0.10"
+strig = { version = "1.0", features = ["dsl"] }
+strig-macros = "1.0"
 ```
 
 ```rust

@@ -43,12 +43,5 @@ if [ -s "${TMPDIR:-/tmp}/doc-versions.$$" ]; then
 fi
 rm -f "${TMPDIR:-/tmp}/doc-versions.$$"
 
-# A document must not announce a release that does not exist yet as installable.
-# shellcheck disable=SC2086
-if grep -nHE 'strig[a-z-]* *= *(\{ *version *= *)?"1\.0|strig@1\.0|<version>1\.0\.0</version>|bindings/go@v1\.0' $files; then
-  echo "a snippet cites 1.0 but the workspace is at $version" >&2
-  status=1
-fi
-
 if [ "$status" -eq 0 ]; then echo "doc versions match the workspace ($version)"; fi
 exit "$status"
