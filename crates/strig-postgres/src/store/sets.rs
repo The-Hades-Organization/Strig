@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use strig::{Grant, ObjectRef, Tuple, TupleSubject};
+use strig::{Grant, ObjectRef, Tuple, TupleCaveat, TupleSubject};
 
 /// Grants per chunk when a set is built; a chunk that grows past twice this splits.
 const CHUNK: usize = 512;
@@ -107,7 +107,7 @@ const SHARDS: usize = 1024;
 
 #[derive(Clone, Default)]
 struct TupleShard {
-    subjects: HashMap<(ObjectRef, String), Vec<TupleSubject>>,
+    subjects: HashMap<(ObjectRef, String), Vec<(TupleSubject, TupleCaveat)>>,
     objects: HashMap<String, Vec<ObjectRef>>,
     written: HashMap<ObjectRef, Vec<(String, TupleSubject)>>,
 }
@@ -126,16 +126,19 @@ impl TupleShard {
         self.subjects
             .entry((tuple.object, tuple.relation))
             .or_default()
-            .push(tuple.subject);
+            .push((tuple.subject, tuple.caveat));
     }
 
+    /// Writes a tuple. The identity is (object, relation, subject): one already there keeps its
+    /// place and takes the new condition and expiry, as the row of the table does.
     fn insert(&mut self, tuple: Tuple) {
         let held = self
             .subjects
-            .get(&(tuple.object.clone(), tuple.relation.clone()))
-            .is_some_and(|subjects| subjects.contains(&tuple.subject));
-        if !held {
-            self.push(tuple);
+            .get_mut(&(tuple.object.clone(), tuple.relation.clone()))
+            .and_then(|subjects| subjects.iter_mut().find(|(subject, _)| subject == &tuple.subject));
+        match held {
+            Some((_, caveat)) => *caveat = tuple.caveat,
+            None => self.push(tuple),
         }
     }
 
@@ -144,7 +147,7 @@ impl TupleShard {
         let Some(subjects) = self.subjects.get_mut(&key) else {
             return;
         };
-        let Some(position) = subjects.iter().position(|subject| subject == &tuple.subject) else {
+        let Some(position) = subjects.iter().position(|(subject, _)| subject == &tuple.subject) else {
             return;
         };
         subjects.remove(position);
@@ -203,7 +206,7 @@ impl TupleSet {
         }
     }
 
-    pub(crate) fn subjects(&self, object: &ObjectRef, relation: &str) -> Option<&Vec<TupleSubject>> {
+    pub(crate) fn subjects(&self, object: &ObjectRef, relation: &str) -> Option<&Vec<(TupleSubject, TupleCaveat)>> {
         self.shards[shard_of(object)]
             .subjects
             .get(&(object.clone(), relation.to_string()))
@@ -220,8 +223,8 @@ impl TupleSet {
         self.shards[shard_of(object)].written.get(object)
     }
 
-    /// The set with `tuple` present (`true`) or absent (`false`); either is a no-op when the set
-    /// already says so.
+    /// The set with `tuple` present (`true`) or absent (`false`). Absent is a no-op when the tuple
+    /// is not there; present when it is there replaces its condition and expiry.
     #[must_use]
     pub(crate) fn with_presence(&self, tuple: &Tuple, present: bool) -> Self {
         let at = shard_of(&tuple.object);
@@ -307,5 +310,28 @@ mod tests {
         assert_eq!(empty.objects_of("doc").count(), 0);
         assert!(empty.written(&doc).is_none());
         assert_eq!(set.subjects(&doc, "viewer").map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn writing_a_tuple_again_replaces_its_caveat_and_never_duplicates_it() {
+        let doc = ObjectRef::new("doc", "d1");
+        let plain = Tuple::new(doc.clone(), "viewer", ObjectRef::new("user", "ana"));
+        let set = TupleSet::default().with_presence(&plain, true);
+        let later = set.with_presence(&plain.clone().expires_at(5_000).with_param("tier", 2), true);
+        let held = later.subjects(&doc, "viewer").unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].1.expires_at, Some(5_000));
+        assert_eq!(later.written(&doc).map(Vec::len), Some(1));
+        assert_eq!(later.objects_of("doc").count(), 1);
+        // the snapshot a reader took is not touched, and a plain write drops the caveat again
+        assert!(set.subjects(&doc, "viewer").unwrap()[0].1.is_empty());
+        let plain_again = later.with_presence(&plain, true);
+        assert!(plain_again.subjects(&doc, "viewer").unwrap()[0].1.is_empty());
+        assert!(
+            plain_again
+                .with_presence(&plain, false)
+                .subjects(&doc, "viewer")
+                .is_none()
+        );
     }
 }
