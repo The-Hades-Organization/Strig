@@ -762,6 +762,7 @@ fn ground_value(leaf: &Condition, registry: &ConditionRegistry) -> Option<bool> 
         subject: &subject,
         resource: &resource,
         env: &env,
+        tuple: None,
     };
     leaf.evaluate(&ctx, registry).ok()
 }

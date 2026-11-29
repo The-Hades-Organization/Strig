@@ -6,7 +6,7 @@ use crate::query::{PgQueryError, PgTables};
 use crate::quote_ident;
 
 /// Highest schema version this build of the library knows.
-pub const LATEST_VERSION: u32 = 5;
+pub const LATEST_VERSION: u32 = 6;
 
 struct Migration {
     version: u32,
@@ -33,6 +33,10 @@ const MIGRATIONS: [Migration; LATEST_VERSION as usize] = [
     Migration {
         version: 5,
         sql: recert_sql,
+    },
+    Migration {
+        version: 6,
+        sql: tuple_caveat_sql,
     },
 ];
 
@@ -103,6 +107,19 @@ fn recert_sql(tables: &PgTables) -> String {
             CHECK (opened_at = (data->>'openedAt')::bigint), \
             CHECK (revision = (data->>'revision')::bigint));\
         CREATE INDEX IF NOT EXISTS {order} ON {recert} (opened_at, id);"
+    )
+}
+
+/// Condition and expiry of a tuple: `caveat` holds the JSON the engine reads (`NULL` for a tuple
+/// without either) and `expires_at` is held to it, as the window of a grant is.
+fn tuple_caveat_sql(tables: &PgTables) -> String {
+    let tuples = tables.qualified(&tables.tuples);
+    let check = quote_ident(&format!("{}_caveat_expiry_check", tables.tuples));
+    format!(
+        "ALTER TABLE {tuples} ADD COLUMN IF NOT EXISTS caveat jsonb, ADD COLUMN IF NOT EXISTS expires_at bigint;\
+        ALTER TABLE {tuples} DROP CONSTRAINT IF EXISTS {check};\
+        ALTER TABLE {tuples} ADD CONSTRAINT {check} \
+            CHECK (expires_at IS NOT DISTINCT FROM (caveat->>'expiresAt')::bigint);"
     )
 }
 
