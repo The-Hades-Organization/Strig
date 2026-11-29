@@ -3,6 +3,7 @@ import init, { initSync } from '../wasm/strig.js';
 import * as glue from '../wasm/strig.js';
 import { makeDsl, type DslBinding } from './dsl.js';
 import { installFastPaths } from './fast.js';
+import { withResolver } from './resolver.js';
 import { guardWasm } from './wasm-guard.js';
 import { guardText } from './well-formed.js';
 import type { Strig } from './index.js';
@@ -17,7 +18,7 @@ function build(): Strig {
   const binding = guardText(guardWasm(glue) as unknown as Binding);
   installFastPaths(binding);
   current = {
-    Engine: binding.Engine,
+    Engine: withResolver(binding.Engine),
     Context: binding.Context,
     auditEstimate: binding.auditEstimate,
     verifyAuditChain: binding.verifyAuditChain,

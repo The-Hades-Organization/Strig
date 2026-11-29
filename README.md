@@ -992,6 +992,36 @@ engine.apply({ actor, current, mutation, invariants: [{ kind: 'custom', name: 'e
 - **No re-entry.** A callback that calls the engine, or changes another `Context`, gets `REENTRANT_CALL`; changing the `Context` under decision is refused by the runtime. Read what you need before the call and keep it in the closure.
 - A custom override is opaque to listings (`list`), like any override that does not describe its reach: the resources it might decide on stay as residue, never as allowed.
 
+### Resolving the resource path and the subject roles in the engine
+
+A request has to say where the resource sits (`resource.path`) and which roles the subject holds (`subject.roles`). Instead of building both on every call, register how to get them once, in `hooks.resolver`; `check`, `checkMany`, `decide`, `explain` and `list` (and their `*Async` twins) fill in what the request leaves out. It works the same on the native and the Wasm backend, and it is optional.
+
+```ts
+const engine = new Engine(spec, {
+  resolver: {
+    // `{ kind: 'document', id: 'd1' }` -> the whole path, most specific first, starting at that same step.
+    resourcePath: (resource) => paths.get(resource), // sync, or async with the *Async methods
+    // `{ kind: 'user', id: 'ana' }` -> role names or full assignments.
+    subjectRoles: (subject) => roles.get(subject.id),
+    timeoutMs: 2000, // longest wait of an async resolver (5000 by default)
+    unknown: 'warn', // 'warn' (default), 'error' or 'ignore': see below
+    onWarning: ({ kind, name }) => log.warn(`not in the catalog: ${kind} ${name}`),
+  },
+});
+
+await engine.checkAsync(context, {
+  subject: { kind: 'user', id: 'ana' },            // no `roles`: asked of subjectRoles
+  permission: 'document.view',
+  resource: { path: [{ kind: 'document', id: 'd1' }] }, // one step: asked of resourcePath
+});
+```
+
+- A request that carries the data is judged as before: a `resource.path` of more than one step, or a `subject.roles` array (even an empty one), is never replaced.
+- A resolver that throws, answers with the wrong shape, returns a path that does not start at the resource or, in an `*Async` call, does not answer within `timeoutMs`, denies. `check` and `checkMany` give `false`, `decide` gives a `deny` with the warning `resolver_failed`, and the calls that cannot say no (`explain`, `list`, `whyNot`, ...) throw `RESOLVER_FAILED`. A synchronous call does not wait for a Promise: use the `*Async` methods with async resolvers.
+- Each resolver runs once per distinct subject and resource in a `checkMany`.
+- A resource kind, a role or a permission that the catalog does not declare is reported once to `onWarning` (or `console.warn`); with `unknown: 'error'` the call throws `UNKNOWN_CATALOG_ENTRY`. Roles are compared only when the spec declares some.
+- `Exclusive` and `apply` call the engine directly and do not use the resolver.
+
 ### Real time on a JS backend
 
 `/server` has `Hub`, `openSession`, `sseResponse` (Fetch API: Bun.serve, Hono, Deno), `pipeSse` (Node's `http`) and three transports: `redisTransport` (node-redis and Bun's `RedisClient`), `ioredisTransport` and `pgTransport` (the `pg` package). Notices use the `strig-sync` format, so Rust and JS instances can share a channel.
