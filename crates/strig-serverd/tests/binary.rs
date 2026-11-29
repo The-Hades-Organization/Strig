@@ -581,3 +581,98 @@ fn an_otel_endpoint_without_the_feature_is_refused_at_start() {
         "the server must refuse to run without export"
     );
 }
+
+const REBAC_POLICY: &str = "language blocks\n\ntarget_kinds = [doc]\n\npermission doc.read {\n  targets = [doc]\n}\n\nrelation doc#viewer {\n  rewrite = this\n}\n\ngrant readers {\n  effect = allow\n  subject = relation viewer\n  permission = doc.read\n  target = doc\n}\n";
+
+async fn read_doc(server: &Server, contextual: Option<Value>) -> (u16, Value) {
+    let mut body = json!({"subject": {"kind": "user", "id": "ana"}, "permission": "doc.read",
+                          "resource": {"path": [{"kind": "doc", "id": "d1"}]}});
+    if let Some(tuples) = contextual {
+        body["contextualTuples"] = tuples;
+    }
+    let response = reqwest::Client::new()
+        .post(format!("{}/v1/check", server.base))
+        .bearer_auth(DECIDE_KEY)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap_or(Value::Null))
+}
+
+fn effect_of(answer: &(u16, Value)) -> &str {
+    answer.1["decision"]["effect"].as_str().unwrap_or("none")
+}
+
+/// A contextual tuple decides the request that carries it and leaves nothing in the store: the
+/// requests before and after, even once the store has been read again, are denied.
+async fn contextual_tuples_do_not_stay(server: &Server) {
+    wait_ready(server).await;
+    let viewer = json!([{"object": {"kind": "doc", "id": "d1"}, "relation": "viewer",
+                         "subject": {"object": {"kind": "user", "id": "ana"}}}]);
+    assert_eq!(effect_of(&read_doc(server, None).await), "deny");
+    assert_eq!(effect_of(&read_doc(server, Some(viewer.clone())).await), "allow");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(effect_of(&read_doc(server, None).await), "deny");
+    // Too many of them is a bad request, never an allow.
+    let many: Vec<Value> = (0..101)
+        .map(|i| {
+            json!({"object": {"kind": "doc", "id": format!("x{i}")}, "relation": "viewer",
+                        "subject": {"object": {"kind": "user", "id": "ana"}}})
+        })
+        .collect();
+    let refused = read_doc(server, Some(json!(many))).await;
+    assert_eq!(refused.0, 400);
+    assert_eq!(refused.1["error"]["code"].as_str(), Some("invalid_request"));
+}
+
+#[tokio::test]
+async fn contextual_tuples_do_not_stay_in_the_memory_store() {
+    let server = launch(
+        "ctx-memory",
+        REBAC_POLICY,
+        "[policy]\nfile = \"{dir}/policy.strig\"\n",
+        "",
+        &[],
+    );
+    contextual_tuples_do_not_stay(&server).await;
+}
+
+#[tokio::test]
+async fn contextual_tuples_do_not_stay_in_postgres() {
+    let Ok(url) = std::env::var("STRIG_PG_URL") else { return };
+    let url = fresh_database(&url, "serverd_ctx").await;
+    let server = launch(
+        "ctx-pg",
+        REBAC_POLICY,
+        "[policy]\nfile = \"{dir}/policy.strig\"\n[reload]\nwatch_secs = 1\n",
+        PG_STORE,
+        &[("STRIG_DATABASE_URL", url.clone())],
+    );
+    contextual_tuples_do_not_stay(&server).await;
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    let rows = client
+        .query_one("SELECT count(*) FROM strig_tuples", &[])
+        .await
+        .unwrap();
+    assert_eq!(rows.get::<_, i64>(0), 0, "a contextual tuple reached the table");
+}
+
+#[tokio::test]
+async fn contextual_tuples_do_not_stay_in_redis() {
+    let Ok(url) = std::env::var("STRIG_REDIS_URL") else {
+        return;
+    };
+    let server = launch(
+        "ctx-redis",
+        REBAC_POLICY,
+        "[policy]\nfile = \"{dir}/policy.strig\"\n[reload]\nwatch_secs = 1\n",
+        &format!(
+            "[store]\nkind = \"redis\"\n[store.redis]\nprefix = \"strig-serverd-ctx-{}\"\npoll_ms = 200\n",
+            std::process::id()
+        ),
+        &[("STRIG_REDIS_URL", url)],
+    );
+    contextual_tuples_do_not_stay(&server).await;
+}

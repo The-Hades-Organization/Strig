@@ -814,6 +814,8 @@ The router serves `POST /v1/check`, `/v1/check/batch`, `/v1/list`, `/v1/who` and
 
 > **The server does not authenticate and has no rate limit.** `/v1/list`, `/v1/who` and `/v1/access` tell whoever reaches the port who can do what. Bind it to a private interface (the example uses `127.0.0.1`) and put it behind a gateway or a service mesh that authenticates the caller and limits the rate, as [`API.md`](crates/strig-server/API.md) describes.
 
+**Contextual tuples on the server.** `check` (each check of a batch too), `list`, `who` and `access` take an optional `contextualTuples` array: relation tuples, with their condition and expiry, that hold for that request only. A contextual tuple with the identity of a stored one replaces it, and among contextual tuples with one identity the last wins; none is ever written to the store or seen by another request. They must come from your application's code, never from an end user's input, because one that replaces a stored tuple can lift a ban. `ServerConfig::with_max_contextual_tuples` (`limits.max_contextual_tuples` in the binary, default 100) caps them per request; past it the answer is `400 invalid_request`. The AuthZEN routes do not take them. See [`docs/server.md`](docs/server.md).
+
 The client fails closed. Only a `200` counts as an answer: a timeout, a refused connection, a `503` or an unreadable body becomes `ClientDecision::Denied` with the reason, and a circuit breaker stops calling a server that keeps failing.
 
 ```rust

@@ -252,6 +252,7 @@ pub struct LimitsSection {
     pub max_body_bytes: Option<usize>,
     pub max_batch: Option<usize>,
     pub max_resources: Option<usize>,
+    pub max_contextual_tuples: Option<usize>,
     pub default_timeout_ms: Option<u64>,
     pub max_timeout_ms: Option<u64>,
     pub max_work: Option<usize>,

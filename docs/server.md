@@ -108,7 +108,7 @@ environment variable or a file.
 `write.enabled` turns the write API on (default `false`).
 
 `limits`: `max_body_bytes`, `max_batch`, `max_resources`, `default_timeout_ms`, `max_timeout_ms`, `max_work`,
-`max_concurrent_work`, `max_revision_waiters`. Each one is the `ServerConfig` limit of the same name; unset keeps the
+`max_concurrent_work`, `max_revision_waiters`, `max_contextual_tuples`. Each one is the `ServerConfig` limit of the same name; unset keeps the
 library default.
 
 `authzen`: `enabled`, `issuer` (an `https` URL that identifies this decision point), `reasons`.
@@ -211,6 +211,29 @@ Audit records go to `audit.path` or standard output.
 Limits: the governance judge sees grants and tuples, not the roles stored in the store, so an invariant over stored
 roles is not enforced by this API. The policy itself is not written through the API; change it through a
 [reload source](#policy-reload).
+
+## Contextual tuples
+
+`POST /v1/check` (each check of a batch too), `/v1/list`, `/v1/who` and `/v1/access` take an optional `contextualTuples`
+array: relation tuples, in the same JSON as the tuples of the write API, that hold for that one request.
+
+```sh
+curl -s localhost:8080/v1/check -H 'content-type: application/json' -d '{
+  "subject": {"kind": "user", "id": "ana"}, "permission": "doc.read",
+  "resource": {"path": [{"kind": "doc", "id": "d1"}]},
+  "contextualTuples": [{"object": {"kind": "doc", "id": "d1"}, "relation": "viewer",
+                        "subject": {"object": {"kind": "user", "id": "ana"}}}]}'
+```
+
+- A contextual tuple with the identity of a stored one (object, relation, subject) replaces it, condition and expiry
+  included. Among contextual tuples with one identity the last wins.
+- They are never written to the store (memory, Postgres or Redis) and no other request sees them.
+- **Send them only from your own application code, never from an end user's input.** One that replaces a stored tuple
+  can lift a ban, and the server does not authenticate who sits behind its callers.
+- `limits.max_contextual_tuples` (default 100) caps them per request, per check in a batch. Past it, or with a tuple that
+  does not parse, the answer is `400 invalid_request`.
+- The AuthZEN routes do not take them. The `context` of an AuthZEN request becomes `env` attributes whole, so reserving
+  a key for tuples would change the meaning of requests that already use it.
 
 ## Policy reload
 
