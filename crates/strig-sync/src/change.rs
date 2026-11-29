@@ -73,6 +73,25 @@ impl Change {
         Self::new(ChangeKind::Roles, scope).for_subject(subject)
     }
 
+    /// A tuple was written or deleted. The notice scopes to the tuple's object and names the tuple
+    /// in `id`, so a receiver that keeps a snapshot applies this one tuple instead of reloading
+    /// every tuple (see [`Change::tuple`]).
+    pub fn for_tuple(tuple: &strig::Tuple) -> Self {
+        let scope = Anchor::new(tuple.object.kind.clone(), tuple.object.id.clone());
+        let mut change = Self::tuples(scope);
+        change.id = serde_json::to_string(tuple).ok();
+        change
+    }
+
+    /// The tuple a [`Change::for_tuple`] notice names; `None` for any other notice, or an `id` that
+    /// is not a tuple.
+    pub fn tuple(&self) -> Option<strig::Tuple> {
+        if self.kind != ChangeKind::Tuples {
+            return None;
+        }
+        serde_json::from_str(self.id.as_deref()?).ok()
+    }
+
     pub fn catalog() -> Self {
         Self::new(ChangeKind::Catalog, Anchor::global())
     }
@@ -156,6 +175,22 @@ mod tests {
         // A notice from an older node has no revision and still reads.
         let old = Change::from_json(r#"{"kind":"grants","scope":{"kind":"org","id":"o1"}}"#).unwrap();
         assert_eq!(old.revision, None);
+    }
+
+    #[test]
+    fn a_tuple_notice_names_the_tuple_and_reads_back() {
+        let tuple = strig::Tuple::userset(
+            strig::ObjectRef::new("doc", "d1"),
+            "viewer",
+            strig::ObjectRef::new("group", "g1"),
+            "member",
+        );
+        let change = Change::for_tuple(&tuple);
+        assert_eq!(change.scope, Anchor::new("doc", "d1"));
+        assert_eq!(Change::from_json(&change.to_json()).unwrap().tuple(), Some(tuple));
+        assert_eq!(Change::tuples(Anchor::global()).tuple(), None);
+        assert_eq!(Change::tuples(Anchor::global()).with_id("not json").tuple(), None);
+        assert_eq!(Change::grants(Anchor::global()).with_id("{}").tuple(), None);
     }
 
     #[test]

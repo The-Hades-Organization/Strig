@@ -397,6 +397,47 @@ impl PgTables {
             .collect()
     }
 
+    /// The grant with `id`, or `None` if there is none. A window is not applied.
+    ///
+    /// # Errors
+    ///
+    /// [`PgQueryError::Database`] or [`PgQueryError::Decode`].
+    pub async fn grant_by_id<C: GenericClient>(&self, client: &C, id: &str) -> Result<Option<Grant>, PgQueryError> {
+        let sql = format!("SELECT data::text FROM {} WHERE id = $1", self.qualified(&self.grants));
+        let row = client.query_opt(&sql, &[&id]).await?;
+        row.map(|row| serde_json::from_str(row.get::<_, &str>(0)).map_err(PgQueryError::from))
+            .transpose()
+    }
+
+    /// Is the tuple in the table?
+    ///
+    /// # Errors
+    ///
+    /// [`PgQueryError::EmptyUsersetRelation`] for a userset with an empty relation,
+    /// [`PgQueryError::Database`] when the statement fails.
+    pub async fn has_tuple<C: GenericClient>(&self, client: &C, tuple: &Tuple) -> Result<bool, PgQueryError> {
+        let (subject, set_relation) = tuple_subject_columns(tuple)?;
+        let sql = format!(
+            "SELECT 1 FROM {} WHERE object_kind = $1 AND object_id = $2 AND relation = $3 \
+             AND subject_kind = $4 AND subject_id = $5 AND subject_relation = $6",
+            self.qualified(&self.tuples)
+        );
+        let row = client
+            .query_opt(
+                &sql,
+                &[
+                    &tuple.object.kind,
+                    &tuple.object.id,
+                    &tuple.relation,
+                    &subject.kind,
+                    &subject.id,
+                    &set_relation,
+                ],
+            )
+            .await?;
+        Ok(row.is_some())
+    }
+
     /// Deletes a grant and returns it, or `None` if there was none.
     ///
     /// # Errors

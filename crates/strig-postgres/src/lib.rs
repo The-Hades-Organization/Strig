@@ -33,7 +33,7 @@ pub use query::PgTables;
 #[cfg(feature = "exclusive")]
 pub use store::PgExclusiveStore;
 pub use store::{
-    LATEST_VERSION, PgGrants, PgPendingStore, PgRecertStore, PgStore, PgTuples, connect, migrate, migrate_with,
+    Applied, LATEST_VERSION, PgGrants, PgPendingStore, PgRecertStore, PgStore, PgTuples, connect, migrate, migrate_with,
     schema_version,
 };
 
