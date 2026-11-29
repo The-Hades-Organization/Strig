@@ -1,4 +1,8 @@
 //! Clocks the server and the client read, injected so tests never sleep.
+//!
+//! [`SystemClock`] is the default of [`DecisionServer`](crate::DecisionServer). [`ManualClock`]
+//! makes validity windows and breaker timers testable, and [`BrokenClock`] proves the server
+//! refuses to decide without an instant.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +37,7 @@ pub struct MonotonicClock {
 }
 
 impl MonotonicClock {
+    /// A clock whose zero is now.
     pub fn new() -> Self {
         Self { start: Instant::now() }
     }
@@ -57,16 +62,19 @@ pub struct ManualClock {
 }
 
 impl ManualClock {
+    /// A clock that reads `now_ms` until it is moved.
     pub fn new(now_ms: u64) -> Self {
         Self {
             now: Arc::new(AtomicU64::new(now_ms)),
         }
     }
 
+    /// Sets the instant, forwards or backwards. Every clone sees it.
     pub fn set(&self, now_ms: u64) {
         self.now.store(now_ms, Ordering::SeqCst);
     }
 
+    /// Moves the instant forward by `by_ms` milliseconds. Every clone sees it; the sum wraps on overflow.
     pub fn advance(&self, by_ms: u64) {
         self.now.fetch_add(by_ms, Ordering::SeqCst);
     }

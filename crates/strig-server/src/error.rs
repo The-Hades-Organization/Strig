@@ -1,4 +1,8 @@
 //! The error body, with fixed codes and generic messages.
+//!
+//! Every failure of the server is an [`ApiError`] that becomes `{"error": {"code", "message"}}` with
+//! the status of its [`ErrorCode`]. Status 503 means fail closed: the request was denied, not
+//! decided. The client reads the same body back into an [`ErrorBody`].
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -79,6 +83,8 @@ impl ErrorCode {
         }
     }
 
+    /// The HTTP status the code is answered with: 400, 404, 405, 413 or 415 for a bad request, and
+    /// 503 for every fail-closed code (an unknown one included).
     pub fn status(&self) -> StatusCode {
         match self {
             ErrorCode::MalformedJson
@@ -173,21 +179,27 @@ impl<'de> Deserialize<'de> for ErrorCode {
     }
 }
 
-/// `{"error": {"code": "...", "message": "..."}}`
+/// The body of every error answer: `{"error": {"code": "...", "message": "..."}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ErrorBody {
+    /// The code and the message.
     pub error: ErrorDetail,
 }
 
+/// The inside of an [`ErrorBody`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ErrorDetail {
+    /// The stable code (`code` on the wire). Match on this, never on the message.
     pub code: ErrorCode,
+    /// A fixed, human-readable sentence for the code (`message` on the wire). Not part of the
+    /// contract: it can be reworded.
     pub message: String,
 }
 
 impl ErrorBody {
+    /// The body for `code`, with the fixed message of [`ErrorCode::message`].
     pub fn new(code: ErrorCode) -> Self {
         let message = code.message().to_string();
         Self {
@@ -197,13 +209,18 @@ impl ErrorBody {
 }
 
 /// An error that becomes the stable body and its status.
+///
+/// Implements [`IntoResponse`]: the answer is the [`ErrorBody`] of `code` with
+/// [`ErrorCode::status`]. A fail-closed code is also logged at `warn`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ApiError {
+    /// What went wrong. It alone decides the status and the body.
     pub code: ErrorCode,
 }
 
 impl ApiError {
+    /// An error with `code`.
     pub fn new(code: ErrorCode) -> Self {
         Self { code }
     }

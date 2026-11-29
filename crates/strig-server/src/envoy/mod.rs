@@ -92,8 +92,10 @@ impl EnvoyConfig {
     /// Most roles taken from the roles header.
     pub const MAX_ROLES: usize = 64;
 
-    /// Adds a rule: `methods` is `*` or a list such as `GET,HEAD`, `pattern` is like
-    /// `/documents/{id}` (`*` for any one segment, `**` at the end for the rest). The first rule
+    /// Adds a rule that maps a method and a path pattern to a permission.
+    ///
+    /// `methods` is `*` or a list such as `GET,HEAD`, `pattern` is like `/documents/{id}` (`*` for
+    /// any one segment, `**` at the end for the rest). The first rule
     /// that matches decides; a request that matches none is denied. Paths are matched decoded, and
     /// one that holds dot segments, an encoded `/` or `\`, a `;` path parameter (see
     /// [`EnvoyConfig::with_path_params`]) or invalid UTF-8 matches nothing.
@@ -107,9 +109,10 @@ impl EnvoyConfig {
         Ok(self)
     }
 
-    /// Reads the subject id from a request header (Envoy sends names in lower case). Envoy must set
-    /// it itself and drop what the client sent, for example from `claim_to_headers` of the JWT
-    /// filter: the adapter trusts the header. A value that holds a comma (Envoy joined repeated
+    /// Reads the subject id from a request header (Envoy sends names in lower case).
+    ///
+    /// Envoy must set it itself and drop what the client sent, for example from `claim_to_headers`
+    /// of the JWT filter: the adapter trusts the header. A value that holds a comma (Envoy joined repeated
     /// headers) is not an id. Sources are tried in the order added.
     ///
     /// # Errors
@@ -161,8 +164,9 @@ impl EnvoyConfig {
         Ok(self)
     }
 
-    /// Reads the roles of the subject from a header, comma-separated. The same trust rule as the
-    /// subject header applies. Off by default. Envoy filters add to a header that already exists
+    /// Reads the roles of the subject from a comma-separated header.
+    ///
+    /// The same trust rule as the subject header applies. Off by default. Envoy filters add to a header that already exists
     /// instead of replacing it in some versions, so strip the client's copy before the JWT filter or
     /// prefer [`EnvoyConfig::with_roles_metadata`].
     ///
@@ -176,9 +180,10 @@ impl EnvoyConfig {
         Ok(self)
     }
 
-    /// Reads the roles of the subject from the dynamic metadata a filter put in the `CheckRequest`
-    /// (for example `envoy.filters.http.jwt_authn` with `["payload", "roles"]`): a list of strings, or
-    /// one string. Once set, the roles header is never read, and a request whose metadata has no
+    /// Reads the roles of the subject from the dynamic metadata a filter put in the `CheckRequest`.
+    ///
+    /// An example is `envoy.filters.http.jwt_authn` with `["payload", "roles"]`; the value is a list
+    /// of strings, or one string. Once set, the roles header is never read, and a request whose metadata has no
     /// roles has none, so a header the client sent cannot stand in for a missing claim.
     ///
     /// # Errors
@@ -214,9 +219,10 @@ impl EnvoyConfig {
         self
     }
 
-    /// Adds [`REASON_HEADER`] to a denial, with a fixed code (`no_route`, `no_subject`, `denied`,
-    /// `unknown_resource`, `unavailable`, `bad_request`), never a grant, a role or a permission. Off
-    /// by default.
+    /// Adds [`REASON_HEADER`] to a denial. Off by default.
+    ///
+    /// The value is a fixed code (`no_route`, `no_subject`, `denied`, `unknown_resource`,
+    /// `unavailable`, `bad_request`), never a grant, a role or a permission.
     #[must_use]
     pub fn with_reasons(mut self, on: bool) -> Self {
         self.reasons = on;

@@ -1,4 +1,7 @@
 //! A three-state circuit breaker with an injected clock.
+//!
+//! [`CircuitBreaker::acquire`] hands out a [`Permit`] for each call and refuses calls while the
+//! circuit is open. The client uses one; it is public so other callers can share the behavior.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -8,6 +11,8 @@ use tokio::time::Instant;
 use crate::clock::Clock;
 
 /// When the breaker opens and for how long.
+///
+/// The defaults are 5 consecutive failures and 30 seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BreakerConfig {
@@ -18,12 +23,15 @@ pub struct BreakerConfig {
 }
 
 impl BreakerConfig {
+    /// Sets [`BreakerConfig::failure_threshold`]. A threshold of 0 or 1 opens the circuit on the
+    /// first failure.
     #[must_use]
     pub fn with_failure_threshold(mut self, failures: u32) -> Self {
         self.failure_threshold = failures;
         self
     }
 
+    /// Sets [`BreakerConfig::open_for`].
     #[must_use]
     pub fn with_open_for(mut self, open_for: Duration) -> Self {
         self.open_for = open_for;
@@ -89,6 +97,35 @@ impl Inner {
 }
 
 /// Closed, open with a wait, half-open with one probe.
+///
+/// Safe to share between threads. Timers read the injected [`Clock`], where only differences matter.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::time::Duration;
+///
+/// use strig_server::ManualClock;
+/// use strig_server::client::{BreakerConfig, BreakerState, CircuitBreaker};
+///
+/// let clock = ManualClock::new(0);
+/// let config = BreakerConfig::default()
+///     .with_failure_threshold(2)
+///     .with_open_for(Duration::from_secs(10));
+/// let breaker = CircuitBreaker::new(config, Arc::new(clock.clone()));
+///
+/// for _ in 0..2 {
+///     breaker.acquire().expect("closed lets calls through").failure();
+/// }
+/// assert_eq!(breaker.state(), BreakerState::Open);
+/// assert!(breaker.acquire().is_none());
+///
+/// clock.advance(10_000);
+/// let probe = breaker.acquire().expect("one probe after the wait");
+/// probe.success();
+/// assert_eq!(breaker.state(), BreakerState::Closed);
+/// ```
 pub struct CircuitBreaker {
     config: BreakerConfig,
     clock: Arc<dyn Clock>,
@@ -96,6 +133,7 @@ pub struct CircuitBreaker {
 }
 
 impl CircuitBreaker {
+    /// A closed breaker that reads its timers from `clock`.
     pub fn new(config: BreakerConfig, clock: Arc<dyn Clock>) -> Self {
         Self {
             config,
@@ -107,6 +145,8 @@ impl CircuitBreaker {
         }
     }
 
+    /// The phase now. An open circuit whose wait is over still reads [`BreakerState::Open`] until
+    /// the next [`CircuitBreaker::acquire`] lets a probe through.
     pub fn state(&self) -> BreakerState {
         match self.lock().phase {
             Phase::Closed { .. } => BreakerState::Closed,
@@ -209,11 +249,15 @@ pub struct Permit<'a> {
 }
 
 impl Permit<'_> {
+    /// Records that the call reached a healthy server: it resets the failure count, or closes the
+    /// circuit when this was the probe.
     pub fn success(mut self) {
         self.settled = true;
         self.breaker.record_success(self.generation);
     }
 
+    /// Records that the call failed: it counts toward the threshold, or reopens the circuit when
+    /// this was the probe.
     pub fn failure(mut self) {
         self.settled = true;
         self.breaker.record_failure(self.generation);
