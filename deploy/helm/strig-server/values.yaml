@@ -1,0 +1,106 @@
+# Values of the strig-server chart (experimental). Everything is documented in docs/server.md.
+
+replicaCount: 2
+
+image:
+  repository: ghcr.io/the-hades-organization/strig-server
+  # Defaults to the chart's appVersion. Use `<version>-git` for `[reload.git]`.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# The configuration file, TOML (the schema is in docs/server.md). The policy comes from
+# `policy` below (mounted at /etc/strig/policy), or from [reload.git] / [reload.s3].
+config: |
+  [server]
+  listen = "0.0.0.0:8080"
+  shutdown_grace_secs = 20
+
+  [policy]
+  dir = "/etc/strig/policy"
+
+  [reload]
+  watch_secs = 5
+
+  [store]
+  kind = "memory"
+
+  [log]
+  format = "json"
+
+  [auth]
+  decide = "api_key"
+  metrics = "api_key"
+
+  [[auth.keys]]
+  id = "app"
+  secret_env = "STRIG_DECIDE_KEY"
+  scopes = ["decide", "metrics"]
+
+# Policy files, name -> content, mounted read-only at /etc/strig/policy. Leave empty when the
+# policy comes from git or S3, or from a ConfigMap you manage: set `policyConfigMap`.
+#
+# The default is a catalog with one permission and no grants: the server starts and denies
+# everything, which is the safe answer until you set your own policy.
+policy:
+  policy.strig: |
+    language blocks
+
+    target_kinds = [project]
+
+    permission project.view {
+      targets = [project]
+    }
+policyConfigMap: ""
+
+# Secrets. Either let the chart create one from `secret.values`, or name an existing Secret in
+# `secret.existingSecret`. Its keys become environment variables (STRIG_DECIDE_KEY,
+# STRIG_DATABASE_URL, AWS_ACCESS_KEY_ID, ...).
+secret:
+  existingSecret: ""
+  values: {}
+
+# Extra environment variables, as in a container spec.
+env: []
+
+service:
+  type: ClusterIP
+  port: 80
+  # The Envoy ext_authz gRPC port, when `[envoy] enabled = true` in the config.
+  envoyPort: 0
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+# Seconds to let in-flight requests finish. Keep it above `shutdown_grace_secs` in the config.
+terminationGracePeriodSeconds: 30
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+serviceAccount:
+  create: true
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# For `[reload.git]` or `[reload.s3]`: a writable directory for the checkout or the downloaded
+# object (the root filesystem is read only).
+workdir:
+  enabled: true
+  mountPath: /var/lib/strig

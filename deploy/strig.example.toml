@@ -1,0 +1,41 @@
+# Example configuration of strig-server. Every key is optional unless marked required; the schema is
+# in docs/server.md. Secrets stay out of this file: name an environment variable or a file.
+
+[server]
+listen = "0.0.0.0:8080"
+shutdown_grace_secs = 20
+
+[policy]
+# required, unless [reload.git] or [reload.s3] supplies it: a .strig file, a JSON spec, or a directory
+dir = "/etc/strig/policy"
+
+[reload]
+watch_secs = 5
+
+[store]
+kind = "postgres"            # "memory" | "postgres" | "redis"
+
+# The Postgres URL comes from STRIG_DATABASE_URL, the Redis URL from STRIG_REDIS_URL.
+
+[write]
+enabled = true               # the /admin/v1 write API; needs a `write` authentication mode
+
+# Without [audit] path, audit records go to standard output as JSON lines.
+
+[log]
+format = "json"
+
+[auth]
+decide = "api_key"
+write = "api_key"
+metrics = "api_key"
+
+[[auth.keys]]
+id = "app"
+secret_env = "STRIG_DECIDE_KEY"
+scopes = ["decide"]
+
+[[auth.keys]]
+id = "ops"
+secret_env = "STRIG_WRITE_KEY"
+scopes = ["write", "metrics"]

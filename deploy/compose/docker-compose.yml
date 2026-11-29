@@ -1,0 +1,36 @@
+# strig-server with Postgres, for trying it out. Replace the keys before anything else.
+# Put your .strig files in ./policy, then: docker compose up
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: strig
+      POSTGRES_PASSWORD: strig
+      POSTGRES_DB: strig
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U strig -d strig"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  strig:
+    image: ghcr.io/the-hades-organization/strig-server:latest
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      STRIG_DATABASE_URL: postgres://strig:strig@postgres:5432/strig
+      STRIG_DECIDE_KEY: change-me-decide-0123456789abcdef
+      STRIG_WRITE_KEY: change-me-write-0123456789abcdefg
+    volumes:
+      - ../strig.example.toml:/etc/strig/strig.toml:ro
+      - ./policy:/etc/strig/policy:ro
+    read_only: true
+    restart: unless-stopped
+
+volumes:
+  pgdata:
