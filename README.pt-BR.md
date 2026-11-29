@@ -201,6 +201,20 @@ Um grant com `SubjectMatcher::relation("editor")` vale para quem tem `editor` no
 
 **Condições e expiração em tuplas.** Uma tupla pode levar uma condição e uma expiração, como um caveat do SpiceDB ou uma condition do OpenFGA: `Tuple::new(...).when(condition).with_param("min", 2).expires_at(ms)`. A condição é a mesma linguagem da de um grant e lê os valores guardados na tupla como `tuple.<nome>`, ao lado de `subject.`, `resource.` e `env.` do pedido. Uma tupla cuja condição é falsa, cuja condição não pode ser avaliada (atributo ausente, sem `env`) ou cuja expiração passou (`expires_at` é exclusivo, em milissegundos; sem instante de decisão não vale "nunca expira") não está em vigor: não abre nada, e sob uma `Exclusion` a pergunta fica sem decisão, então o acesso é negado. Uma tupla é o seu `(objeto, relação, sujeito)`: gravá-la de novo troca a condição e a expiração. Uma tupla sem nenhuma das duas se comporta como antes, e nada no JSON de uma tupla existente muda (`condition`, `params` e `expiresAt` são campos opcionais, omitidos quando vazios). O `explain` lista a tupla que não estava em vigor e por quê nos avisos da decisão. A linguagem de política lê `doc:d2#viewer@user:ana with min = 2 when subject.clearance >= tuple.min until 2026-12-31`, e o Postgres guarda tudo nas colunas `caveat` e `expires_at` da tabela de tuplas (migração 6).
 
+**Tuplas contextuais.** Tuplas que valem para um único pedido, como as [contextual tuples](https://openfga.dev/docs/interacting/contextual-tuples) do OpenFGA: um fato que quem chama conhece agora (o documento está na pasta que o usuário está vendo, o usuário está num time por causa da sessão) e que não vale gravar no store. `Context::with_contextual_tuples(&tuples)` faz `decide`, `check_for`, `explain` e `why_not` enxergá-las, e `QueryContext::with_contextual_tuples(&tuples)` faz o mesmo em `list`, `who_can`, `who_can_on` e `access_of`. Elas nunca são gravadas num `TupleStore`, nunca são auditadas como dado guardado e nunca aparecem em outra chamada: o valor vive no contexto que você monta para o pedido. Uma tupla contextual com a identidade de uma guardada (`(objeto, relação, sujeito)`) substitui a guardada, condição e expiração inclusas; entre contextuais com a mesma identidade, a última vence. As condições e a expiração são avaliadas como as de qualquer tupla.
+
+Nas outras linguagens o pedido as carrega: um array `contextualTuples` em `check`, `decide`, `explain`, `whyNot`, `checkMany` e nas demais chamadas com pedido, e uma chave `contextualTuples` nas `options` de `list`. `whoCan`, `whoCanOn`, `accessOf` e `checkFor` recebem um último argumento opcional `options`, `{ contextualTuples?: Tuple[] }`. O Go tem `WithContextualTuples`.
+
+```js
+engine.check(ctx, {
+  subject: ana,
+  permission: 'project.view',
+  resource: scopeFromString('project:p1'),
+  contextualTuples: [{ object: { kind: 'project', id: 'p1' }, relation: 'viewer', subject: { object: { kind: 'user', id: 'ana' } } }],
+}); // true aqui, e false na próxima chamada que omitir o campo
+engine.whoCan(ctx, 'project.view', undefined, { contextualTuples });
+```
+
 ## Governança
 
 `Governance` passa uma mudança de grant por uma lista de invariantes e só devolve o novo conjunto de grants se todos passarem. Persista o resultado no `Ok`; no `Err` vêm as violações.

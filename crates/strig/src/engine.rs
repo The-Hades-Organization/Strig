@@ -16,7 +16,7 @@ use crate::field::{FieldExplanation, FieldSet, FieldVerdict};
 use crate::grant::{Effect, Grant, GrantIndex, GrantSource, SubjectMatcher};
 use crate::overrides::Override;
 use crate::rbac::RoleGraph;
-use crate::rebac::{CaveatContext, RelationSchema, TupleStore};
+use crate::rebac::{CaveatContext, Layered, RelationSchema, Tuple, TupleStore};
 use crate::resource::{Anchor, Resource};
 use crate::separation::SeparationRule;
 use crate::strategy::{Candidate, DenyOverrides, Strategy};
@@ -53,6 +53,8 @@ const OTHER_FIELD: &str = "\0other";
 pub struct Context<'a> {
     pub grants: &'a dyn GrantSource,
     pub tuples: Option<&'a dyn TupleStore>,
+    /// Tuples that hold for this decision only (see [`Context::with_contextual_tuples`]).
+    pub contextual: &'a [Tuple],
     pub env: &'a Attributes,
     /// Instant of the decision, in milliseconds since the Unix epoch. It decides which validity
     /// windows are open (see [`crate::validity`]). `None` fails closed.
@@ -64,6 +66,7 @@ impl<'a> Context<'a> {
         Self {
             grants,
             tuples: None,
+            contextual: &[],
             env: &EMPTY_ENV,
             now: None,
         }
@@ -71,6 +74,19 @@ impl<'a> Context<'a> {
 
     pub fn with_tuples(mut self, tuples: &'a dyn TupleStore) -> Self {
         self.tuples = Some(tuples);
+        self
+    }
+
+    /// Adds relation tuples that hold for this decision only, on top of the stored ones: the
+    /// caller knows a fact the store does not (the request came through this group, the document
+    /// is being shared right now). They are read by `check`, `decide`, `explain` and `why_not`
+    /// exactly like stored tuples, conditions and expiry included, and are never written anywhere.
+    ///
+    /// A contextual tuple with the same identity (object, relation, subject) as a stored one
+    /// replaces it, caveat included; among contextual tuples with the same identity the last wins.
+    /// Without a [`RelationSchema`] in the engine they have no effect.
+    pub fn with_contextual_tuples(mut self, tuples: &'a [Tuple]) -> Self {
+        self.contextual = tuples;
         self
     }
 
@@ -833,7 +849,8 @@ impl Engine {
             SubjectMatcher::Any => Ok(true),
             SubjectMatcher::Relation { relation } => {
                 let schema = self.relations.as_ref().ok_or("ReBAC desligado no motor")?;
-                let store = ctx.tuples.ok_or("contexto sem TupleStore")?;
+                let layered = Layered::new(ctx.tuples, ctx.contextual).ok_or("contexto sem TupleStore")?;
+                let store: &dyn TupleStore = &layered;
                 let (Some(object), Some(who)) = (anchor.object_ref(), subject.object_ref()) else {
                     return Ok(false);
                 };

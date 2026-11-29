@@ -24,7 +24,9 @@ use crate::engine::{Context, Engine};
 use crate::explain::Explanation;
 use crate::grant::{Effect, Grant, GrantIndex, SubjectMatcher, TargetSelector};
 use crate::overrides::{OverrideGate, OverrideReach, ReachRequest, SubjectsRequest};
-use crate::rebac::{CaveatContext, RebacError, TupleCaveat, TupleIndex, TupleStore, TupleStoreError, TupleSubject};
+use crate::rebac::{
+    CaveatContext, Layered, RebacError, Tuple, TupleCaveat, TupleIndex, TupleStore, TupleStoreError, TupleSubject,
+};
 use crate::resource::{Anchor, GLOBAL, ObjectRef, Resource};
 use crate::strategy::{Candidate, NativeStrategy, Strategy};
 use crate::subject::{AUTHENTICATED, RoleAssignment, Subject};
@@ -87,6 +89,8 @@ impl Default for QueryLimits {
 pub struct QueryContext<'a> {
     pub grants: &'a dyn GrantIndex,
     pub tuples: Option<&'a dyn TupleIndex>,
+    /// Tuples that hold for these queries only (see [`QueryContext::with_contextual_tuples`]).
+    pub contextual: &'a [Tuple],
     pub env: &'a Attributes,
     pub limits: QueryLimits,
     /// The instant the queries are answered at, in milliseconds since the Unix epoch. Without it a
@@ -100,6 +104,7 @@ impl<'a> QueryContext<'a> {
         Self {
             grants,
             tuples: None,
+            contextual: &[],
             env: &EMPTY_ENV,
             now: None,
             limits: QueryLimits {
@@ -117,6 +122,15 @@ impl<'a> QueryContext<'a> {
 
     pub fn with_tuples(mut self, tuples: &'a dyn TupleIndex) -> Self {
         self.tuples = Some(tuples);
+        self
+    }
+
+    /// Adds relation tuples that hold for these queries only, on top of the stored ones, like
+    /// [`Context::with_contextual_tuples`]: `list`, `who_can`, `who_can_on` and `access_of` see them,
+    /// nothing is written, and a contextual tuple with the identity of a stored one replaces it.
+    #[must_use]
+    pub fn with_contextual_tuples(mut self, tuples: &'a [Tuple]) -> Self {
+        self.contextual = tuples;
         self
     }
 
@@ -142,7 +156,7 @@ impl<'a> QueryContext<'a> {
         if let Some(tuples) = self.tuples {
             ctx = ctx.with_tuples(tuples);
         }
-        ctx
+        ctx.with_contextual_tuples(self.contextual)
     }
 }
 
@@ -1413,9 +1427,10 @@ impl Engine {
         let Some(schema) = self.relations.as_ref() else {
             return problem(filter, "ReBAC disabled in the engine");
         };
-        let Some(tuples) = ctx.tuples else {
+        let Some(layered) = Layered::new(ctx.tuples, ctx.contextual) else {
             return problem(filter, "context without a tuple index");
         };
+        let tuples: &dyn TupleIndex = &layered;
         let who = subject.object_ref()?;
         let target = &grant.target;
         if target.kind == GLOBAL {
@@ -1790,8 +1805,9 @@ impl Engine {
         with_overrides: bool,
     ) -> Explanation {
         let (subject, usersets) = archetype(parties);
+        let layered = Layered::new(ctx.tuples, ctx.contextual);
         let overlay = Overlay {
-            inner: ctx.tuples,
+            inner: layered.as_ref().map(|l| l as &dyn TupleIndex),
             extra: match subject.object_ref() {
                 Some(who) => usersets
                     .into_iter()
@@ -1800,8 +1816,9 @@ impl Engine {
                 None => Vec::new(),
             },
         };
-        let mut data = ctx.context();
-        if ctx.tuples.is_some() || !overlay.extra.is_empty() {
+        // The contextual tuples are already inside the overlay; do not layer them twice.
+        let mut data = ctx.context().with_contextual_tuples(&[]);
+        if overlay.inner.is_some() || !overlay.extra.is_empty() {
             data = data.with_tuples(&overlay);
         }
         let request = Request::new(&subject, permission, resource);
@@ -1867,7 +1884,12 @@ impl Engine {
         object: Option<ObjectRef>,
         relation: &str,
     ) -> Result<Vec<SubjectRef>, RebacError> {
-        let (Some(schema), Some(tuples), Some(object)) = (self.relations.as_ref(), ctx.tuples, object) else {
+        let layered = Layered::new(ctx.tuples, ctx.contextual);
+        let (Some(schema), Some(tuples), Some(object)) = (
+            self.relations.as_ref(),
+            layered.as_ref().map(|l| l as &dyn TupleIndex),
+            object,
+        ) else {
             return Ok(Vec::new());
         };
         let caveats = CaveatContext::new(&self.conditions).with_env(ctx.env).at(ctx.now);
@@ -2027,7 +2049,10 @@ impl Engine {
                     out.insert(SubjectRef::Anyone);
                 }
                 SubjectMatcher::Relation { relation } => {
-                    let Some(tuples) = ctx.tuples else { return };
+                    let Some(layered) = Layered::new(ctx.tuples, ctx.contextual) else {
+                        return;
+                    };
+                    let tuples: &dyn TupleIndex = &layered;
                     let mut objects = Vec::new();
                     match &grant.target.id {
                         Some(id) => objects.push(ObjectRef::new(grant.target.kind.clone(), id.clone())),
