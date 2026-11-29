@@ -77,6 +77,7 @@ pub enum StoreKind {
     #[default]
     Memory,
     Postgres,
+    Redis,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -84,6 +85,31 @@ pub enum StoreKind {
 pub struct StoreSection {
     pub kind: StoreKind,
     pub postgres: PostgresSection,
+    pub redis: RedisSection,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RedisSection {
+    /// Connection URL. Prefer `STRIG_REDIS_URL` so the password stays out of the file.
+    pub url: Option<String>,
+    /// Key prefix; every instance that shares the data uses the same one. Default `strig`.
+    pub prefix: String,
+    /// Milliseconds between two checks of the revision counter. Default 1000.
+    pub poll_ms: u64,
+    /// Pub/sub channel that tells other instances to reload at once. Default `strig:changes`.
+    pub channel: String,
+}
+
+impl Default for RedisSection {
+    fn default() -> Self {
+        Self {
+            url: None,
+            prefix: "strig".into(),
+            poll_ms: 1000,
+            channel: "strig:changes".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -388,6 +414,17 @@ impl Config {
         if self.store.kind == StoreKind::Postgres && self.store.postgres.url.as_deref().unwrap_or("").is_empty() {
             add("store.postgres.url: required when store.kind = \"postgres\" (or set STRIG_DATABASE_URL)".into());
         }
+        if self.store.kind == StoreKind::Redis {
+            if self.store.redis.url.as_deref().unwrap_or("").is_empty() {
+                add("store.redis.url: required when store.kind = \"redis\" (or set STRIG_REDIS_URL)".into());
+            }
+            if self.store.redis.prefix.is_empty() || self.store.redis.prefix.contains(['{', '}']) {
+                add("store.redis.prefix: must not be empty or contain braces".into());
+            }
+            if self.store.redis.poll_ms == 0 {
+                add("store.redis.poll_ms: must be greater than 0".into());
+            }
+        }
         for (name, table) in [
             ("grants_table", &self.store.postgres.grants_table),
             ("tuples_table", &self.store.postgres.tuples_table),
@@ -444,15 +481,9 @@ impl Config {
         {
             add("reload.s3.poll_secs: must be greater than 0".into());
         }
-        let sources = [
-            self.reload.git.is_some(),
-            self.reload.s3.is_some(),
-            self.policy.file.is_some() || self.policy.dir.is_some(),
-        ];
         if self.reload.git.is_some() && self.reload.s3.is_some() {
             add("reload: set `git` or `s3`, not both".into());
         }
-        let _ = sources;
 
         if problems.is_empty() {
             Ok(())

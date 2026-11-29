@@ -39,6 +39,10 @@ impl Scope {
     }
 }
 
+/// Who a proven credential belongs to: the id of the key, or the `sub` of the token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Principal(pub String);
+
 /// Why a request was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -66,6 +70,7 @@ impl IntoResponse for Refusal {
 }
 
 struct KeyEntry {
+    id: String,
     hash: [u8; 32],
     scopes: Vec<Scope>,
 }
@@ -87,6 +92,7 @@ impl Authenticator {
         let mut keys = Vec::new();
         for key in &config.auth.keys {
             keys.push(KeyEntry {
+                id: key.id.clone(),
                 hash: key_hash(key)?,
                 scopes: key.scopes.iter().filter_map(|s| scope_named(s)).collect(),
             });
@@ -111,11 +117,11 @@ impl Authenticator {
     }
 
     /// Checks the credential of a request for `scope`.
-    pub async fn check(&self, scope: Scope, headers: &HeaderMap) -> Result<(), Refusal> {
+    pub async fn check(&self, scope: Scope, headers: &HeaderMap) -> Result<Principal, Refusal> {
         // A group with no mode (the write API when it is off) refuses everything.
         let mode = self.modes.get(&scope).copied().unwrap_or(AuthMode::Unset);
         match mode {
-            AuthMode::None => return Ok(()),
+            AuthMode::None => return Ok(Principal("anonymous".into())),
             AuthMode::Unset => return Err(Refusal::Unauthenticated),
             _ => {}
         }
@@ -132,19 +138,21 @@ impl Authenticator {
         Err(Refusal::Unauthenticated)
     }
 
-    fn check_key(&self, scope: Scope, token: &str) -> Result<(), Refusal> {
+    fn check_key(&self, scope: Scope, token: &str) -> Result<Principal, Refusal> {
         let given: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         // Every key is compared, with no early exit, so the time says nothing about which matched.
         let mut known = false;
-        let mut allowed = false;
+        let mut allowed = None;
         for key in &self.keys {
             let same = constant_time_eq(&key.hash, &given);
             known |= same;
-            allowed |= same && key.scopes.contains(&scope);
+            if same && key.scopes.contains(&scope) {
+                allowed = Some(&key.id);
+            }
         }
         match (known, allowed) {
-            (_, true) => Ok(()),
-            (true, false) => Err(Refusal::Forbidden),
+            (_, Some(id)) => Ok(Principal(id.clone())),
+            (true, None) => Err(Refusal::Forbidden),
             _ => Err(Refusal::Unauthenticated),
         }
     }
@@ -161,6 +169,9 @@ fn scope_named(name: &str) -> Option<Scope> {
 
 fn key_hash(key: &ApiKey) -> Result<[u8; 32], String> {
     if let Some(hex) = &key.sha256 {
+        if hex.len() != 64 || !hex.is_ascii() {
+            return Err(format!("auth.keys `{}`: sha256 must be 64 hex characters", key.id));
+        }
         let mut out = [0u8; 32];
         for (i, pair) in hex.as_bytes().chunks(2).enumerate() {
             let text = std::str::from_utf8(pair).map_err(|e| e.to_string())?;
@@ -266,7 +277,7 @@ impl Jwt {
         }
     }
 
-    async fn check(&self, scope: Scope, token: &str) -> Result<(), Refusal> {
+    async fn check(&self, scope: Scope, token: &str) -> Result<Principal, Refusal> {
         let header = decode_header(token).map_err(|_| Refusal::Unauthenticated)?;
         if !self.algorithms.contains(&header.alg) {
             return Err(Refusal::Unauthenticated);
@@ -298,7 +309,8 @@ impl Jwt {
             Scope::Metrics => &self.config.scope_metrics,
         };
         if scopes_of(&claims, &self.config.scope_claim).iter().any(|s| s == wanted) {
-            Ok(())
+            let sub = claims.get("sub").and_then(|v| v.as_str()).unwrap_or("unknown");
+            Ok(Principal(sub.to_owned()))
         } else {
             tracing::debug!(scope = scope.name(), "a token lacks the scope");
             Err(Refusal::Forbidden)
@@ -324,7 +336,11 @@ pub struct Guard {
 /// Middleware: lets the request on only when its credential is proven for the group.
 pub async fn require(State(guard): State<Guard>, request: Request, next: Next) -> Response {
     match guard.auth.check(guard.scope, request.headers()).await {
-        Ok(()) => next.run(request).await,
+        Ok(principal) => {
+            let mut request = request;
+            request.extensions_mut().insert(principal);
+            next.run(request).await
+        }
         Err(refusal) => refusal.into_response(),
     }
 }
@@ -346,7 +362,6 @@ mod tests {
         map
     }
 
-    // sha256("decide-secret-0123456789") and sha256("write-secret-0123456789")
     fn hex(text: &str) -> String {
         Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -366,9 +381,9 @@ mod tests {
         let auth = authenticator(&config());
         let decide = headers(Some("decide-secret-0123456789"));
         let write = headers(Some("write-secret-0123456789"));
-        assert_eq!(auth.check(Scope::Decide, &decide).await, Ok(()));
+        assert!(auth.check(Scope::Decide, &decide).await.is_ok());
         assert_eq!(auth.check(Scope::Write, &decide).await, Err(Refusal::Forbidden));
-        assert_eq!(auth.check(Scope::Write, &write).await, Ok(()));
+        assert_eq!(auth.check(Scope::Write, &write).await, Ok(Principal("w".into())));
         assert_eq!(auth.check(Scope::Decide, &write).await, Err(Refusal::Forbidden));
     }
 
@@ -390,15 +405,13 @@ mod tests {
             auth.check(Scope::Metrics, &headers(Some("decide-secret-0123456789"))).await,
             Err(Refusal::Forbidden)
         );
-        let off = authenticator("[auth]\ndecide=\"api_key\"\n[[auth.keys]]\nid=\"d\"\nsha256=\"00\"\n");
-        let _ = off;
     }
 
     #[tokio::test]
     async fn open_mode_lets_everything_in() {
         let auth = authenticator("[auth]\ndecide=\"none\"\nallow_unauthenticated=true\n");
         assert!(auth.is_open(Scope::Decide));
-        assert_eq!(auth.check(Scope::Decide, &headers(None)).await, Ok(()));
+        assert!(auth.check(Scope::Decide, &headers(None)).await.is_ok());
         // the write group was never configured: still closed
         assert_eq!(auth.check(Scope::Write, &headers(None)).await, Err(Refusal::Unauthenticated));
     }
