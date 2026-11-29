@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- JavaScript: a `PermissionClient` that was closed denies every decision until it connects again, instead of answering from what it had received. An SSE failure reports `SSE responded <status>` in English.
+- A relation tuple that is rejected as invalid no longer changes the `Context` it was added to (Node, WebAssembly and Python).
+- JavaScript: `verifyAuditChain` accepts the `audit` record `apply` returns as well as the records the `auditSink` receives. The hash is still checked over the canonical form, so an edited record fails in both.
+- The `.d.ts` lists `PolicyDocument.strategy` as optional (the engine uses `deny_overrides` when it is left out) and says that the browser entry of `load()` has no native backend: it rejects `backend: "native"` with a `TypeError`.
+- Docs: `SessionOptions.minRevision` is how `sseResponse` and `pipeSse` get the `min_revision` of a request, and `ListFilter.exact` is not read by the ORM adapters.
+- Internal: removed an unused private helper of the Java binding and of `Elevations`.
+
 ## [1.0.2] - 2026-11-29
 
 ### Fixed

@@ -121,7 +121,7 @@ engine.whyNot(ctx, ask('project.edit')); // { remedies: [...] }; null when alrea
 engine.whoCan(ctx, 'project.view');      // [{ type: 'role', id: 'member' }]
 ```
 
-Python (the same JSON and the same names, in snake_case):
+Python (the same JSON, with method names in snake_case; some JavaScript methods have no Python counterpart yet, see the note below the example):
 
 ```python
 import strig
@@ -167,6 +167,8 @@ try (Engine engine = new Engine(spec); Context ctx = engine.newContext(Map.of("g
   List<Map<String, Object>> parties = engine.whoCan(ctx, "project.view");
 }
 ```
+
+Python does not have `allowed_fields`, `explain_fields`, `dsl.diff`, `dsl.lint`, `verify_merkle_inclusion`, `verify_merkle_consistency` or `verify_timestamp` yet.
 
 `why_not` and `explain` exist in Rust, JavaScript and Python; Go and Java have `Explain` and `explain`, and no `why_not` yet.
 

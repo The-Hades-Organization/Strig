@@ -1014,6 +1014,10 @@ export interface ChainAnchors {
   head?: string;
 }
 
+/**
+ * The result of `verifyAuditChain`. `code` is one of the five listed; a record that is not in canonical
+ * form does not hash to what it says and comes out as `'TAMPERED'`.
+ */
 export type ChainVerification =
   | { ok: true; head: string | null }
   | {
@@ -1469,7 +1473,8 @@ export interface PolicyDocument {
   catalog: PolicyCatalog;
   roles?: unknown[];
   relations?: unknown[];
-  strategy: PolicyStrategy;
+  /** How the deciding grant is picked. The engine uses `'deny_overrides'` when it is left out. */
+  strategy?: PolicyStrategy;
   overrides?: unknown[];
   maxRelationDepth?: number;
   subjects?: unknown[];
@@ -1666,6 +1671,8 @@ export interface Strig extends PolicyLanguageApi {
   /**
    * Checks `forensic` records in the order they were written, against anchors known from outside
    * (`docs/audit-format.md`). Never throws for a bad chain: it answers `{ ok: false, code }`.
+   * A record can be in the form the `auditSink` receives or in the form `apply` returns as `audit`:
+   * the hash is checked over the canonical form in both cases, so an edited record fails either way.
    */
   verifyAuditChain(records: Record<string, unknown>[], anchors?: ChainAnchors): ChainVerification;
   /** Checks a Merkle inclusion proof (`docs/audit-format.md`). Never throws for a bad proof: it answers `{ ok: false, code }`. */
@@ -1681,6 +1688,11 @@ export interface NativeStrig extends Strig, NativePolicyLanguageApi {
   backend: 'native';
 }
 
+/**
+ * Loads the engine. `backend` picks the native module (Node and Bun) or WebAssembly; `'auto'` is native with
+ * WebAssembly as the fallback. `wasm` is read by the browser entry only (see `loadSync`). The browser entry has no
+ * native backend: `backend: 'native'` there rejects with a `TypeError`.
+ */
 export function load(options: { backend: 'native' }): Promise<NativeStrig>;
 export function load(options?: { backend?: 'auto' | 'native' | 'wasm'; wasm?: unknown }): Promise<Strig>;
 

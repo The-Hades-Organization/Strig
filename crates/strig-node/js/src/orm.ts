@@ -40,6 +40,11 @@ export interface ListFilter<P extends string = string> {
   permission: P;
   expr: FilterExpr;
   residual: FilterResidual[];
+  /**
+   * What `list` says about the filter (`true` when nothing is left for the application to check row by row). The
+   * adapters do not read it: they decide from `expr` and `residual`, so a filter with an empty `residual` and one
+   * with `exact: true` compile the same way.
+   */
   exact?: boolean;
 }
 

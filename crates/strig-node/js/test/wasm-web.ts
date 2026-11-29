@@ -17,6 +17,7 @@ const scenarios = [
   'load-after-sync-returns-same',
   'load-in-flight-then-sync-refused',
   'load-failed-in-flight-then-sync-works',
+  'refuses-native-backend',
   'node-entry',
 ];
 for (const scenario of scenarios) {

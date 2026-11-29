@@ -37,6 +37,7 @@ import './orm.js';
 import './session-hardening.js';
 import './tuple-caveats.js';
 import './contextual-tuples.js';
+import './binding-fixes.js';
 import { Hub, change, engineProvider, memoryTransport, openSession, pgTransport, pipeSse, redisTransport, sseResponse } from '../dist/server.js';
 
 interface BunServer {
