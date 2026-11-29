@@ -51,6 +51,7 @@ pub const AUDIT_EXAMPLES: usize = 10;
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct SampleSpec {
+    /// Whole subjects, so conditions that read their roles and attributes are decided for real.
     pub subjects: Vec<Subject>,
     /// Empty: the resources the change reaches.
     pub resources: Vec<Resource>,
@@ -61,28 +62,33 @@ pub struct SampleSpec {
 }
 
 impl SampleSpec {
+    /// An empty sample: no subjects, and the resources and permissions the change reaches.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Adds a subject to ask about.
     #[must_use]
     pub fn subject(mut self, subject: Subject) -> Self {
         self.subjects.push(subject);
         self
     }
 
+    /// Adds a resource to ask about, replacing the default of the resources the change reaches.
     #[must_use]
     pub fn resource(mut self, resource: Resource) -> Self {
         self.resources.push(resource);
         self
     }
 
+    /// Adds a permission to ask about, replacing the default of the permissions the change touches.
     #[must_use]
     pub fn permission(mut self, permission: impl Into<String>) -> Self {
         self.permissions.push(permission.into());
         self
     }
 
+    /// Adds a field to ask about besides the whole resource.
     #[must_use]
     pub fn field(mut self, field: impl Into<String>) -> Self {
         self.fields.push(field.into());
@@ -99,16 +105,19 @@ pub enum ImpactSource {
     Sample(SampleSpec),
     /// From the reverse queries. `resources` empty: the resources the change reaches.
     Derived {
+        /// Resources to ask about; empty means the ones the change reaches.
         #[serde(default)]
         resources: Vec<Resource>,
     },
 }
 
 impl ImpactSource {
+    /// [`ImpactSource::Derived`] over the resources the change reaches.
     pub fn derived() -> Self {
         ImpactSource::Derived { resources: Vec::new() }
     }
 
+    /// [`ImpactSource::Sample`] over `spec`.
     pub fn sample(spec: SampleSpec) -> Self {
         ImpactSource::Sample(spec)
     }
@@ -118,16 +127,23 @@ impl ImpactSource {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ImpactOptions<'a> {
+    /// How the subjects and resources are found.
     pub source: ImpactSource,
     /// The tuples the questions run against; also lists the objects of a relation grant.
     pub tuples: Option<&'a dyn TupleIndex>,
+    /// Environment attributes the conditions read as `env.`. Empty by default.
     pub env: &'a Attributes,
+    /// Ceilings on the reverse queries and the number of decisions; [`QueryLimits::default`] by default.
     pub limits: QueryLimits,
     /// The instant the questions are answered at, as in [`Context::at`].
     pub now: Option<u64>,
 }
 
 impl<'a> ImpactOptions<'a> {
+    /// Options over `source`, with no tuples, an empty environment, the default limits and no instant.
+    ///
+    /// Without an instant, a grant with a validity window is undecidable and shows as
+    /// [`Access::Indeterminate`].
     pub fn new(source: ImpactSource) -> Self {
         Self {
             source,
@@ -138,24 +154,28 @@ impl<'a> ImpactOptions<'a> {
         }
     }
 
+    /// Runs the questions against `tuples`, and lists the objects of a relation grant from it.
     #[must_use]
     pub fn with_tuples(mut self, tuples: &'a dyn TupleIndex) -> Self {
         self.tuples = Some(tuples);
         self
     }
 
+    /// Sets the environment attributes conditions read as `env.`.
     #[must_use]
     pub fn with_env(mut self, env: &'a Attributes) -> Self {
         self.env = env;
         self
     }
 
+    /// Sets the ceilings on the work; reaching one sets [`Impact::partial`].
     #[must_use]
     pub fn with_limits(mut self, limits: QueryLimits) -> Self {
         self.limits = limits;
         self
     }
 
+    /// Sets the instant, in milliseconds since the Unix epoch, the questions are answered at.
     #[must_use]
     pub fn at(mut self, now: u64) -> Self {
         self.now = Some(now);
@@ -168,7 +188,9 @@ impl<'a> ImpactOptions<'a> {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Access {
+    /// The decision is an allow.
     Allowed,
+    /// The decision is a deny with no warning.
     Denied,
     /// Denied with a warning: something that could have allowed could not be evaluated.
     Indeterminate,
@@ -181,11 +203,16 @@ pub enum Access {
 pub struct AccessChange {
     /// `user:alice`, `role:editor`, `principal:authenticated`, `anyone`.
     pub subject: String,
+    /// The permission key asked about.
     pub permission: String,
+    /// The resource asked about.
     pub resource: Resource,
+    /// The field asked about; `None` for the whole resource.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
+    /// The decision before the change.
     pub before: Access,
+    /// The decision after the change.
     pub after: Access,
 }
 
@@ -206,7 +233,9 @@ impl AccessChange {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Impact {
+    /// Questions denied before and allowed after, both certain.
     pub gained: Vec<AccessChange>,
+    /// Questions allowed before and denied after, both certain.
     pub lost: Vec<AccessChange>,
     /// Questions the change moves toward or away from a decision that could not be settled.
     pub indeterminate: Vec<AccessChange>,
@@ -217,10 +246,13 @@ pub struct Impact {
     /// A limit cut the answer: more may gain or lose than is listed.
     #[serde(default)]
     pub partial: bool,
+    /// Why the answer was cut, and other remarks on how it was computed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
-    /// Separation of duties the change would break: pairs of members of a `mutually_exclusive` set
-    /// that the subject the change touches would hold together and does not hold now. Listed
+    /// Separation-of-duties clashes the change would create.
+    ///
+    /// Each is a pair of members of a `mutually_exclusive` set that the subject the change touches
+    /// would hold together and does not hold now. Listed
     /// whether or not the [`SeparationOfDuties`](crate::SeparationOfDuties) invariant is on, so a
     /// dry run shows the violation a governance without it would let through.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -234,6 +266,7 @@ pub struct Impact {
 pub struct PotentialClash {
     /// `user:alice`, `role:editor`, `principal:authenticated`, `anyone`.
     pub subject: String,
+    /// The pair of mutually exclusive members the subject would hold together.
     pub clash: Clash,
 }
 
@@ -272,11 +305,16 @@ impl Impact {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ImpactSummary {
+    /// Number of entries in [`Impact::gained`].
     pub gained: usize,
+    /// Number of entries in [`Impact::lost`].
     pub lost: usize,
+    /// Number of entries in [`Impact::indeterminate`].
     pub indeterminate: usize,
+    /// Copy of [`Impact::partial`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// Up to [`AUDIT_EXAMPLES`] lines such as `gained user:alice doc.edit project:p1`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<String>,
 }

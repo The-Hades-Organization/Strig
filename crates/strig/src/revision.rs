@@ -18,6 +18,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A position in the history of one data scope.
+///
+/// # Examples
+///
+/// ```
+/// use strig::{Reached, Revision};
+///
+/// let written = Revision::new("tenant-1", 7);
+/// let seen = Revision::new("tenant-1", 5);
+///
+/// assert_eq!(seen.reaches(&written), Reached::Behind);
+/// assert_eq!(written.advanced(1).reaches(&written), Reached::Yes);
+/// // Tokens of different scopes are never ordered.
+/// assert_eq!(Revision::new("tenant-2", 9).reaches(&written), Reached::OtherScope);
+///
+/// let parsed: Revision = "tenant-1@7".parse().expect("a revision token");
+/// assert_eq!(parsed, written);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Revision {
@@ -38,6 +55,7 @@ pub enum Reached {
 }
 
 impl Reached {
+    /// Whether the holder is at the required revision or past it, that is, whether this is [`Reached::Yes`].
     pub fn is_reached(self) -> bool {
         self == Reached::Yes
     }
@@ -58,10 +76,12 @@ impl Revision {
         }
     }
 
+    /// The data scope the sequence orders.
     pub fn scope(&self) -> &str {
         &self.scope
     }
 
+    /// Position in the scope's sequence; 0 means no change was applied yet.
     pub fn value(&self) -> u64 {
         self.value
     }
@@ -193,12 +213,14 @@ impl RevisionSource for MemoryRevisions {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Revised<T> {
+    /// The value that was written.
     pub value: T,
     /// Absent when the [`crate::Governance`] has no [`RevisionSource`].
     pub revision: Option<Revision>,
 }
 
 impl<T> Revised<T> {
+    /// Pairs `value` with the `revision` its write was given, if any.
     pub fn new(value: T, revision: Option<Revision>) -> Self {
         Self { value, revision }
     }

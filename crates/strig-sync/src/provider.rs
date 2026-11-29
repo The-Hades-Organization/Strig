@@ -1,3 +1,5 @@
+//! Where a session gets the capabilities it sends: [`CapabilityProvider`], [`GrantLoader`] and the default [`EngineProvider`].
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -7,11 +9,18 @@ use crate::cache::CapabilityCache;
 use crate::consistency::{ConsistencyError, ConsistencyOptions};
 use crate::hub::now_ms;
 
+/// Boxed error a [`CapabilityProvider`] or [`GrantLoader`] returns, so any source error fits.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Computes the capabilities a session sends to the client.
 #[async_trait]
 pub trait CapabilityProvider: Send + Sync + 'static {
+    /// The capabilities of `subject` within `scope`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the source of the grants returns. A session reports it to the client as
+    /// `source_unavailable` and never sends an older set in its place.
     async fn capabilities(&self, subject: &Subject, scope: &Resource) -> Result<CapabilitySet, BoxError>;
 
     /// Like [`CapabilityProvider::capabilities`], plus the instant the set was evaluated at and the
@@ -60,6 +69,7 @@ pub trait CapabilityProvider: Send + Sync + 'static {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Evaluation {
+    /// The capabilities, computed at `evaluated_at`.
     pub set: CapabilitySet,
     /// Instant the set was evaluated at, milliseconds since the Unix epoch.
     pub evaluated_at: u64,
@@ -79,6 +89,11 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// `window_predicate`.
 #[async_trait]
 pub trait GrantLoader: Send + Sync + 'static {
+    /// The candidate grants for `subject` within `scope`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the store returns; the provider surfaces it and decides nothing from it.
     async fn load(&self, subject: &Subject, scope: &Resource) -> Result<Vec<Grant>, BoxError>;
 
     /// The revision of the data `load` reads, or `None` when the store does not number its writes.
@@ -110,6 +125,7 @@ pub struct EngineProvider<L> {
 }
 
 impl<L: GrantLoader> EngineProvider<L> {
+    /// Creates a provider with no cache, the system clock and default [`ConsistencyOptions`].
     pub fn new(engine: Arc<Engine>, loader: L) -> Self {
         Self {
             engine,

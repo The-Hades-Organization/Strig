@@ -20,8 +20,14 @@ use crate::subject::RoleAssignment;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ValidityError {
+    /// `valid_until` is not after `valid_from`, so the window is empty.
     #[error("empty validity window: valid_until {until} is not after valid_from {from}")]
-    Inverted { from: u64, until: u64 },
+    Inverted {
+        /// The start, in milliseconds since the Unix epoch.
+        from: u64,
+        /// The end, in milliseconds since the Unix epoch.
+        until: u64,
+    },
 }
 
 /// Optional start (inclusive) and end (exclusive) of a validity window, in milliseconds since the
@@ -29,7 +35,9 @@ pub enum ValidityError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct Validity {
+    /// First instant in force (inclusive), in milliseconds since the Unix epoch; `None` for no start.
     pub valid_from: Option<u64>,
+    /// First instant out of force (exclusive), in milliseconds since the Unix epoch; `None` for no end.
     pub valid_until: Option<u64>,
 }
 
@@ -52,6 +60,8 @@ impl Validity {
         window.check().map(|()| window)
     }
 
+    /// Checks that the window is not empty.
+    ///
     /// # Errors
     /// [`ValidityError::Inverted`] when both ends are set and `valid_until <= valid_from`.
     pub fn check(&self) -> Result<(), ValidityError> {
@@ -61,6 +71,7 @@ impl Validity {
         }
     }
 
+    /// Is the window open at both ends, so it is always in force?
     pub fn is_unbounded(&self) -> bool {
         self.valid_from.is_none() && self.valid_until.is_none()
     }

@@ -1,4 +1,8 @@
 //! Limits of the server: body size, batch size, deadlines and query cost.
+//!
+//! [`ServerConfig`] holds them, with defaults tight enough for untrusted callers. Hand it to
+//! [`DecisionServer::with_config`](crate::DecisionServer::with_config). Two headers let a caller ask for
+//! a shorter deadline ([`TIMEOUT_HEADER`]) or for fresh data ([`MIN_REVISION_HEADER`]).
 
 use std::time::Duration;
 
@@ -17,6 +21,24 @@ pub const TIMEOUT_HEADER: &str = "x-strig-timeout-ms";
 pub const MIN_REVISION_HEADER: &str = "x-strig-min-revision";
 
 /// Limits applied to every request.
+///
+/// Start from [`ServerConfig::default`] and change what the deployment needs with the `with_*`
+/// methods. Each limit that a request goes past is answered with a fail-closed or 4xx error, never
+/// with a partial answer.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use strig_server::ServerConfig;
+///
+/// let config = ServerConfig::default()
+///     .with_max_batch(64)
+///     .with_default_timeout(Duration::from_millis(500))
+///     .with_max_timeout(Duration::from_secs(5));
+/// assert_eq!(config.max_batch, 64);
+/// ```
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct ServerConfig {
@@ -50,8 +72,11 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
+    /// Default of [`ServerConfig::max_body_bytes`]: 1 MiB.
     pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
+    /// Default of [`ServerConfig::max_batch`].
     pub const DEFAULT_MAX_BATCH: usize = 256;
+    /// Default of [`ServerConfig::max_resources`].
     pub const DEFAULT_MAX_RESOURCES: usize = 1_000;
     /// Default of [`ServerConfig::max_work`].
     pub const DEFAULT_MAX_WORK: usize = 1_000_000;
@@ -65,62 +90,71 @@ impl ServerConfig {
     /// Default of [`ServerConfig::max_contextual_tuples`].
     pub const DEFAULT_MAX_CONTEXTUAL_TUPLES: usize = 100;
 
+    /// Sets [`ServerConfig::max_body_bytes`].
     #[must_use]
     pub fn with_max_body_bytes(mut self, bytes: usize) -> Self {
         self.max_body_bytes = bytes;
         self
     }
 
+    /// Sets [`ServerConfig::max_batch`].
     #[must_use]
     pub fn with_max_batch(mut self, items: usize) -> Self {
         self.max_batch = items;
         self
     }
 
+    /// Sets [`ServerConfig::max_resources`].
     #[must_use]
     pub fn with_max_resources(mut self, items: usize) -> Self {
         self.max_resources = items;
         self
     }
 
+    /// Sets [`ServerConfig::default_timeout`].
     #[must_use]
     pub fn with_default_timeout(mut self, timeout: Duration) -> Self {
         self.default_timeout = timeout;
         self
     }
 
+    /// Sets [`ServerConfig::max_timeout`].
     #[must_use]
     pub fn with_max_timeout(mut self, timeout: Duration) -> Self {
         self.max_timeout = timeout;
         self
     }
 
+    /// Sets [`ServerConfig::query_limits`].
     #[must_use]
     pub fn with_query_limits(mut self, limits: QueryLimits) -> Self {
         self.query_limits = limits;
         self
     }
 
+    /// Sets [`ServerConfig::max_work`].
     #[must_use]
     pub fn with_max_work(mut self, work: usize) -> Self {
         self.max_work = work;
         self
     }
 
-    /// At least one slot: zero would refuse every request.
+    /// Sets [`ServerConfig::max_concurrent_work`]. At least one slot: zero would refuse every request.
     #[must_use]
     pub fn with_max_concurrent_work(mut self, slots: usize) -> Self {
         self.max_concurrent_work = slots.max(1);
         self
     }
 
-    /// At least one waiter: zero would refuse every request that has to wait.
+    /// Sets [`ServerConfig::max_revision_waiters`]. At least one waiter: zero would refuse every request
+    /// that has to wait.
     #[must_use]
     pub fn with_max_revision_waiters(mut self, waiters: usize) -> Self {
         self.max_revision_waiters = waiters.max(1);
         self
     }
 
+    /// Sets [`ServerConfig::max_contextual_tuples`].
     #[must_use]
     pub fn with_max_contextual_tuples(mut self, tuples: usize) -> Self {
         self.max_contextual_tuples = tuples;

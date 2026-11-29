@@ -1,3 +1,40 @@
+//! Relationships between objects: tuples, userset rewrites and the checks over them.
+//!
+//! A [`Tuple`] is one fact, `document:42#viewer@user:alice`. A [`TupleStore`] holds the tuples
+//! ([`InMemoryTuples`] is the one in this crate), and a [`RelationSchema`] says how a relation is
+//! derived from others ([`Rewrite`]). [`RelationSchema::check`] answers whether a subject has a
+//! relation on an object; [`RelationSchema::objects_with`] and [`RelationSchema::subjects_of`] walk
+//! the other way and need a [`TupleIndex`].
+//!
+//! Every walk is bounded by a depth and a node budget, and a derivation that cannot be settled ends
+//! in a [`RebacError`], never in an allow. The engine reads relations through the schema you hand to
+//! `Engine::builder(..).relations(..)`; call the types here directly to query relations without a
+//! decision.
+//!
+//! ```
+//! use strig::rebac::{InMemoryTuples, RelationSchema, Rewrite, Tuple};
+//! use strig::ObjectRef;
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let schema = RelationSchema::new().relation(
+//!     "document",
+//!     "viewer",
+//!     Rewrite::union([Rewrite::This, Rewrite::computed("editor")]),
+//! );
+//! let mut store = InMemoryTuples::new();
+//! store.insert(Tuple::new(
+//!     ObjectRef::new("document", "42"),
+//!     "editor",
+//!     ObjectRef::new("user", "alice"),
+//! ));
+//!
+//! let alice = ObjectRef::new("user", "alice");
+//! let doc = ObjectRef::new("document", "42");
+//! assert!(schema.check(&store, &doc, "viewer", &alice, 10)?);
+//! # Ok(())
+//! # }
+//! ```
+
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -99,6 +136,7 @@ impl TupleCaveat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Standing {
+    /// In force: the condition is true (or absent) and the expiry has not passed.
     Holds,
     /// Definitely not in force: the condition is false or the expiry has passed.
     Lapsed,
@@ -112,15 +150,21 @@ static NOWHERE: LazyLock<Resource> = LazyLock::new(|| Resource::new("", ""));
 static NO_CONDITIONS: LazyLock<ConditionRegistry> = LazyLock::new(ConditionRegistry::new);
 static NO_ATTRIBUTES: Attributes = Attributes::new();
 
-/// What the conditions and expiries of tuples read while a relation is checked: the request
-/// (subject, resource, environment), the registry of custom condition functions and the instant.
-/// Whatever is missing makes a condition that reads it unresolved, never true.
+/// What the conditions and expiries of tuples read during a relation check.
+///
+/// That is the request (subject, resource, environment), the registry of custom condition functions
+/// and the instant. Whatever is missing makes a condition that reads it unresolved, never true.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct CaveatContext<'a> {
+    /// The subject of the request, read by the condition as `subject.`. `None` reads as an anonymous
+    /// subject, so a condition that needs a real attribute stays unresolved.
     pub subject: Option<&'a Subject>,
+    /// The resource of the request, read as `resource.`. `None` reads as an empty resource.
     pub resource: Option<&'a Resource>,
+    /// Environment attributes, read as `env.`.
     pub env: &'a Attributes,
+    /// Custom condition functions a condition may call.
     pub conditions: &'a ConditionRegistry,
     /// Instant of the decision, in milliseconds since the Unix epoch.
     pub now: Option<u64>,
@@ -141,6 +185,10 @@ impl<'a> CaveatContext<'a> {
         }
     }
 
+    /// A context with `conditions` and nothing else: no request and no instant.
+    ///
+    /// Add what the conditions read with [`with_subject`](Self::with_subject),
+    /// [`with_resource`](Self::with_resource), [`with_env`](Self::with_env) and [`at`](Self::at).
     pub fn new(conditions: &'a ConditionRegistry) -> Self {
         Self {
             subject: None,
@@ -158,21 +206,26 @@ impl<'a> CaveatContext<'a> {
         self
     }
 
+    /// Sets the subject conditions read as `subject.`.
     pub fn with_subject(mut self, subject: &'a Subject) -> Self {
         self.subject = Some(subject);
         self
     }
 
+    /// Sets the resource conditions read as `resource.`.
     pub fn with_resource(mut self, resource: &'a Resource) -> Self {
         self.resource = Some(resource);
         self
     }
 
+    /// Sets the environment attributes conditions read as `env.`.
     pub fn with_env(mut self, env: &'a Attributes) -> Self {
         self.env = env;
         self
     }
 
+    /// Sets the instant of the decision, in milliseconds since the Unix epoch. Without it a tuple with
+    /// an expiry, or a condition that reads the clock, is unresolved.
     pub fn at(mut self, now: Option<u64>) -> Self {
         self.now = now;
         self
@@ -186,9 +239,13 @@ impl<'a> CaveatContext<'a> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Tuple {
+    /// The object the relation is on (`document:42`).
     pub object: ObjectRef,
+    /// The relation name (`viewer`).
     pub relation: String,
+    /// Who holds the relation: an object or a userset.
     pub subject: TupleSubject,
+    /// Condition and expiry, flattened into the same JSON object. Empty for a plain tuple.
     #[serde(flatten)]
     pub caveat: TupleCaveat,
 }
@@ -212,6 +269,7 @@ impl fmt::Display for Tuple {
 }
 
 impl Tuple {
+    /// A plain tuple: `subject` has `relation` on `object`, with no condition and no expiry.
     pub fn new(object: ObjectRef, relation: impl Into<String>, subject: ObjectRef) -> Self {
         Self {
             object,
@@ -221,6 +279,8 @@ impl Tuple {
         }
     }
 
+    /// A tuple whose subject is a userset: everyone who has `set_relation` on `set` has `relation` on
+    /// `object` (`document:42#viewer@group:9#member`).
     pub fn userset(
         object: ObjectRef,
         relation: impl Into<String>,
@@ -259,14 +319,49 @@ impl Tuple {
 /// The engine asks for one `(object, relation)` at a time and drains the answer before it asks the
 /// next, never from inside a visitor, so an implementation may answer from a cache it fills on demand
 /// (a query per object and relation, memoised) instead of holding every tuple.
+///
+/// # Examples
+///
+/// A store over a fixed list, with the default [`try_visit`](TupleStore::try_visit):
+///
+/// ```
+/// use strig::rebac::{TupleStore, TupleSubject};
+/// use strig::ObjectRef;
+///
+/// struct Fixed(Vec<(ObjectRef, String, ObjectRef)>);
+///
+/// impl TupleStore for Fixed {
+///     fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject)) {
+///         for (o, r, s) in &self.0 {
+///             if o == object && r == relation {
+///                 visitor(&TupleSubject::Object(s.clone()));
+///             }
+///         }
+///     }
+/// }
+///
+/// let store = Fixed(vec![(
+///     ObjectRef::new("document", "42"),
+///     "viewer".into(),
+///     ObjectRef::new("user", "alice"),
+/// )]);
+/// let mut seen = 0;
+/// store.visit(&ObjectRef::new("document", "42"), "viewer", &mut |_| seen += 1);
+/// assert_eq!(seen, 1);
+/// ```
 pub trait TupleStore {
+    /// Calls `visitor` with every subject written for `(object, relation)`, in no required order.
+    ///
+    /// The method cannot report a failure; a store that can fail overrides
+    /// [`try_visit`](TupleStore::try_visit) as well.
     fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject));
 
-    /// Like [`TupleStore::visit`], for a store that can fail to answer (a lazy backend whose query
-    /// failed or timed out). The relation checks of the engine call this one, and an error ends the
-    /// check with [`RebacError::Unavailable`]: it is never read as "no tuples", which would let a
-    /// relation that is subtracted (`Rewrite::Exclusion`) open access. A store that cannot fail keeps
-    /// the default, which delegates to `visit`.
+    /// Like [`TupleStore::visit`], for a store that can fail to answer.
+    ///
+    /// A failure is a lazy backend whose query failed or timed out. The relation checks of the engine
+    /// call this one, and an error ends the check with [`RebacError::Unavailable`]. It is never read
+    /// as "no tuples", which would let a relation that is subtracted (`Rewrite::Exclusion`) open
+    /// access. A store that cannot fail keeps the default, which delegates to `visit`.
     ///
     /// # Errors
     ///
@@ -307,10 +402,12 @@ pub trait TupleStore {
 #[non_exhaustive]
 #[error("{message}")]
 pub struct TupleStoreError {
+    /// What went wrong, for logs. It ends up in [`RebacError::Unavailable`].
     pub message: String,
 }
 
 impl TupleStoreError {
+    /// An error with `message`.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -342,10 +439,11 @@ impl<T: TupleStore + ?Sized> TupleStore for &T {
     }
 }
 
-/// A [`TupleStore`] that can also be walked from the other side: every object of a kind, and every
-/// subject of an object. The reverse queries of [`RelationSchema`] (which objects a subject
-/// reaches, who reaches an object) are built on these two methods; a database implementation
-/// answers each with one indexed query.
+/// A [`TupleStore`] that can also be walked from the other side.
+///
+/// The two extra methods list every object of a kind and every subject of an object. The reverse
+/// queries of [`RelationSchema`] (which objects a subject reaches, who reaches an object) are built
+/// on them; a database implementation answers each with one indexed query.
 pub trait TupleIndex: TupleStore {
     /// Objects of `kind` that appear as the object of at least one tuple. May repeat an object.
     ///
@@ -367,6 +465,10 @@ impl<T: TupleIndex + ?Sized> TupleIndex for &T {
     }
 }
 
+/// A [`TupleStore`] and [`TupleIndex`] that keeps the tuples in memory.
+///
+/// A subject is listed once per `(object, relation)`, in insertion order. The store never fails to
+/// answer, and it keeps the condition and expiry of each tuple.
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryTuples {
     map: HashMap<(ObjectRef, String), Subjects>,
@@ -380,6 +482,7 @@ struct Subjects {
 }
 
 impl InMemoryTuples {
+    /// An empty store.
     pub fn new() -> Self {
         Self::default()
     }
@@ -398,6 +501,8 @@ impl InMemoryTuples {
         true
     }
 
+    /// Removes the tuple with the same object, relation and subject, whatever its condition.
+    /// Returns `false` if there was none.
     pub fn remove(&mut self, tuple: &Tuple) -> bool {
         let key = (tuple.object.clone(), tuple.relation.clone());
         let Some(entry) = self.map.get_mut(&key) else {
@@ -410,10 +515,12 @@ impl InMemoryTuples {
         true
     }
 
+    /// Number of tuples held.
     pub fn len(&self) -> usize {
         self.map.values().map(|e| e.list.len()).sum()
     }
 
+    /// True when no tuple is held.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -597,32 +704,48 @@ pub enum Rewrite {
     This,
     /// Another relation on the same object (`editor` implies `viewer`).
     Computed {
+        /// The relation on the same object that implies this one.
         relation: String,
     },
     /// Follows `tupleset` to the parent object and checks `computed` there (`parent->member`).
     TupleToUserset {
+        /// Relation on this object whose subjects are the parents (`parent`).
         tupleset: String,
+        /// Relation checked on each parent (`member`).
         computed: String,
     },
+    /// Holds when any of the rewrites holds. An empty union never holds.
     Union {
+        /// The alternatives.
         of: Vec<Rewrite>,
     },
+    /// Holds when all of the rewrites hold. An empty intersection never holds.
     Intersection {
+        /// The rewrites that must all hold.
         of: Vec<Rewrite>,
     },
+    /// Holds when `base` holds and `subtract` does not (`but not`).
+    ///
+    /// When what `subtract` removes cannot be settled (a cycle, a tuple whose condition cannot be
+    /// evaluated), the check ends in [`RebacError::Cycle`] or [`RebacError::Undecided`] instead of
+    /// reading it as "removes nothing".
     Exclusion {
+        /// What is granted before the subtraction.
         base: Box<Rewrite>,
+        /// What is taken away from `base`.
         subtract: Box<Rewrite>,
     },
 }
 
 impl Rewrite {
+    /// [`Rewrite::Computed`]: the relation `relation` on the same object implies this one.
     pub fn computed(relation: impl Into<String>) -> Self {
         Self::Computed {
             relation: relation.into(),
         }
     }
 
+    /// [`Rewrite::TupleToUserset`]: follow `tupleset` to the parent and check `computed` there.
     pub fn from_parent(tupleset: impl Into<String>, computed: impl Into<String>) -> Self {
         Self::TupleToUserset {
             tupleset: tupleset.into(),
@@ -630,18 +753,21 @@ impl Rewrite {
         }
     }
 
+    /// [`Rewrite::Union`] of `of`.
     pub fn union(of: impl IntoIterator<Item = Rewrite>) -> Self {
         Self::Union {
             of: of.into_iter().collect(),
         }
     }
 
+    /// [`Rewrite::Intersection`] of `of`.
     pub fn intersection(of: impl IntoIterator<Item = Rewrite>) -> Self {
         Self::Intersection {
             of: of.into_iter().collect(),
         }
     }
 
+    /// [`Rewrite::Exclusion`]: `base` without `subtract`.
     pub fn exclusion(base: Rewrite, subtract: Rewrite) -> Self {
         Self::Exclusion {
             base: Box::new(base),
@@ -652,11 +778,19 @@ impl Rewrite {
 
 static THIS: Rewrite = Rewrite::This;
 
+/// Why a relation check could not be settled.
+///
+/// Every variant means "undecided", never "no": a caller that decides access must treat an error as a
+/// denial.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RebacError {
+    /// The derivation is deeper than the limit (the value). A cycle outside an exclusion does not
+    /// raise it; that path reads as `false`.
     #[error("maximum relation depth ({0}) exceeded")]
     DepthExceeded(usize),
+    /// The check would evaluate more than the allowed `(object, relation)` nodes (the value, see
+    /// [`DEFAULT_MAX_NODES`]).
     #[error("relation node budget ({0}) exceeded")]
     BudgetExceeded(usize),
     /// The relation being exclusion-subtracted is derived from itself, so its answer is undefined.
@@ -681,15 +815,18 @@ pub struct RelationSchema {
 }
 
 impl RelationSchema {
+    /// An empty schema: every relation is [`Rewrite::This`].
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Sets the rule of `relation` on objects of `kind`, replacing an earlier one.
     pub fn relation(mut self, kind: impl Into<String>, relation: impl Into<String>, rewrite: Rewrite) -> Self {
         self.rules.insert((kind.into(), relation.into()), rewrite);
         self
     }
 
+    /// The rule of `relation` on objects of `kind`; [`Rewrite::This`] when none was set.
     pub fn rewrite(&self, kind: &str, relation: &str) -> &Rewrite {
         self.rules
             .get(&(kind.to_string(), relation.to_string()))
@@ -697,6 +834,41 @@ impl RelationSchema {
     }
 
     /// Does `subject` have `relation` on `object`?
+    ///
+    /// `max_depth` bounds how many rewrite steps (computed relations, parents, usersets) one
+    /// derivation may follow. At most [`DEFAULT_MAX_NODES`] `(object, relation)` nodes are evaluated.
+    /// A tuple with a condition or an expiry is not in force here: this call has no request and no
+    /// instant (see [`RelationSchema::check_with`]).
+    ///
+    /// # Errors
+    ///
+    /// [`RebacError::DepthExceeded`] and [`RebacError::BudgetExceeded`] when a bound is hit,
+    /// [`RebacError::Cycle`] when a relation under an exclusion is derived from itself, and
+    /// [`RebacError::Unavailable`] when the store cannot answer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strig::rebac::{InMemoryTuples, RelationSchema, Rewrite, Tuple};
+    /// use strig::ObjectRef;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let schema = RelationSchema::new().relation(
+    ///     "folder",
+    ///     "viewer",
+    ///     Rewrite::union([Rewrite::This, Rewrite::from_parent("parent", "viewer")]),
+    /// );
+    /// let mut store = InMemoryTuples::new();
+    /// let (inner, outer) = (ObjectRef::new("folder", "inner"), ObjectRef::new("folder", "outer"));
+    /// let ana = ObjectRef::new("user", "ana");
+    /// store.insert(Tuple::new(inner.clone(), "parent", outer.clone()));
+    /// store.insert(Tuple::new(outer, "viewer", ana.clone()));
+    ///
+    /// assert!(schema.check(&store, &inner, "viewer", &ana, 10)?);
+    /// assert!(!schema.check(&store, &inner, "viewer", &ObjectRef::new("user", "bo"), 10)?);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn check(
         &self,
         store: &dyn TupleStore,
@@ -711,6 +883,10 @@ impl RelationSchema {
     /// Like [`RelationSchema::check`], with the most nodes the derivation may evaluate. Each
     /// `(object, relation)` is evaluated once per call; past `max_nodes` the answer is
     /// [`RebacError::BudgetExceeded`], which callers treat as they treat `DepthExceeded`.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`RelationSchema::check`], with the budget set to `max_nodes`.
     pub fn check_bounded(
         &self,
         store: &dyn TupleStore,
@@ -731,10 +907,17 @@ impl RelationSchema {
         )
     }
 
-    /// Like [`RelationSchema::check_bounded`], with what the conditions and expiries of tuples read
-    /// (see [`CaveatContext`]). A tuple that is not in force is left out; one whose condition cannot
+    /// Like [`RelationSchema::check_bounded`], with the context the tuples' conditions and expiries
+    /// read (see [`CaveatContext`]).
+    ///
+    /// A tuple that is not in force is left out; one whose condition cannot
     /// be evaluated is left out too, and when it sits under a `but not` the check ends with
     /// [`RebacError::Undecided`] instead of reading it as absent.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`RelationSchema::check`], plus [`RebacError::Undecided`] when a tuple under a
+    /// `but not` has a condition or expiry that cannot be evaluated.
     #[allow(clippy::too_many_arguments)]
     pub fn check_with(
         &self,

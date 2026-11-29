@@ -42,7 +42,9 @@ use proc_macro::TokenStream;
 
 /// Compiles and validates a policy written as a text literal.
 ///
-/// ```ignore
+/// # Examples
+///
+/// ```
 /// let p: strig::dsl::Policy = strig_macros::policy!(r#"
 /// language blocks
 ///
@@ -52,6 +54,8 @@ use proc_macro::TokenStream;
 ///   targets = [org]
 /// }
 /// "#);
+/// assert!(p.to_json()?.contains("org.read"));
+/// # Ok::<(), serde_json::Error>(())
 /// ```
 ///
 /// A policy with an error stops the build, with the diagnostic as the message.
@@ -73,8 +77,13 @@ pub fn policy(input: TokenStream) -> TokenStream {
 /// swap files in the crate directory during the build could still race the check; they can
 /// already run code in the build (`build.rs`), so this is not a boundary.
 ///
-/// ```ignore
-/// let p: strig::dsl::Policy = strig_macros::include_policy!("policies/main.strig");
+/// # Examples
+///
+/// ```
+/// // Relative to the crate's manifest directory.
+/// let p: strig::dsl::Policy = strig_macros::include_policy!("tests/fixtures/ok.strig");
+/// assert!(p.to_json()?.contains("org.read"));
+/// # Ok::<(), serde_json::Error>(())
 /// ```
 #[proc_macro]
 pub fn include_policy(input: TokenStream) -> TokenStream {

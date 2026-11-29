@@ -3,6 +3,9 @@
 //! [`RoleTemplate::materialize`] produces ordinary grants with the template id and version in the
 //! metadata of the change. Changing the template afterwards does not touch what was already
 //! materialized: the copies are plain grants, edited and removed like any other.
+//!
+//! Build a [`RoleTemplate`] from [`TemplateGrant`]s, call [`RoleTemplate::materialize`] for a
+//! subject, then [`Materialized::apply`] it through [`Governance`].
 
 use serde::{Deserialize, Serialize};
 
@@ -27,13 +30,17 @@ pub const META_TEMPLATE_VERSION: &str = "template_version";
 pub struct TemplateGrant {
     /// Unique inside the template; the materialized grant id is `<prefix>:<id>`.
     pub id: String,
+    /// Key of the permission the grant covers.
     pub permission: String,
+    /// What the grant applies to.
     pub target: TargetSelector,
+    /// Allow or deny; [`Effect::Allow`] when absent from the JSON.
     #[serde(default = "default_effect")]
     pub effect: Effect,
     /// Fixed scope of this grant; without it, the scope given to `materialize` applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Anchor>,
+    /// Condition copied onto each materialized grant; `None` for an unconditional grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<Condition>,
 }
@@ -55,12 +62,14 @@ impl TemplateGrant {
         }
     }
 
+    /// Fixes the scope of this grant, so [`RoleTemplate::materialize`] does not override it.
     #[must_use]
     pub fn scoped(mut self, scope: Anchor) -> Self {
         self.scope = Some(scope);
         self
     }
 
+    /// Sets the condition the materialized grant carries.
     #[must_use]
     pub fn when(mut self, condition: Condition) -> Self {
         self.condition = Some(condition);
@@ -73,12 +82,16 @@ impl TemplateGrant {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RoleTemplate {
+    /// Template id, recorded as [`META_TEMPLATE`] in the provenance.
     pub id: String,
+    /// Template version, recorded as [`META_TEMPLATE_VERSION`]. Bump it when the grants change.
     pub version: u32,
+    /// The model grants, materialized in this order (before dependency ordering).
     pub grants: Vec<TemplateGrant>,
 }
 
 impl RoleTemplate {
+    /// An empty template with `id` and `version`.
     pub fn new(id: impl Into<String>, version: u32) -> Self {
         Self {
             id: id.into(),
@@ -87,6 +100,7 @@ impl RoleTemplate {
         }
     }
 
+    /// Appends a model grant.
     #[must_use]
     pub fn grant(mut self, grant: TemplateGrant) -> Self {
         self.grants.push(grant);
@@ -143,8 +157,11 @@ impl RoleTemplate {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Materialized {
+    /// Id of the source template.
     pub template: String,
+    /// Version of the source template at materialization.
     pub template_version: u32,
+    /// One [`Mutation::Add`] per model grant, in template order. Prefer [`Materialized::ordered`].
     pub mutations: Vec<Mutation>,
     /// Provenance (`template`, `template_version`), sent as the metadata of each change.
     pub meta: Attributes,

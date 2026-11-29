@@ -1,12 +1,12 @@
 //! Separation of duties.
 //!
 //! Static: the catalog declares sets of roles or permissions nobody accumulates
-//! ([`MutualExclusion`](crate::MutualExclusion)) and [`SeparationOfDuties`] refuses the change that
+//! ([`MutualExclusion`]) and [`SeparationOfDuties`] refuses the change that
 //! would create the accumulation, reached by a direct role, an inherited one, a grant or a temporary
 //! elevation.
 //!
 //! Dynamic: the catalog declares rules "who did `first` on a resource does not do `then` on it"
-//! ([`ActionConflict`](crate::ActionConflict)). The engine evaluates them in every decision, before
+//! ([`ActionConflict`]). The engine evaluates them in every decision, before
 //! the overrides, from a history the caller supplies as a resource attribute (or in `env`); the core
 //! does no IO.
 
@@ -37,9 +37,13 @@ pub const SEPARATION_PREFIX: &str = "separation:";
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Clash {
+    /// Name of the [`MutualExclusion`] that the subject violates.
     pub set: String,
+    /// Whether the set is of roles or of permissions.
     pub of: ExclusiveKind,
+    /// One of the two members held, the smaller of the pair in string order.
     pub first: String,
+    /// The other member held.
     pub second: String,
     /// Where they clash: `None` for a global set, otherwise the anchor (`org:1`, or `org` when the
     /// holding is not tied to one instance).
@@ -216,6 +220,41 @@ pub fn clashes_of(engine: &Engine, subject: &Subject, grants: &[Grant], now: Opt
 /// the user is among the `subjects`, or a [`SubjectSource`] is set with [`with_source`](Self::with_source)
 /// (a source that fails refuses the grant). With [`strict`](Self::strict), a grant that carries a member
 /// of a set of permissions to a user the invariant cannot read is refused.
+///
+/// # Examples
+///
+/// ```
+/// use strig::*;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder()
+///     .target_kinds(["payment"])
+///     .permission(PermissionDef::new("payment.create").targets(["payment"]))
+///     .mutually_exclusive(MutualExclusion::new(
+///         "payment_duties",
+///         ExclusiveKind::Roles,
+///         ["maker", "checker"],
+///     ))
+///     .build()?;
+/// let engine = Engine::builder(catalog).build()?;
+/// let governance = Governance::new().with(SeparationOfDuties::new());
+///
+/// // Bob is a maker, so he cannot also become a checker.
+/// let bob = Subject::user("bob").with_role("maker");
+/// let change = Mutation::AssignRole {
+///     subject: bob.clone(),
+///     role: RoleAssignment::new("checker"),
+/// };
+/// let root = Subject::user("root");
+/// let refused = governance.apply(&engine, &root, &[], &change, None).unwrap_err();
+/// assert_eq!(refused[0].invariant, "separation_of_duties");
+///
+/// // `clashes_of` reports the same clash for a subject that already holds both.
+/// let both = Subject::user("eve").with_role("maker").with_role("checker");
+/// assert_eq!(clashes_of(&engine, &both, &[], None).len(), 1);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Default)]
 pub struct SeparationOfDuties {
     subjects: Vec<Subject>,
@@ -234,6 +273,7 @@ impl fmt::Debug for SeparationOfDuties {
 }
 
 impl SeparationOfDuties {
+    /// The invariant with no known subjects, no source and no strict mode.
     pub fn new() -> Self {
         Self::default()
     }
@@ -405,6 +445,8 @@ pub struct SeparationRule {
 }
 
 impl SeparationRule {
+    /// The override for `rule`. Its name is `separation:` followed by the name of the rule
+    /// ([`SEPARATION_PREFIX`]).
     pub fn new(rule: ActionConflict) -> Self {
         let name = format!("{SEPARATION_PREFIX}{}", rule.name);
         Self { rule, name }

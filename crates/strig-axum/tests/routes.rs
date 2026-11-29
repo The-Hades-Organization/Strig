@@ -1,3 +1,5 @@
+//! The HTTP routes of `strig-axum` against an in-process router.
+
 use std::sync::Arc;
 use std::time::Duration;
 

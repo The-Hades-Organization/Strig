@@ -6,6 +6,8 @@
 //! `/access/v1/search/resource`, plus `GET /.well-known/authzen-configuration` when an issuer is
 //! configured. Deadlines, body limits, the work budget and whatever layers the embedder puts
 //! around the router apply as they do to `/v1`. `API.md` has the mapping.
+//!
+//! Start with [`AuthzenConfig`] and hand it to [`DecisionServer::with_authzen`](crate::DecisionServer::with_authzen).
 
 mod handlers;
 mod map;
@@ -69,6 +71,25 @@ pub enum AuthzenConfigError {
 }
 
 /// The conventions that map AuthZEN to Strig, and the limits of the search endpoints.
+///
+/// Pass it to [`DecisionServer::with_authzen`](crate::DecisionServer::with_authzen). The defaults
+/// read `roles`, `principals` and `path` from the `properties` of an entity and serve no metadata
+/// document and no Resource Search until an issuer or a [`ResourceCatalog`] is set.
+///
+/// # Examples
+///
+/// ```
+/// use strig_server::AuthzenConfig;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let config = AuthzenConfig::default()
+///     .with_issuer("https://pdp.example.com")?
+///     .with_reasons(true)
+///     .with_max_page_size(100);
+/// # let _ = config;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct AuthzenConfig {

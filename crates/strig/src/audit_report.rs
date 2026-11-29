@@ -221,12 +221,48 @@ pub struct PolicyUse {
     pub version: Option<String>,
     /// Records that carry exactly this pair.
     pub records: u64,
-    /// Time of the first and of the last of those records, in milliseconds since the Unix epoch.
+    /// Earliest of those records' times, in milliseconds since the Unix epoch.
     pub first_ms: u64,
+    /// Latest of those records' times, in milliseconds since the Unix epoch.
     pub last_ms: u64,
 }
 
 /// The report. Maps are ordered by key, so the same trail always yields the same JSON.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use strig::audit::{AuditLevel, Auditor, MemoryAuditLog};
+/// use strig::audit_report::{Anchors, ConformanceReport};
+/// use strig::*;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder()
+///     .target_kinds(["project"])
+///     .broad_target("org")
+///     .permission(PermissionDef::new("project.view").targets(["project"]))
+///     .build()?;
+/// let engine = Engine::builder(catalog).build()?;
+/// let grants: Vec<Grant> = Vec::new();
+/// let ana = Subject::user("ana");
+/// let project = Resource::new("project", "p1").within("org", "acme");
+///
+/// let log = Arc::new(MemoryAuditLog::new());
+/// let auditor = Auditor::new(AuditLevel::Forensic, log.clone());
+/// let ctx = Context::new(&grants);
+/// let request = Request::new(&ana, "project.view", &project);
+/// let (_decision, record) = auditor.decide(&engine, &ctx, &request, &Attributes::new());
+/// record?;
+///
+/// // Check the trail against the head published for it.
+/// let head = auditor.chain_head().ok_or("no record was written")?;
+/// let report = ConformanceReport::build(&log.records(), &Anchors::default().head(head));
+/// assert!(report.is_conforming());
+/// assert_eq!(report.records, 1);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct ConformanceReport {

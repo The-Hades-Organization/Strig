@@ -19,8 +19,12 @@ use crate::quote_ident;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WindowColumns {
+    /// Column with the first instant the grant is in force; `NULL` means no lower bound. Default `valid_from`.
     pub valid_from: String,
+    /// Column with the first instant the grant is no longer in force; `NULL` means no upper bound.
+    /// Default `valid_until`.
     pub valid_until: String,
+    /// Column with the grant's effect. Default `effect`.
     pub effect: String,
     /// Value of the effect column that marks an allow grant (`Effect::Allow` serializes as
     /// `allow`). Any other value, `NULL` included, is treated as possibly a deny.
@@ -29,24 +33,28 @@ pub struct WindowColumns {
 
 impl WindowColumns {
     #[must_use]
+    /// Sets [`WindowColumns::valid_from`].
     pub fn with_valid_from(mut self, valid_from: impl Into<String>) -> Self {
         self.valid_from = valid_from.into();
         self
     }
 
     #[must_use]
+    /// Sets [`WindowColumns::valid_until`].
     pub fn with_valid_until(mut self, valid_until: impl Into<String>) -> Self {
         self.valid_until = valid_until.into();
         self
     }
 
     #[must_use]
+    /// Sets [`WindowColumns::effect`].
     pub fn with_effect(mut self, effect: impl Into<String>) -> Self {
         self.effect = effect.into();
         self
     }
 
     #[must_use]
+    /// Sets [`WindowColumns::allow_effect`].
     pub fn with_allow_effect(mut self, allow_effect: impl Into<String>) -> Self {
         self.allow_effect = allow_effect.into();
         self
@@ -80,6 +88,7 @@ impl std::error::Error for InstantOutOfRange {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WindowPredicate {
+    /// The expression, with quoted column names. Append it to a `WHERE` clause with `AND`.
     pub sql: String,
     /// Bind this as parameter `param_index`. `None` when the predicate has no placeholder.
     pub param: Option<i64>,

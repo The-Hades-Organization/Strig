@@ -1,3 +1,9 @@
+//! Attribute values and the attribute maps that conditions read.
+//!
+//! [`Value`] is the dynamic type of an attribute on a subject, a resource or the request context,
+//! and [`Attributes`] maps names to values. [`Condition`](crate::condition::Condition) compares
+//! against them.
+
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -8,11 +14,17 @@ use serde::{Deserialize, Serialize};
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum Value {
+    /// Absence of a value. Serializes as JSON `null`.
     Null,
+    /// A boolean.
     Bool(bool),
+    /// A 64-bit integer. Compares exactly against [`Value::Float`], without rounding to `f64`.
     Int(i64),
+    /// A 64-bit float. `NaN` has no ordering and equals nothing, itself included.
     Float(f64),
+    /// A string.
     Str(String),
+    /// A list of values. Lists have no ordering; compare them with [`PartialEq`].
     List(Vec<Value>),
 }
 
@@ -64,6 +76,7 @@ impl Value {
         }
     }
 
+    /// The string inside a [`Value::Str`], or `None` for any other variant.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(s) => Some(s),

@@ -70,3 +70,6 @@ required-features = ["envoy"]
 [[example]]
 name = "envoy"
 required-features = ["envoy"]
+
+[lints]
+workspace = true

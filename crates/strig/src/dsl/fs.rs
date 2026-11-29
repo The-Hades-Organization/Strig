@@ -24,19 +24,30 @@ pub enum FsError {
     /// The operating system refused, or the file is not valid UTF-8 text.
     #[error("cannot access `{}`: {source}", path.display())]
     Io {
+        /// The file or directory involved.
         path: PathBuf,
+        /// The error of the operating system, or the UTF-8 failure.
         #[source]
         source: io::Error,
     },
     /// The file is larger than [`MAX_SOURCE_BYTES`].
     #[error("`{}` is larger than {MAX_SOURCE_BYTES} bytes", path.display())]
-    TooLarge { path: PathBuf },
+    TooLarge {
+        /// The file that is too large.
+        path: PathBuf,
+    },
     /// The directory holds more than [`MAX_FILES`] policy files.
     #[error("`{}` holds more than {MAX_FILES} policy files", path.display())]
-    TooManyFiles { path: PathBuf },
+    TooManyFiles {
+        /// The directory that holds too many files.
+        path: PathBuf,
+    },
     /// A file is a link or resolved to a place outside the directory being read.
     #[error("`{}` resolves outside the directory", path.display())]
-    Outside { path: PathBuf },
+    Outside {
+        /// The file that resolves outside the directory.
+        path: PathBuf,
+    },
     /// The text is not valid policy.
     #[error(transparent)]
     Syntax(#[from] Diagnostics),
@@ -103,8 +114,9 @@ pub fn read_file(path: impl AsRef<Path>) -> Result<Parsed, FsError> {
     Ok(parse(&path.display().to_string(), &text)?)
 }
 
-/// Reads every `.strig` file of a directory (not its subdirectories) into a [`Project`], in
-/// alphabetical order. Links are not followed: a `.strig` that is a link is refused with
+/// Reads every `.strig` file of a directory into a [`Project`], in alphabetical order.
+///
+/// Subdirectories are not read. Links are not followed: a `.strig` that is a link is refused with
 /// [`FsError::Outside`] naming it, and every file must resolve inside the directory. `path`
 /// itself is resolved following links, so it must come from a trusted source, never from
 /// external input. The files hold at most [`MAX_FILES`] and, together, [`MAX_PROJECT_BYTES`] bytes.
@@ -209,8 +221,9 @@ pub fn write_file(path: impl AsRef<Path>, policy: &Policy, language: Language) -
     Ok(())
 }
 
-/// Reads every `*.strig-test.json` file of a directory (not its subdirectories), in alphabetical
-/// order, and loads the fixture of each one that names a file. Links are refused as in
+/// Reads every `*.strig-test.json` file of a directory, in alphabetical order.
+///
+/// Subdirectories are not read. The fixture of each test file that names one is loaded too. Links are refused as in
 /// [`read_dir`]. A fixture path must stay inside the directory: an absolute path, a `..` or a
 /// link is [`FsError::Outside`].
 ///

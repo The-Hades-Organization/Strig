@@ -3,6 +3,30 @@
 //! [`Client::check`] never returns an allow it did not get from the server. A network failure, a
 //! timeout, a 5xx, an answer it cannot read or an open circuit all come back as
 //! [`ClientDecision::Denied`] with the typed [`Failure`] that caused it.
+//!
+//! Start with [`Client::http`] and a [`ClientConfig`]. The request and response types are in
+//! [`wire`](crate::wire); [`CircuitBreaker`] and [`Transport`] are public to be reused or replaced.
+//!
+//! # Examples
+//!
+//! ```no_run
+//! use strig::{Resource, Subject};
+//! use strig_server::client::{Client, ClientConfig};
+//! use strig_server::wire::CheckRequest;
+//!
+//! # #[tokio::main]
+//! # async fn main() {
+//! let client = Client::http("http://127.0.0.1:8080", ClientConfig::default());
+//! let request = CheckRequest::new(
+//!     Subject::user("ana"),
+//!     "document.view",
+//!     Resource::new("document", "d1"),
+//! );
+//! if client.check(&request).await.is_allowed() {
+//!     // serve the document
+//! }
+//! # }
+//! ```
 
 mod breaker;
 mod transport;
@@ -54,14 +78,27 @@ pub enum Failure {
     Unreachable,
     /// The server answered 5xx (the fail-closed 503 included).
     #[error("the server failed with status {status}")]
-    Server { status: u16, code: Option<ErrorCode> },
+    Server {
+        /// The HTTP status, 500 or more.
+        status: u16,
+        /// The stable code of the error body, or `None` when the body had none the client could read.
+        code: Option<ErrorCode>,
+    },
     /// The server refused the request (4xx): a bug in the caller, not an outage.
     #[error("the server rejected the request with status {status}")]
-    Rejected { status: u16, code: Option<ErrorCode> },
+    Rejected {
+        /// The HTTP status, 400 to 499.
+        status: u16,
+        /// The stable code of the error body, or `None` when the body had none the client could read.
+        code: Option<ErrorCode>,
+    },
     /// A status the contract does not use for a decision route: 1xx, 3xx or a 2xx other than 200.
     /// The breaker counts it as a failure.
     #[error("the server answered with the unexpected status {status}")]
-    UnexpectedStatus { status: u16 },
+    UnexpectedStatus {
+        /// The HTTP status the server sent.
+        status: u16,
+    },
     /// A 200 answer that is not what the route promises.
     #[error("the answer of the server could not be understood")]
     InvalidResponse,
@@ -101,10 +138,13 @@ pub enum ClientDecision {
 }
 
 impl ClientDecision {
+    /// Whether the server answered and its decision allows. A [`ClientDecision::Denied`] is never
+    /// allowed.
     pub fn is_allowed(&self) -> bool {
         matches!(self, ClientDecision::Remote(answer) if answer.decision.is_allowed())
     }
 
+    /// [`Effect::Allow`] exactly when [`ClientDecision::is_allowed`]; [`Effect::Deny`] otherwise.
     pub fn effect(&self) -> Effect {
         if self.is_allowed() { Effect::Allow } else { Effect::Deny }
     }
@@ -130,18 +170,22 @@ impl ClientDecision {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct ClientConfig {
-    /// Deadline of every call. It is also sent to the server.
+    /// Deadline of every call. It is also sent to the server in the `x-strig-timeout-ms` header
+    /// (see [`TIMEOUT_HEADER`](crate::TIMEOUT_HEADER)). Default: 2 seconds.
     pub timeout: Duration,
+    /// When the circuit opens and for how long. Default: see [`BreakerConfig`].
     pub breaker: BreakerConfig,
 }
 
 impl ClientConfig {
+    /// Sets [`ClientConfig::timeout`].
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
+    /// Sets [`ClientConfig::breaker`].
     #[must_use]
     pub fn with_breaker(mut self, breaker: BreakerConfig) -> Self {
         self.breaker = breaker;
@@ -159,6 +203,14 @@ impl Default for ClientConfig {
 }
 
 /// Calls a Strig decision server.
+///
+/// Every call has a timeout and goes through a [`CircuitBreaker`]. A failure to get an answer is
+/// never an allow: [`Client::check`] and [`Client::check_batch`] return a
+/// [`ClientDecision::Denied`], and the query methods return a [`Failure`]. The client holds no
+/// per-call state, so one instance can be shared.
+///
+/// The client sends no credentials. For TLS or authentication, give it your own [`Transport`] with
+/// [`Client::new`].
 pub struct Client {
     transport: Arc<dyn Transport>,
     breaker: CircuitBreaker,
@@ -185,6 +237,7 @@ impl Client {
         }
     }
 
+    /// The phase of the circuit breaker now.
     pub fn breaker_state(&self) -> BreakerState {
         self.breaker.state()
     }
@@ -197,8 +250,9 @@ impl Client {
         }
     }
 
-    /// Like [`Client::check`], but the server answers only from data at `min_revision` or later. A
-    /// server that is behind, or cannot compare the token, answers 503 and the call is a
+    /// Like [`Client::check`], but the server answers only from data at `min_revision` or later.
+    ///
+    /// A server that is behind, or cannot compare the token, answers 503 and the call is a
     /// [`ClientDecision::Denied`] carrying [`ErrorCode::RevisionNotReached`] or
     /// [`ErrorCode::RevisionMismatch`]; it never decides from older data.
     pub async fn check_at_least(&self, request: &CheckRequest, min_revision: &Revision) -> ClientDecision {

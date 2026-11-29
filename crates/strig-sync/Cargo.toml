@@ -36,3 +36,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "te
 [[test]]
 name = "observability"
 required-features = ["tracing"]
+
+[lints]
+workspace = true

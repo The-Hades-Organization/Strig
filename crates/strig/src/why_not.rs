@@ -34,6 +34,20 @@ use crate::resource::{Anchor, Resource};
 use crate::subject::{RoleAssignment, Subject};
 
 /// Bounds of a [`crate::Engine::why_not`] call.
+///
+/// The default (`WhyNotOptions::default()`) is enough for most uses. Tighten it when the call runs
+/// on a latency-sensitive path.
+///
+/// # Examples
+///
+/// ```
+/// use strig::{QueryLimits, WhyNotOptions};
+///
+/// let options = WhyNotOptions::default()
+///     .with_max_remedies(3)
+///     .with_limits(QueryLimits::default().with_max_decisions(1_000));
+/// assert_eq!(options.max_remedies, 3);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WhyNotOptions {
@@ -49,12 +63,14 @@ impl WhyNotOptions {
     /// Default of [`WhyNotOptions::max_remedies`].
     pub const DEFAULT_MAX_REMEDIES: usize = 16;
 
+    /// Sets [`WhyNotOptions::limits`].
     #[must_use]
     pub fn with_limits(mut self, limits: QueryLimits) -> Self {
         self.limits = limits;
         self
     }
 
+    /// Sets [`WhyNotOptions::max_remedies`].
     #[must_use]
     pub fn with_max_remedies(mut self, max_remedies: usize) -> Self {
         self.max_remedies = max_remedies;
@@ -78,11 +94,17 @@ impl Default for WhyNotOptions {
 pub enum Cause {
     /// An override ruled before the grants. No change of grants or roles can undo it, so there are
     /// no remedies.
-    Override { name: String },
+    Override {
+        /// [`Override::name`](crate::Override::name) of the override that ruled.
+        name: String,
+    },
     /// A `deny` grant decided.
     Deny {
+        /// Id of the deciding `deny`.
         grant_id: String,
+        /// Permission the `deny` names.
         permission: String,
+        /// Where the `deny` is anchored.
         target: TargetSelector,
     },
     /// No grant applied (default deny).
@@ -93,7 +115,12 @@ pub enum Cause {
     /// can allow it.
     OverrideOnlyPermission,
     /// A prerequisite (`depends_on`) is not allowed; `cause` is what denied that prerequisite.
-    MissingPrerequisite { prerequisite: String, cause: Box<Cause> },
+    MissingPrerequisite {
+        /// The prerequisite that is not allowed.
+        prerequisite: String,
+        /// What denied that prerequisite.
+        cause: Box<Cause>,
+    },
 }
 
 /// A known governance rule the remedy runs into.
@@ -119,27 +146,43 @@ pub enum Caveat {
 pub enum Change {
     /// Assign `role` to the subject, restricted to `scope` (the narrowest step of the path).
     AssignRole {
+        /// The role to assign. It already has an applicable `allow` for the request.
         role: String,
+        /// The step to restrict the assignment to, or `None` for an unscoped role.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<Anchor>,
     },
     /// Add this `allow` (its id is a placeholder).
-    AddGrant { grant: Box<Grant> },
+    AddGrant {
+        /// The `allow` to add, for the subject on the most specific step of the path.
+        grant: Box<Grant>,
+    },
     /// Remove the `deny` that decided.
     RemoveDeny {
+        /// Id of the `deny` to remove.
         grant_id: String,
+        /// Permission the `deny` names.
         permission: String,
+        /// Where the `deny` is anchored.
         target: TargetSelector,
     },
     /// Take `field` out of the `fields` of the `deny` that decided.
-    NarrowDeny { grant_id: String, field: String },
+    NarrowDeny {
+        /// Id of the `deny` to narrow.
+        grant_id: String,
+        /// The field of the request, which the `deny` would stop covering.
+        field: String,
+    },
     /// Make the condition of this `allow` hold. `failed` are the leaves that were false and
     /// `unresolved` the ones that could not be evaluated (a missing attribute, for example), with the
     /// values the engine saw.
     SatisfyCondition {
+        /// Id of the `allow` whose condition did not hold.
         grant_id: String,
+        /// Labels of the leaves that evaluated to false (see [`ConditionTrace::label`]).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         failed: Vec<String>,
+        /// Labels of the leaves that could not be evaluated.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unresolved: Vec<String>,
     },
@@ -164,11 +207,13 @@ impl Change {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Remedy {
+    /// The change, with its own fields written alongside the others.
     #[serde(flatten)]
     pub change: Change,
     /// Position of the path step the change acts on (0 = most specific), when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<usize>,
+    /// Governance rules the change is known to run into. Empty when none applies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caveats: Vec<Caveat>,
 }
@@ -177,6 +222,7 @@ pub struct Remedy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Remedies {
+    /// What denied the request.
     pub cause: Cause,
     /// Verified changes, smallest and most specific first. Empty when nothing alone would allow.
     pub remedies: Vec<Remedy>,
@@ -225,6 +271,45 @@ impl Engine {
     /// The answer names the cause ([`Cause`]); when an override decided it says so and offers no
     /// remedy. Grants of other subjects are never listed: only the `deny` that decided is named, and
     /// only a role's `allow` is used to suggest that role.
+    ///
+    /// The cost is the explanation plus at most [`QueryLimits::max_decisions`] further decisions.
+    /// The answer is a suggestion for a person to review: the invariants of a
+    /// [`Governance`](crate::Governance) are not consulted, so a remedy may still be refused when
+    /// applied.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use strig::*;
+    ///
+    /// let catalog = Catalog::builder()
+    ///     .target_kinds(["project"])
+    ///     .permission(PermissionDef::new("project.view").targets(["project"]))
+    ///     .permission(PermissionDef::new("project.edit").targets(["project"]))
+    ///     .build()?;
+    /// let engine = Engine::builder(catalog).build()?;
+    /// let grants = vec![
+    ///     Grant::allow("view", SubjectMatcher::role("member"), "project.view", TargetSelector::kind("project")),
+    ///     Grant::allow("edit", SubjectMatcher::role("editor"), "project.edit", TargetSelector::kind("project")),
+    /// ];
+    /// let ctx = Context::new(&grants);
+    /// let ana = Subject::user("ana").with_role("member");
+    /// let project = Resource::new("project", "p1");
+    /// let options = WhyNotOptions::default();
+    ///
+    /// // Already allowed: nothing to fix.
+    /// assert!(engine.why_not(&ctx, &Request::new(&ana, "project.view", &project), &options).is_none());
+    ///
+    /// // Denied: the engine names the cause and a role that would allow it.
+    /// let answer = engine
+    ///     .why_not(&ctx, &Request::new(&ana, "project.edit", &project), &options)
+    ///     .expect("denied, so there is an answer");
+    /// assert_eq!(answer.cause, Cause::NoApplicableGrant);
+    /// assert!(answer.remedies.iter().any(|r| matches!(&r.change, Change::AssignRole { role, .. } if role == "editor")));
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn why_not(&self, ctx: &Context<'_>, request: &Request<'_>, options: &WhyNotOptions) -> Option<Remedies> {
         let explanation = self.explain(ctx, request);
         if explanation.decision.is_allowed() {

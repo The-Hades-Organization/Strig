@@ -9,6 +9,32 @@
 //!   [`ServerMessage`]s for SSE or WebSocket; `strig-axum` wires that into axum.
 //! - [`CapabilityCache`]: cache of [`strig::CapabilitySet`] invalidated by the hub.
 //!
+//! # Examples
+//!
+//! Publish a change on a hub and see it arrive:
+//!
+//! ```
+//! use strig::Anchor;
+//! use strig_sync::{Change, Hub};
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let hub = Hub::new();
+//! let mut changes = hub.subscribe();
+//! hub.publish(Change::roles("ana", Anchor::new("org", "acme"))).await?;
+//! assert_eq!(changes.recv().await?.subject.as_deref(), Some("ana"));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Where to go
+//!
+//! - [`hub`]: publishing, relaying and expiry notices.
+//! - [`session`] and [`protocol`]: what a connected client receives and sends.
+//! - [`provider`]: how a session computes capabilities ([`GrantLoader`], [`EngineProvider`]).
+//! - [`consistency`]: reading your own writes with a revision.
+//! - Documentation: <https://strig.vercel.app/docs>.
+//!
 //! See the [repository README](https://github.com/The-Hades-Organization/Strig) for the full guide.
 
 pub mod cache;

@@ -22,3 +22,6 @@ strig = { workspace = true, features = ["dsl-fs", "audit", "timestamp", "import"
 serde_json.workspace = true
 
 [dev-dependencies]
+
+[lints]
+workspace = true
