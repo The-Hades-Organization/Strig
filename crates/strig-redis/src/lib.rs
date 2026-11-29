@@ -1,6 +1,18 @@
-//! Redis pub/sub transport for the [`strig_sync::Hub`].
+//! Redis for Strig: a pub/sub transport for the [`strig_sync::Hub`], and stores that keep
+//! grants and exclusive leases in Redis.
 //!
-//! See the [repository README](https://github.com/The-Hades-Organization/Strig) for the full guide.
+//! - [`RedisTransport`]: carries [`strig_sync::Change`] notices between instances.
+//! - `RedisStore` (feature `store`, on by default): grants, tuples and role assignments shared by
+//!   several processes.
+//! - `RedisExclusiveStore` (feature `exclusive`, on by default): leases for resources held across
+//!   processes.
+//!
+//! Documentation: <https://strig.vercel.app/docs>. See also the
+//! [repository README](https://github.com/The-Hades-Organization/Strig).
+//!
+//! # Examples
+//!
+//! Connect two instances through one channel; every instance uses the same channel name:
 //!
 //! ```no_run
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,6 +47,12 @@ use redis::{AsyncCommands, Client};
 use strig_sync::{Change, ChangeStream, Transport, TransportError};
 use tokio::sync::OnceCell;
 
+/// [`Transport`] over Redis pub/sub, for [`Hub`](strig_sync::Hub)s on different instances.
+///
+/// All instances that should hear each other use the same channel. Delivery is at most once: a
+/// message published while an instance is disconnected is lost, which the hub covers by emitting
+/// [`ChangeKind::Resync`](strig_sync::ChangeKind::Resync) on reconnection. Redis does not
+/// authenticate the senders, so keep the channel on a network and an ACL you trust.
 pub struct RedisTransport {
     client: Client,
     channel: String,
@@ -46,10 +64,19 @@ fn connection(error: redis::RedisError) -> TransportError {
 }
 
 impl RedisTransport {
+    /// Creates a transport for the Redis server at `url`, publishing and listening on `channel`.
+    ///
+    /// It does not connect yet: the first [`publish`](Transport::publish) or
+    /// [`subscribe`](Transport::subscribe) does.
+    ///
+    /// # Errors
+    ///
+    /// [`TransportError::Connection`] when `url` is not a valid Redis URL.
     pub fn new(url: &str, channel: impl Into<String>) -> Result<Self, TransportError> {
         Ok(Self::from_client(Client::open(url).map_err(connection)?, channel))
     }
 
+    /// Creates a transport from a [`Client`] you already configured (TLS, credentials), on `channel`.
     pub fn from_client(client: Client, channel: impl Into<String>) -> Self {
         Self {
             client,
@@ -58,6 +85,7 @@ impl RedisTransport {
         }
     }
 
+    /// The pub/sub channel this transport publishes on and listens to.
     pub fn channel(&self) -> &str {
         &self.channel
     }
