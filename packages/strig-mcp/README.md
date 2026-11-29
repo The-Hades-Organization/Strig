@@ -77,3 +77,14 @@ npm test
 ```
 
 `npm test` compiles the package and runs `test/server.test.ts`, which calls every tool through the protocol against `test/example.strig`.
+
+## Releasing
+
+The package is published by `.github/workflows/release-mcp.yml`, separately from the library release. Raise `version` in `package.json`, merge to `main`, wait for CI, then push a tag with the same version:
+
+```sh
+git tag mcp-v0.1.0
+git push origin mcp-v0.1.0
+```
+
+The workflow checks that the commit is on `main`, that CI passed on it and that the tag matches `package.json`, then runs the tests and publishes with provenance. A version with a hyphen (`0.2.0-rc.1`) goes out under the `next` tag.
