@@ -1,0 +1,12 @@
+.git
+.github
+**/target
+**/node_modules
+playground
+editors
+fuzz
+bindings
+docs
+examples
+assets
+.design-sync-reports

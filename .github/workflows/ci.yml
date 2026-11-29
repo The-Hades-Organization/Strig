@@ -41,6 +41,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sh scripts/check-doc-versions.sh
 
+  helm:
+    name: helm chart (lint and template)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # helm is preinstalled on the GitHub-hosted runner.
+      - run: helm lint deploy/helm/strig-server
+      - run: helm template t deploy/helm/strig-server > /dev/null
+      - run: helm template t deploy/helm/strig-server --set autoscaling.enabled=true --set service.envoyPort=9191 --set secret.values.STRIG_DECIDE_KEY=x > /dev/null
+
   semver:
     name: semver (public Rust API against the last release)
     runs-on: ubuntu-latest
