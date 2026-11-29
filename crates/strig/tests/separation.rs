@@ -1,4 +1,4 @@
-//! Separação de funções: estática (papel direto, herança, grant, elevação) e dinâmica.
+//! Separation of duties: static (direct role, inheritance, grant, elevation) and dynamic.
 
 use strig::{
     ActionConflict, Anchor, Catalog, Context, Effect, Engine, ExclusiveKind, Governance, Grant, Mutation,

@@ -1,4 +1,4 @@
-//! Posse exclusiva: disputa por prioridade, preempção autorizada, prazo e renovação.
+//! Exclusive ownership: priority contention, authorized preemption, deadline and renewal.
 #![cfg(feature = "exclusive")]
 
 use strig::{
@@ -15,7 +15,7 @@ fn catalog() -> Catalog {
         .permission(PermissionDef::new("exclusive.hold").targets(["org", "document"]))
         .permission(PermissionDef::new("exclusive.preempt").targets(["org", "document"]))
         .build()
-        .expect("catálogo")
+        .expect("catalog")
 }
 
 fn engine() -> Engine {
@@ -130,7 +130,7 @@ fn higher_priority_with_permission_preempts_and_returns_the_previous_holder() {
 
     match outcome {
         Acquisition::Preempted { previous } => assert_eq!((previous.holder, previous.priority), (user("alice"), 1)),
-        other => panic!("esperava Preempted, veio {other:?}"),
+        other => panic!("expected Preempted, got {other:?}"),
     }
     let lease = registry.holder(&doc_ref(), 10).unwrap().unwrap();
     assert_eq!(

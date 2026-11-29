@@ -1,9 +1,10 @@
-//! Precedência da estratégia padrão, overrides e pré-carga de capacidades.
+//! Precedence of the default strategy, overrides and capability preloading.
 
 mod support;
 
 use strig::{
-    AUTHENTICATED, Anchor, Context, Effect, Grant, Reason, Request, Resource, Subject, SubjectMatcher, TargetSelector,
+    AUTHENTICATED, Anchor, Context, Effect, Engine, Grant, MostSpecific, PermissionHolder, Reason, Request, Resource,
+    ResourceOwner, Subject, SubjectMatcher, TargetSelector,
 };
 use support::*;
 
@@ -13,6 +14,17 @@ fn member() -> Subject {
 
 fn can(grants: &[Grant], subject: &Subject, key: &str, resource: &Resource) -> bool {
     engine().check(&Context::new(&grants), &Request::new(subject, key, resource))
+}
+
+/// The same question under the opt-in `MostSpecific` strategy.
+fn can_most_specific(grants: &[Grant], subject: &Subject, key: &str, resource: &Resource) -> bool {
+    Engine::builder(catalog())
+        .override_with(ResourceOwner::new("owner"))
+        .override_with(PermissionHolder::new("org.manage"))
+        .strategy(MostSpecific)
+        .build()
+        .expect("motor")
+        .check(&Context::new(&grants), &Request::new(subject, key, resource))
 }
 
 #[test]
@@ -41,7 +53,7 @@ fn deny_beats_allow_at_same_level() {
 }
 
 #[test]
-fn more_specific_allow_overrides_broader_deny() {
+fn broader_deny_beats_more_specific_allow_by_default() {
     let grants = vec![
         role_grant("g1", "member", "document.view", false, at_org()),
         role_grant(
@@ -52,7 +64,24 @@ fn more_specific_allow_overrides_broader_deny() {
             TargetSelector::exact("doc_type", "report"),
         ),
     ];
-    assert!(can(
+    let report = document("d1", "report");
+    assert!(!can(&grants, &member(), "document.report.view", &report));
+    assert!(can_most_specific(&grants, &member(), "document.report.view", &report));
+}
+
+#[test]
+fn more_specific_allow_overrides_broader_deny_under_most_specific() {
+    let grants = vec![
+        role_grant("g1", "member", "document.view", false, at_org()),
+        role_grant(
+            "g2",
+            "member",
+            "document.report.view",
+            true,
+            TargetSelector::exact("doc_type", "report"),
+        ),
+    ];
+    assert!(can_most_specific(
         &grants,
         &member(),
         "document.report.view",
@@ -137,7 +166,7 @@ fn role_from_another_scope_does_not_leak() {
 }
 
 #[test]
-fn instance_target_beats_facet_target() {
+fn instance_target_beats_facet_target_under_most_specific() {
     let grants = vec![
         role_grant(
             "g1",
@@ -154,13 +183,13 @@ fn instance_target_beats_facet_target() {
             TargetSelector::exact("document", "d7"),
         ),
     ];
-    assert!(can(
+    assert!(can_most_specific(
         &grants,
         &member(),
         "document.invoice.export",
         &document("d7", "invoice")
     ));
-    assert!(!can(
+    assert!(!can_most_specific(
         &grants,
         &member(),
         "document.invoice.export",

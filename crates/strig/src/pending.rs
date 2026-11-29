@@ -283,13 +283,13 @@ impl PendingRequest {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PendingError {
-    #[error("o pedido {0} já existe")]
+    #[error("request {0} already exists")]
     Duplicate(String),
-    #[error("o pedido {0} não existe")]
+    #[error("request {0} does not exist")]
     Unknown(String),
-    #[error("o pedido {0} não está mais pendente")]
+    #[error("request {0} is no longer pending")]
     NotPending(String),
-    #[error("falha no armazenamento de pedidos: {0}")]
+    #[error("request store failure: {0}")]
     Store(String),
 }
 
@@ -309,7 +309,7 @@ pub trait PendingStore: Send + Sync {
     /// operations that need it are refused with it.
     fn annotate(&self, request: PendingRequest) -> Result<(), PendingError> {
         Err(PendingError::Store(format!(
-            "o armazenamento não anota o pedido {}",
+            "the store does not annotate request {}",
             request.id
         )))
     }
@@ -392,7 +392,7 @@ pub enum ApprovalError {
     #[error("recusado: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     Refused(Vec<Violation>),
     /// The request ran out of time; it is now `expired`.
-    #[error("o pedido {0} expirou")]
+    #[error("request {0} has expired")]
     Expired(String),
     #[error(transparent)]
     Store(#[from] PendingError),
@@ -538,7 +538,8 @@ impl<'a> Approvals<'a> {
         let Some(source) = self.subjects else {
             return match request.mutation.role_change() {
                 Some(_) => Err(refuse(
-                    "sem uma fonte de sujeitos não há como julgar a mudança de papel sobre o estado atual".into(),
+                    "without a subject source there is no way to judge the role change against the current state"
+                        .into(),
                 )),
                 None => Ok((request.actor.clone(), request.mutation.clone())),
             };
@@ -549,9 +550,9 @@ impl<'a> Approvals<'a> {
             }
             let now = source
                 .current(subject)
-                .map_err(|e| refuse(format!("não foi possível ler o sujeito atual: {e}")))?;
+                .map_err(|e| refuse(format!("could not read the current subject: {e}")))?;
             if now.id != subject.id {
-                return Err(refuse("a fonte devolveu outro sujeito".into()));
+                return Err(refuse("the source returned another subject".into()));
             }
             Ok(now)
         };
@@ -559,7 +560,7 @@ impl<'a> Approvals<'a> {
         let mutation = match &request.mutation {
             Mutation::AssignRole { subject, role } | Mutation::RevokeRole { subject, role } => {
                 if subject.id.is_none() {
-                    return Err(refuse("o alvo da mudança de papel precisa ser identificado".into()));
+                    return Err(refuse("the target of the role change must be identified".into()));
                 }
                 let subject = read(subject)?;
                 let role = role.clone();
@@ -694,12 +695,12 @@ impl<'a> Approvals<'a> {
             }
         };
         if request.id.is_empty() {
-            return Err(refuse(vec![Violation::new("mutation", "o pedido precisa de um id")]));
+            return Err(refuse(vec![Violation::new("mutation", "the request needs an id")]));
         }
         if expires_at.is_some_and(|at| at <= review.now) {
             return Err(refuse(vec![Violation::new(
                 "mutation",
-                "a expiração do pedido precisa ser depois do instante do pedido",
+                "the request expiry must be after the instant of the request",
             )]));
         }
         if self.store.get(&request.id)?.is_some() {
@@ -794,7 +795,7 @@ impl<'a> Approvals<'a> {
         let (request, rule) = self.open_for_decision(review, id)?;
         let mut violations = self.approver_violations(review, approver, &request.actor, &rule);
         if reason.trim().is_empty() {
-            violations.push(Violation::new("mutation", "a recusa precisa de um motivo"));
+            violations.push(Violation::new("mutation", "a rejection needs a reason"));
         }
         if !violations.is_empty() {
             return Err(
@@ -885,7 +886,7 @@ impl<'a> Approvals<'a> {
         if request.elevation.is_some() && !self.elevations {
             return Err(ApprovalError::refused(
                 "elevation_policy",
-                "um pedido de elevação é decidido por Elevations, não por Approvals",
+                "an elevation request is decided by Elevations, not by Approvals",
             ));
         }
         if request.is_due(review.now) {
@@ -895,7 +896,7 @@ impl<'a> Approvals<'a> {
         let rule = self.policy.rule_for(&request.mutation).cloned().ok_or_else(|| {
             ApprovalError::refused(
                 "approval_policy",
-                "a política não pede mais aprovação para esta mudança",
+                "the policy no longer asks for approval of this change",
             )
         })?;
         Ok((request, rule))
@@ -912,12 +913,12 @@ impl<'a> Approvals<'a> {
         if approver.id.is_none() {
             violations.push(Violation::new(
                 APPROVAL_PERMISSION,
-                "quem decide o pedido precisa ser identificado",
+                "whoever decides the request must be identified",
             ));
         } else if same_subject(approver, author) {
             violations.push(Violation::new(
                 SELF_APPROVAL,
-                "quem propôs a mudança não decide o próprio pedido",
+                "whoever proposed the change does not decide their own request",
             ));
         }
         if self.distinct_roles {
@@ -927,7 +928,9 @@ impl<'a> Approvals<'a> {
             if let Some(shared) = held(approver).intersection(&held(author)).next() {
                 violations.push(Violation::new(
                     DISTINCT_ROLES,
-                    format!("quem propôs a mudança e quem a aprova não podem atuar com o mesmo papel ({shared})"),
+                    format!(
+                        "whoever proposed the change and whoever approves it cannot act with the same role ({shared})"
+                    ),
                 ));
             }
         }
@@ -942,7 +945,7 @@ impl<'a> Approvals<'a> {
         {
             violations.push(Violation::new(
                 APPROVAL_PERMISSION,
-                format!("falta a permissão {}", rule.permission),
+                format!("missing permission {}", rule.permission),
             ));
         }
         violations

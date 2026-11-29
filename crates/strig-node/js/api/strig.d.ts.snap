@@ -356,13 +356,13 @@ export declare function bridgeFor<P extends string>(client: PermissionClient<P>)
 import type { CapabilitySet, Decision, Engine, FieldSet, PermissionArg, Strig } from './index.js';
 import type { Change, Resource, ServerMessage } from './protocol.js';
 export interface PermissionClientOptions {
-    /** endpoint SSE ou WebSocket */
+    /** SSE or WebSocket endpoint */
     url: string | URL;
     transport?: 'sse' | 'websocket';
     scopes?: Resource[];
-    /** resultado de `load()` */
+    /** result of `load()` */
     strig: Pick<Strig, 'Context'>;
-    /** motor montado com a mesma spec do servidor */
+    /** engine built with the same spec as the server */
     engine: Engine<string>;
     headers?: Record<string, string>;
     fetch?: typeof fetch;
@@ -435,12 +435,12 @@ export declare class PermissionClient<P extends string = string> {
     /** `true` while a required revision is set and the capabilities that cover `resource` have not reached it. */
     behind(resource?: Resource): boolean;
     capabilities(scope: Resource): CapabilitySet | undefined;
-    /** Decisão local. Sem capacidades de um escopo que contenha o recurso, nega. Com `field`, decide só esse campo. */
+    /** Local decision. Without capabilities of a scope that contains the resource, it denies. With `field`, it decides only that field. */
     decide(permission: PermissionArg<P>, resource: Resource, field?: string): Decision;
     can(permission: PermissionArg<P>, resource: Resource, field?: string): boolean;
     /**
-     * Os campos que o sujeito pode usar, decididos localmente com as capacidades recebidas (que
-     * carregam os campos dos grants). Sem capacidades de um escopo que contenha o recurso, nenhum.
+     * The fields the subject can use, decided locally with the capabilities received (which
+     * carry the grants' fields). Without capabilities of a scope that contains the resource, none.
      */
     allowedFields(permission: PermissionArg<P>, resource: Resource): FieldSet;
     private handle;
@@ -479,7 +479,7 @@ type DslResult<T> = {
 type FileOption = {
     file?: string;
 };
-/** As funções `dsl*` do binding, nativo ou wasm. */
+/** The binding's `dsl*` functions, native or wasm. */
 export interface DslBinding {
     dslCompile(text: string, options?: FileOption): DslResult<PolicyDocument>;
     dslPrint(policy: PolicyDocument, language: PolicyLanguage): DslResult<string>;
@@ -650,6 +650,10 @@ export type ErrorCode =
   | 'EXCLUSIVE_STORE'
   | 'EXCLUSIVE_ERROR'
   | 'UNKNOWN_INVARIANT'
+  /** A resolver of `hooks.resolver` threw, timed out or answered with the wrong shape, and the call has no way to answer "no". */
+  | 'RESOLVER_FAILED'
+  /** `hooks.resolver.unknown: 'error'` and a kind, role or permission is not in the catalog. */
+  | 'UNKNOWN_CATALOG_ENTRY'
   | 'REENTRANT_CALL'
   | DslErrorCode
   | 'INTERNAL';
@@ -876,6 +880,12 @@ export interface DecisionRequest<P extends string = string> {
   resource: Resource;
   /** Asks about one field of the resource. Absent: the resource as a whole. */
   field?: string;
+  /**
+   * Relation tuples that hold for this request only, read like stored tuples (condition and expiry
+   * included) and never written. One with the identity of a stored tuple replaces it, caveat
+   * included; among these, the last one wins.
+   */
+  contextualTuples?: unknown[];
 }
 
 export interface RoleAssignment {
@@ -1109,6 +1119,14 @@ export interface ListOptions {
   layout?: string[];
   /** Resources to evaluate against the filter, to get back the allowed ids. */
   resources?: Resource[];
+  /** Relation tuples that hold for this listing only (see `DecisionRequest.contextualTuples`). */
+  contextualTuples?: unknown[];
+}
+
+/** Options of `whoCan`, `whoCanOn`, `accessOf` and `checkFor`. */
+export interface QueryOptions {
+  /** Relation tuples that hold for this call only (see `DecisionRequest.contextualTuples`). */
+  contextualTuples?: unknown[];
 }
 
 export interface ListResult {
@@ -1720,7 +1738,47 @@ export type HostInvariantResult = void | null | true | string | { message: strin
  * `Context` while they run: both throw `REENTRANT_CALL`, except a change to the very `Context` under
  * decision, which the runtime refuses with an error of its own (no stable `code`).
  */
+/** What a resolver of `hooks.resolver` hands back for a subject: role names or full assignments. */
+export type ResolvedRoles = Array<string | RoleAssignment>;
+
+/** An entry that a decision mentions and the catalog (or the declared roles) does not know. */
+export interface ResolverWarning {
+  kind: 'kind' | 'role' | 'permission';
+  name: string;
+}
+
+/**
+ * How the engine gets the data a request leaves out. Everything is optional, and a request that carries the data
+ * (a `resource.path` of more than one step, a `subject.roles` array, even an empty one) is judged as it is.
+ *
+ * A resolver that throws, answers with the wrong shape or, in an `*Async` call, does not answer within `timeoutMs`
+ * denies: `check` and `checkMany` give `false`, `decide` a `deny` with the warning `resolver_failed`, and the calls
+ * that have no way to say no (`explain`, `list`, `whyNot`, ...) throw `RESOLVER_FAILED`. A synchronous call cannot wait for a
+ * Promise: a resolver that returns one counts as failed there, so use the `*Async` methods with async resolvers.
+ * Calls made inside the engine (`Exclusive`, `apply`) do not use the resolver.
+ */
+export interface ResolverHooks {
+  /**
+   * The full path of a resource the request names by one step (`path: [{ kind: 'document', id: 'd1' }]`), most
+   * specific first. It must begin with that same step.
+   */
+  resourcePath?: (resource: { kind: string; id?: string }) => Array<{ kind: string; id?: string }> | Promise<Array<{ kind: string; id?: string }>>;
+  /** The roles of a subject whose request has no `roles`. */
+  subjectRoles?: (subject: { kind: string; id?: string; attrs?: Record<string, unknown> }) => ResolvedRoles | Promise<ResolvedRoles>;
+  /** Longest wait for one resolver call in an `*Async` method, in ms (5000 by default). */
+  timeoutMs?: number;
+  /**
+   * A resource kind, role or permission the catalog does not declare: `warn` (the default) calls `onWarning` once per
+   * name, `error` throws `UNKNOWN_CATALOG_ENTRY`, `ignore` stays silent. Roles are checked only when the spec declares some.
+   */
+  unknown?: 'warn' | 'error' | 'ignore';
+  /** Receives the warnings of `unknown: 'warn'`; without it they go to `console.warn`. */
+  onWarning?: (warning: ResolverWarning) => void;
+}
+
 export interface EngineHooks {
+  /** Resolves the path of a resource and the roles of a subject for the requests that do not carry them. */
+  resolver?: ResolverHooks;
   /** Functions of the `call` condition, by `func` name. */
   conditions?: Record<string, HostCondition>;
   overrides?: HostOverride[];
@@ -1783,11 +1841,11 @@ export declare class Context {
  * engine fails closed on windows.
  */
 export declare class Engine<P extends string = string> {
-  /** `EngineSpec` da Strig: catálogo, papéis, relações, estratégia, overrides. */
+  /** Strig's `EngineSpec`: catalog, roles, relations, strategy, overrides. */
   constructor(spec: unknown, hooks?: EngineHooks);
   decide(context: Context, request: DecisionRequest<P>, now?: number | bigint): Decision;
   check(context: Context, request: DecisionRequest<P>, now?: number | bigint): boolean;
-  /** A decisão com o rastro: overrides, destino de cada grant e árvore das condições. */
+  /** The decision with the trace: overrides, outcome of each grant and tree of conditions. */
   explain(context: Context, request: DecisionRequest<P>, now?: number | bigint): Explanation;
   /**
    * The fields of the request's resource the subject may use for its permission. The `field` of the
@@ -1809,6 +1867,16 @@ export declare class Engine<P extends string = string> {
   checkMany(context: Context, requests: readonly DecisionRequest<P>[], now?: number | bigint): boolean[];
   /** `explain` of every request in one crossing, in order. */
   explainMany(context: Context, requests: readonly DecisionRequest<P>[], now?: number | bigint): Explanation[];
+  /** `check` that waits for the async resolvers of `hooks.resolver`. */
+  checkAsync(context: Context, request: DecisionRequest<P>, now?: number | bigint): Promise<boolean>;
+  /** `decide` that waits for the async resolvers of `hooks.resolver`. */
+  decideAsync(context: Context, request: DecisionRequest<P>, now?: number | bigint): Promise<Decision>;
+  /** `explain` that waits for the async resolvers of `hooks.resolver`. */
+  explainAsync(context: Context, request: DecisionRequest<P>, now?: number | bigint): Promise<Explanation>;
+  /** `checkMany` that waits for the async resolvers of `hooks.resolver`; each resolver runs once per subject and resource. */
+  checkManyAsync(context: Context, requests: readonly DecisionRequest<P>[], now?: number | bigint): Promise<boolean[]>;
+  /** `list` that waits for the async resolvers of `hooks.resolver`. */
+  listAsync(context: Context, subject: Subject, permission: PermissionArg<P>, kind: string, options?: ListOptions, now?: number | bigint): Promise<ListResult>;
   capabilities(context: Context, subject: Subject, scope: Resource, now?: number | bigint): CapabilitySet;
   validateGrant(grant: Grant): void;
   catalog(): unknown;
@@ -1837,13 +1905,13 @@ export declare class Engine<P extends string = string> {
   /** The filter of what `subject` holds `permission` on, among `kind` resources. */
   list(context: Context, subject: Subject, permission: PermissionArg<P>, kind: string, options?: ListOptions, now?: number | bigint): ListResult;
   /** Parties named by an allow grant of the permission, anywhere. */
-  whoCan(context: Context, permission: PermissionArg<P>, now?: number | bigint): SubjectRef[];
+  whoCan(context: Context, permission: PermissionArg<P>, now?: number | bigint, options?: QueryOptions): SubjectRef[];
   /** Who holds the permission on the resource, and how. */
-  whoCanOn(context: Context, permission: PermissionArg<P>, resource: Resource, now?: number | bigint): WhoCanOnResult;
+  whoCanOn(context: Context, permission: PermissionArg<P>, resource: Resource, now?: number | bigint, options?: QueryOptions): WhoCanOnResult;
   /** What each party can do on the resource. */
-  accessOf(context: Context, resource: Resource, now?: number | bigint): Array<{ subject: SubjectRef; permissions: string[] }>;
+  accessOf(context: Context, resource: Resource, now?: number | bigint, options?: QueryOptions): Array<{ subject: SubjectRef; permissions: string[] }>;
   /** The decision for a named party; `subjects` are those the resolver knows. An unknown one throws `UNKNOWN_SUBJECT`. */
-  checkFor(context: Context, subject: SubjectRef, permission: PermissionArg<P>, resource: Resource, subjects: Subject[], now?: number | bigint): CheckForResult;
+  checkFor(context: Context, subject: SubjectRef, permission: PermissionArg<P>, resource: Resource, subjects: Subject[], now?: number | bigint, options?: QueryOptions): CheckForResult;
 }
 
 /**
@@ -2467,17 +2535,17 @@ export declare function parseRevision(text: string): {
 /** Whether `have` reaches `required`. A missing or malformed `have` is `untracked`, never `yes`. */
 export declare function revisionReached(required: string, have: string | undefined): Reached;
 export declare function anchorToString(anchor: Anchor): string;
-/** `document:d1/project:p1/org:o1`, igual a `strig_sync::scope_to_string`. */
+/** `document:d1/project:p1/org:o1`, same as `strig_sync::scope_to_string`. */
 export declare function scopeToString(scope: Resource): string;
 export declare function scopeFromString(text: string): Resource;
 export declare function sameAnchor(a: Anchor, b: Anchor): boolean;
 export declare function resourceContains(resource: Resource, anchor: Anchor): boolean;
-/** Mesma regra de `Change::affects` no Rust. */
+/** Same rule as `Change::affects` in Rust. */
 export declare function changeAffects(change: Change, subjectId: string | null, scope: Resource): boolean;
-/** O recurso está sob o escopo: o degrau principal do escopo aparece no caminho do recurso. */
+/** The resource is under the scope: the scope's main step appears in the resource's path. */
 export declare function resourceWithin(resource: Resource, scope: Resource): boolean;
 export declare function encodeSse(message: ServerMessage): string;
-/** Lê um stream de bytes SSE e chama `onMessage` com cada mensagem JSON. */
+/** Reads an SSE byte stream and calls `onMessage` with each JSON message. */
 export declare function readSse(body: ReadableStream<Uint8Array>, onMessage: (message: ServerMessage) => void): Promise<void>;
 export * from './fields.js';
 
@@ -2668,6 +2736,13 @@ export declare class RemoteClient {
 }
 export {};
 
+// ===== resolver.d.ts =====
+/**
+ * The `Engine` class with `hooks.resolver` understood. Engines built without it are untouched: the patched methods
+ * hand them straight to the original. Apply it last, after the text guard and the fast paths.
+ */
+export declare function withResolver<T>(engine: T): T;
+
 // ===== route-table.d.ts =====
 import type { Resource } from './protocol.js';
 import type { AuthorizerOptions, Outcome } from './web-core.js';
@@ -2735,7 +2810,7 @@ import type { CapabilitySet, Context as ContextClass, Engine, Grant, Subject } f
 import type { Anchor, Change, ChangeKind, ClientMessage, Resource, ServerMessage } from './protocol.js';
 export interface Transport {
     publish(change: Change): Promise<void>;
-    /** Devolve a função que cancela a assinatura. `onReset` avisa que mudanças podem ter se perdido. */
+    /** Returns the function that cancels the subscription. `onReset` warns that changes may have been lost. */
     subscribe(onChange: (change: Change) => void, onReset?: () => void): Promise<() => Promise<unknown> | unknown>;
 }
 export type Provider = (subject: Subject, scope: Resource) => Promise<CapabilitySet>;
@@ -2780,30 +2855,30 @@ export declare class Hub {
     subscribe(listener: (change: Change) => void): () => void;
     deliver(item: Change): void;
     publish(item: Change): Promise<Change>;
-    /** Traz as mudanças das outras instâncias. Reconexão do transporte vira `resync`. */
+    /** Brings in the changes from the other instances. A transport reconnection becomes `resync`. */
     startRelay(): Promise<void>;
     close(): Promise<void>;
 }
 /**
- * Sessão de um cliente. `send` recebe cada mensagem do servidor (objeto). Para WebSocket, repasse
- * o texto recebido em `handle`.
+ * A client session. `send` receives each server message (object). For WebSocket, pass
+ * the received text to `handle`.
  */
 export declare function openSession({ hub, subject, scopes, provider, heartbeatMs, revision, minRevision, maxScopes, scopeFilter, onError, send, }: SessionOptions & {
     send: (message: ServerMessage) => void;
 }): Session;
-/** `Response` de SSE (Bun.serve, Deno, Hono, qualquer runtime com Fetch API). */
+/** SSE `Response` (Bun.serve, Deno, Hono, any runtime with the Fetch API). */
 export declare function sseResponse(options: SessionOptions): Response;
-/** SSE sobre `http.ServerResponse` do Node. */
+/** SSE over Node's `http.ServerResponse`. */
 export declare function pipeSse(res: ServerResponse, options: SessionOptions): Session;
-/** Provider padrão: carrega os grants e filtra com `engine.capabilities`, como o `EngineProvider` do Rust. */
+/** Default provider: loads the grants and filters with `engine.capabilities`, like Rust's `EngineProvider`. */
 export declare function engineProvider({ engine, Context, loadGrants, }: {
     engine: Engine;
     Context: typeof ContextClass;
     loadGrants: (subject: Subject, scope: Resource) => Promise<Grant[]> | Grant[];
 }): Provider;
-/** Transporte em memória: hubs que recebem o mesmo objeto trocam mudanças. */
+/** In-memory transport: hubs that receive the same object exchange changes. */
 export declare function memoryTransport(): Transport;
-/** `redis` (node-redis v4+) e `RedisClient` do Bun: `publish(canal, texto)` e `subscribe(canal, (texto) => ...)`. */
+/** `redis` (node-redis v4+) and Bun's `RedisClient`: `publish(channel, text)` and `subscribe(channel, (text) => ...)`. */
 export interface RedisPublisher {
     publish(channel: string, message: string): unknown;
 }
@@ -2814,9 +2889,9 @@ export interface RedisSubscriber {
     off?(event: 'reconnecting' | 'ready', listener: () => void): unknown;
 }
 /**
- * Redis pub/sub. Serve para o `redis` (node-redis v4+) e para o `RedisClient` nativo do Bun, que
- * têm a mesma assinatura: `publish(canal, texto)` e `subscribe(canal, (texto) => ...)`. O assinante
- * precisa de uma conexão só dele.
+ * Redis pub/sub. Works with `redis` (node-redis v4+) and with Bun's native `RedisClient`, which
+ * have the same signature: `publish(channel, text)` and `subscribe(channel, (text) => ...)`. The subscriber
+ * needs a connection of its own.
  */
 export declare function redisTransport({ publisher, subscriber, channel, }: {
     publisher: RedisPublisher;
@@ -2831,13 +2906,13 @@ export interface IoredisSubscriber {
     off(event: 'message', listener: (channel: string, message: string) => void): unknown;
     off(event: 'reconnecting', listener: () => void): unknown;
 }
-/** ioredis: `subscribe(canal)` e evento `message`. */
+/** ioredis: `subscribe(channel)` and the `message` event. */
 export declare function ioredisTransport({ publisher, subscriber, channel, }: {
     publisher: RedisPublisher;
     subscriber: IoredisSubscriber;
     channel?: string;
 }): Transport;
-/** O que `notify` precisa: `Pool`, `Client` ou a transação do `pg`. */
+/** What `notify` needs: a `Pool`, `Client` or the `pg` transaction. */
 export interface Queryable {
     query(sql: string, params?: unknown[]): Promise<unknown>;
 }
@@ -2854,9 +2929,9 @@ export interface PgListener extends Queryable {
     off(event: 'end', listener: () => void): unknown;
 }
 /**
- * Postgres LISTEN/NOTIFY com o pacote `pg`. `client` publica (Pool ou Client); `listener` é um
- * `Client` conectado e dedicado. Para avisar dentro da transação que grava o grant, chame
- * `notify(tx, canal, mudança)` antes do COMMIT: o aviso só sai se a transação gravar.
+ * Postgres LISTEN/NOTIFY with the `pg` package. `client` publishes (Pool or Client); `listener` is a
+ * connected, dedicated `Client`. To notify inside the transaction that writes the grant, call
+ * `notify(tx, channel, change)` before COMMIT: the notice only goes out if the transaction commits.
  */
 export declare function pgTransport({ client, listener, channel, }: {
     client: Queryable;

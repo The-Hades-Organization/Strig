@@ -33,8 +33,8 @@ pub use query::PgTables;
 #[cfg(feature = "exclusive")]
 pub use store::PgExclusiveStore;
 pub use store::{
-    LATEST_VERSION, PgGrants, PgPendingStore, PgRecertStore, PgStore, PgTuples, connect, migrate, migrate_with,
-    schema_version,
+    Applied, LATEST_VERSION, PgGrants, PgPendingStore, PgRecertStore, PgStore, PgTuples, connect, migrate,
+    migrate_with, schema_version,
 };
 
 pub use window::{InstantOutOfRange, WindowColumns, WindowPredicate, candidate_predicate, window_predicate};
@@ -203,7 +203,7 @@ impl Transport for PgTransport {
             let (client, _notifications) = (self.connect)().await?;
             *publisher = Some(client);
         }
-        let client = publisher.as_ref().expect("cliente recém-conectado");
+        let client = publisher.as_ref().expect("freshly connected client");
         let result = notify(client, &self.channel, change).await;
         if result.is_err() && client.is_closed() {
             #[cfg(feature = "tracing")]

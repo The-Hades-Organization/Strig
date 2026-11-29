@@ -15,13 +15,13 @@ authors.workspace = true
 
 [features]
 default = ["audit", "tz"]
-## Trilha de auditoria das mudanças de permissão, com níveis de detalhe e cadeia de hashes.
+## Audit trail of permission changes, with levels of detail and a hash chain.
 audit = ["dep:sha2"]
 ## IANA time zones (`tz`) for `time_between` and `weekday_in`, through the bundled `chrono-tz` database. Without it a `tz` is refused at load.
 tz = ["dep:chrono-tz", "dep:chrono"]
 ## Spans (`tracing`) and metrics (`metrics`) for decisions, queries, governance, approvals and the audit trail. Off by default; off costs nothing. Pure facades, so the core stays free of IO and wasm-friendly.
 tracing = ["dep:tracing", "dep:metrics"]
-## Posse exclusiva de recurso com prioridade, preempção e prazo.
+## Exclusive ownership of a resource, with priority, preemption and a deadline.
 exclusive = []
 ## `strig::exclusive_conformance`, the battery every `ExclusiveStore` must pass. For the tests of store adapters; not part of the stable API.
 conformance = ["exclusive"]

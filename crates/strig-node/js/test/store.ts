@@ -44,14 +44,14 @@ const SPEC = {
 const file = (dir: string) => join(dir, 'strig.json');
 const seed = (dir: string, body: unknown = { version: 1, grants: [], roles: {} }) => writeFile(file(dir), JSON.stringify(body));
 
-await test('load: arquivo ausente falha, createIfMissing cria vazio', async (dir) => {
+await test('load: a missing file fails, createIfMissing creates an empty one', async (dir) => {
   await assert.rejects(openJsonStore({ path: file(dir) }), code('STORE_NOT_FOUND'));
   const store = await openJsonStore({ path: file(dir), createIfMissing: true });
   assert.deepEqual(store.snapshot(), { version: 1, grants: [], roles: {} });
   assert.equal(JSON.parse(await readFile(file(dir), 'utf8')).version, 1);
 });
 
-await test('load: JSON corrompido e versão desconhecida falham fechado', async (dir) => {
+await test('load: corrupt JSON and an unknown version fail closed', async (dir) => {
   await writeFile(file(dir), '{"version":1,"grants":[');
   await assert.rejects(openJsonStore({ path: file(dir) }), code('STORE_CORRUPT'));
   await writeFile(file(dir), '');
@@ -64,10 +64,10 @@ await test('load: JSON corrompido e versão desconhecida falham fechado', async 
   await assert.rejects(openJsonStore({ path: file(dir) }), code('STORE_CORRUPT'));
   await seed(dir, { version: 1, grants: {}, roles: {} });
   await assert.rejects(openJsonStore({ path: file(dir) }), code('STORE_CORRUPT'));
-  assert.equal(await readFile(file(dir), 'utf8'), JSON.stringify({ version: 1, grants: {}, roles: {} }), 'o arquivo ruim não é tocado');
+  assert.equal(await readFile(file(dir), 'utf8'), JSON.stringify({ version: 1, grants: {}, roles: {} }), 'the bad file is not touched');
 });
 
-await test('grants e papéis: criar, mudar, apagar e ler de volta de outra instância', async (dir) => {
+await test('grants and roles: create, change, delete and read back from another instance', async (dir) => {
   await seed(dir);
   const store = await openJsonStore({ path: file(dir) });
   await store.addGrant(grant('g1'));
@@ -89,7 +89,7 @@ await test('grants e papéis: criar, mudar, apagar e ler de volta de outra inst�
   assert.deepEqual((await openJsonStore({ path: file(dir) })).snapshot(), { version: 1, grants: [], roles: {} });
 });
 
-await test('escrita concorrente no mesmo processo não perde mudança', async (dir) => {
+await test('concurrent write in the same process does not lose a change', async (dir) => {
   await seed(dir);
   const store = await openJsonStore({ path: file(dir) });
   await Promise.all(Array.from({ length: 40 }, (_, i) => store.addGrant(grant(`g${i}`))));
@@ -97,7 +97,7 @@ await test('escrita concorrente no mesmo processo não perde mudança', async (d
   assert.deepEqual((await readdir(dir)).sort(), ['strig.json']);
 });
 
-await test('escrita concorrente entre processos não perde mudança', async (dir) => {
+await test('concurrent write across processes does not lose a change', async (dir) => {
   await seed(dir);
   const script = `
     import { openJsonStore } from ${JSON.stringify(new URL('../dist/store.js', import.meta.url).href)};
@@ -115,7 +115,7 @@ await test('escrita concorrente entre processos não perde mudança', async (dir
   assert.deepEqual((await readdir(dir)).sort(), ['strig.json']);
 });
 
-await test('crash entre o temp e o rename deixa o arquivo como estava', async (dir) => {
+await test('a crash between the temp and the rename leaves the file as it was', async (dir) => {
   await seed(dir);
   let crash = false;
   const store = await openJsonStore({
@@ -128,15 +128,15 @@ await test('crash entre o temp e o rename deixa o arquivo como estava', async (d
   const before = await readFile(file(dir), 'utf8');
   crash = true;
   await assert.rejects(store.addGrant(grant('g2')), /crash simulado/);
-  assert.equal(await readFile(file(dir), 'utf8'), before, 'o arquivo não muda');
-  assert.deepEqual((await readdir(dir)).sort(), ['strig.json'], 'nem sobra temp ou lock');
-  assert.equal(store.grants().length, 1, 'o snapshot em memória também não muda');
+  assert.equal(await readFile(file(dir), 'utf8'), before, 'the file does not change');
+  assert.deepEqual((await readdir(dir)).sort(), ['strig.json'], 'neither a temp nor a lock is left');
+  assert.equal(store.grants().length, 1, 'the in-memory snapshot does not change either');
   crash = false;
   await store.addGrant(grant('g2'));
   assert.equal((await openJsonStore({ path: file(dir) })).grants().length, 2);
 });
 
-await test('um temp deixado por um processo morto não atrapalha a carga', async (dir) => {
+await test('a temp left by a dead process does not get in the way of the load', async (dir) => {
   await seed(dir, { version: 1, grants: [grant('g1')], roles: {} });
   await writeFile(`${file(dir)}.99999.deadbeef.tmp`, '{"version":1,"gra');
   const store = await openJsonStore({ path: file(dir) });
@@ -145,7 +145,7 @@ await test('um temp deixado por um processo morto não atrapalha a carga', async
   assert.equal((await openJsonStore({ path: file(dir) })).grants().length, 2);
 });
 
-await test('lock velho é tomado; lock vivo recente faz a escrita esperar e estourar', async (dir) => {
+await test('an old lock is taken; a recent live lock makes the write wait and time out', async (dir) => {
   await seed(dir);
   const lock = `${file(dir)}.lock`;
   await writeFile(lock, '999999999:other-host:token');
@@ -153,33 +153,33 @@ await test('lock velho é tomado; lock vivo recente faz a escrita esperar e esto
   await stale.addGrant(grant('g1'));
   assert.equal(stale.grants().length, 1);
 
-  await writeFile(lock, `${process.pid}:${(await import('node:os')).hostname()}:vivo`);
+  await writeFile(lock, `${process.pid}:${(await import('node:os')).hostname()}:alive`);
   const waiting = await openJsonStore({ path: file(dir), lockTimeoutMs: 150 });
   await assert.rejects(waiting.addGrant(grant('g2')), code('STORE_LOCK_TIMEOUT'));
-  assert.equal(await readFile(lock, 'utf8').then((t) => t.endsWith(':vivo')), true, 'o lock alheio fica');
+  assert.equal(await readFile(lock, 'utf8').then((t) => t.endsWith(':alive')), true, 'the foreign lock stays');
   await rm(lock);
 
-  await writeFile(lock, '999999999:' + (await import('node:os')).hostname() + ':morto');
+  await writeFile(lock, '999999999:' + (await import('node:os')).hostname() + ':dead');
   await waiting.addGrant(grant('g3'));
-  assert.equal(waiting.grants().length, 2, 'dono morto neste host: tomado sem esperar o prazo');
+  assert.equal(waiting.grants().length, 2, 'dead owner on this host: taken without waiting for the deadline');
 });
 
-await test('reload() lê a edição externa; arquivo ruim mantém o snapshot e avisa', async (dir) => {
+await test('reload() reads the external edit; a bad file keeps the snapshot and warns', async (dir) => {
   await seed(dir, { version: 1, grants: [grant('g1')], roles: {} });
   const store = await openJsonStore({ path: file(dir) });
   let changes = 0;
   store.onChange(() => (changes += 1));
   await seed(dir, { version: 1, grants: [grant('g1'), grant('g2')], roles: {} });
-  assert.equal(store.grants().length, 1, 'sem reload o snapshot é o da carga');
+  assert.equal(store.grants().length, 1, 'without reload the snapshot is the one from the load');
   await store.reload();
   assert.equal(store.grants().length, 2);
   assert.equal(changes, 1);
   await writeFile(file(dir), 'lixo');
   await assert.rejects(store.reload(), code('STORE_CORRUPT'));
-  assert.equal(store.grants().length, 2, 'o snapshot bom continua');
+  assert.equal(store.grants().length, 2, 'the good snapshot carries on');
 });
 
-await test('watch() recarrega sozinho e reporta erro sem esvaziar', async (dir) => {
+await test('watch() reloads by itself and reports an error without emptying', async (dir) => {
   await seed(dir);
   const store = await openJsonStore({ path: file(dir) });
   const errors: unknown[] = [];
@@ -200,7 +200,7 @@ await test('watch() recarrega sozinho e reporta erro sem esvaziar', async (dir) 
 });
 
 for (const backend of ['native', 'wasm'] as const) {
-  await test(`${backend}: apply aprovado persiste, recusado não escreve; o store alimenta o provider`, async (dir) => {
+  await test(`${backend}: apply approved persists, refused does not write; the store feeds the provider`, async (dir) => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(SPEC);
     await seed(dir);
@@ -217,7 +217,7 @@ for (const backend of ['native', 'wasm'] as const) {
       invariants: [{ kind: 'catalog_conformance' }],
     });
     assert.equal(bad.ok, false);
-    assert.equal((await openJsonStore({ path: file(dir) })).grants().length, 1, 'recusa não escreve');
+    assert.equal((await openJsonStore({ path: file(dir) })).grants().length, 1, 'a refusal does not write');
 
     const assigned = await store.apply(engine, { actor, mutation: { assign_role: { subject: { kind: 'user', id: 'ana' }, role: { role: 'admin' } } } });
     assert.equal(assigned.ok, true);
@@ -238,4 +238,4 @@ for (const backend of ['native', 'wasm'] as const) {
   });
 }
 
-if (failures) console.log(`# store: ${failures} falha(s)`);
+if (failures) console.log(`# store: ${failures} failure(s)`);

@@ -1,4 +1,4 @@
-//! Gera uma trilha de auditoria forensic a partir de um cenário, para abrir na aba Auditoria.
+//! Generates a forensic audit trail from a scenario, to open in the Audit tab.
 //!
 //! cargo run -p strig-inspect --no-default-features --example trail -- \
 //!     crates/strig-inspect/examples/scenario.json > crates/strig-inspect/examples/audit.jsonl

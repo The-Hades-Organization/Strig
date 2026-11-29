@@ -66,6 +66,7 @@ has `check_at_least` and `check_batch_at_least`, which also refuse an answer tha
 * Batch: 256 checks by default, and a work budget of checks × max(grants, 1) (`503 query_limit_exceeded`).
 * `list`, `who` and `access` apply the server's `QueryLimits` (defaults 1000 and 100 000); going past them is
   `503 query_limit_exceeded`. `list` applies the work budget to resolving candidates.
+* Contextual tuples: 100 per request (and per check of a batch) by default (`400 invalid_request`).
 * Blocking work runs in a bounded pool. Work abandoned after a deadline keeps its slot until it stops, so a flood of
   timeouts ends in `503 overloaded`, never in unbounded work.
 * Each request reads one snapshot of policy and grants, then reads the clock, so `evaluated_at` is never older than the
@@ -118,6 +119,29 @@ Answer: `permission`, `entries` (each with a `subject` tagged by `type`: `user`,
 
 Body: `resource`, `env`, `at`. Answer: who holds which permission on the resource (`access_of`), with the path that
 decided each one.
+
+### Contextual tuples
+
+`check` (and each check of a batch), `list`, `who` and `access` take an optional `contextualTuples` array (`contextual_tuples`
+is read too): relation tuples in the JSON of the Strig `Tuple` type, with their `when` condition params and `expiresAt`,
+that hold for this request only.
+
+```json
+{"subject": {...}, "permission": "doc.read", "resource": {...},
+ "contextualTuples": [{"object": {"kind": "doc", "id": "d1"}, "relation": "viewer",
+                       "subject": {"object": {"kind": "user", "id": "ana"}}}]}
+```
+
+* They are read like stored tuples, condition and expiry included, and `list`, `who` and `access` see them too.
+* A contextual tuple with the identity of a stored one (object, relation, subject) replaces it, caveat included; among
+  contextual tuples with one identity the last wins.
+* They are never written to the store and never seen by another request.
+* **They must come from the code of the application that calls the server, never from an end user.** One that replaces a
+  stored tuple can lift a ban, and the server does not authenticate its callers.
+* More than `max_contextual_tuples` (default 100) is `400 invalid_request`, and so is a tuple that does not parse. The
+  server has no `explain` or `why-not` route, so the field has nothing to add there.
+* The AuthZEN routes do not take them: the `context` of an AuthZEN request is read whole as `env` attributes, so a
+  reserved key would change the meaning of requests that already use it. Use `/v1` when a decision needs them.
 
 ### `GET /health/live`
 

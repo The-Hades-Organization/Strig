@@ -1,0 +1,678 @@
+//! Runs the real binary: starts, decides, refuses without credentials, reloads a policy, writes.
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+const POLICY: &str =
+    "language blocks\n\ntarget_kinds = [project]\n\npermission project.view {\n  targets = [project]\n}\n";
+const POLICY_TWO: &str = "language blocks\n\ntarget_kinds = [project]\n\npermission project.view {\n  targets = [project]\n}\n\npermission project.edit {\n  targets = [project]\n}\n";
+const DECIDE_KEY: &str = "decide-key-0123456789abcdef";
+const WRITE_KEY: &str = "write-key-0123456789abcdefg";
+
+struct Server {
+    child: Child,
+    base: String,
+    dir: PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn start(tag: &str, extra: &str, envs: &[(&str, String)]) -> Server {
+    start_with(tag, POLICY, extra, envs)
+}
+
+fn start_with(tag: &str, policy: &str, extra: &str, envs: &[(&str, String)]) -> Server {
+    launch(
+        tag,
+        policy,
+        "[policy]\nfile = \"{dir}/policy.strig\"\n[reload]\nwatch_secs = 1\n",
+        extra,
+        envs,
+    )
+}
+
+/// `sections` holds the `[policy]` and `[reload]` tables; `{dir}` stands for the server's directory.
+fn launch(tag: &str, policy: &str, sections: &str, extra: &str, envs: &[(&str, String)]) -> Server {
+    let dir = std::env::temp_dir().join(format!("strig-serverd-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("policy.strig"), policy).unwrap();
+    let port = free_port();
+    let sections = sections.replace("{dir}", &dir.display().to_string());
+    let config = format!(
+        "[server]\nlisten = \"127.0.0.1:{port}\"\nshutdown_grace_secs = 2\n\
+         {sections}\
+         [write]\nenabled = true\n\
+         [audit]\npath = \"{dir}/audit.jsonl\"\n\
+         [auth]\ndecide = \"api_key\"\nwrite = \"api_key\"\nmetrics = \"api_key\"\n\
+         [[auth.keys]]\nid = \"d\"\nsecret_env = \"TEST_DECIDE_KEY\"\nscopes = [\"decide\", \"metrics\"]\n\
+         [[auth.keys]]\nid = \"w\"\nsecret_env = \"TEST_WRITE_KEY\"\nscopes = [\"write\"]\n{extra}",
+        dir = dir.display()
+    );
+    let file = dir.join("strig.toml");
+    std::fs::write(&file, config).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_strig-server"));
+    command
+        .arg("--config")
+        .arg(&file)
+        .env("TEST_DECIDE_KEY", DECIDE_KEY)
+        .env("TEST_WRITE_KEY", WRITE_KEY)
+        .env("STRIG_LOG_LEVEL", "warn")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (k, v) in envs {
+        command.env(k, v);
+    }
+    Server {
+        child: command.spawn().unwrap(),
+        base: format!("http://127.0.0.1:{port}"),
+        dir,
+    }
+}
+
+async fn wait_ready(server: &Server) {
+    for _ in 0..100 {
+        if let Ok(response) = reqwest::get(format!("{}/readyz", server.base)).await
+            && response.status() == 200
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the server did not become ready");
+}
+
+fn grant(id: &str) -> Value {
+    json!({"id": id, "subject": {"kind": "role", "id": "member"}, "permission": "project.view",
+           "target": {"kind": "project"}, "effect": "allow"})
+}
+
+fn check_body(permission: &str) -> Value {
+    json!({"subject": {"kind": "user", "id": "ana", "roles": [{"role": "member"}]},
+           "permission": permission,
+           "resource": {"path": [{"kind": "project", "id": "p1"}]}})
+}
+
+async fn check(server: &Server, key: Option<&str>, permission: &str) -> (u16, Value) {
+    let mut request = reqwest::Client::new()
+        .post(format!("{}/v1/check", server.base))
+        .json(&check_body(permission));
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+    let response = request.send().await.unwrap();
+    (response.status().as_u16(), response.json().await.unwrap_or(Value::Null))
+}
+
+async fn write_grant(server: &Server, key: &str, id: &str) -> u16 {
+    reqwest::Client::new()
+        .post(format!("{}/admin/v1/grants", server.base))
+        .bearer_auth(key)
+        .json(&grant(id))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[tokio::test]
+async fn it_starts_authenticates_decides_and_writes() {
+    let server = start("basic", "", &[]);
+    wait_ready(&server).await;
+
+    // healthz is open; metrics and decisions are not
+    assert_eq!(
+        reqwest::get(format!("{}/healthz", server.base)).await.unwrap().status(),
+        200
+    );
+    assert_eq!(
+        reqwest::get(format!("{}/metrics", server.base)).await.unwrap().status(),
+        401
+    );
+
+    // no credential, a wrong one, and a valid one with the wrong scope are all refused
+    assert_eq!(check(&server, None, "project.view").await.0, 401);
+    assert_eq!(check(&server, Some("nope-nope-nope-nope"), "project.view").await.0, 401);
+    assert_eq!(check(&server, Some(WRITE_KEY), "project.view").await.0, 403);
+
+    // no grant yet: deny. The write API refuses the decide key and accepts the write key.
+    let (status, body) = check(&server, Some(DECIDE_KEY), "project.view").await;
+    assert_eq!((status, body["decision"]["effect"].as_str()), (200, Some("deny")));
+    assert_eq!(write_grant(&server, DECIDE_KEY, "g1").await, 403);
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
+
+    let (status, body) = check(&server, Some(DECIDE_KEY), "project.view").await;
+    assert_eq!((status, body["decision"]["effect"].as_str()), (200, Some("allow")));
+    // a permission nobody was granted still denies
+    let (_, body) = check(&server, Some(DECIDE_KEY), "project.edit").await;
+    assert_ne!(body["decision"]["effect"].as_str(), Some("allow"));
+
+    let metrics = reqwest::Client::new()
+        .get(format!("{}/metrics", server.base))
+        .bearer_auth(DECIDE_KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(metrics.status(), 200);
+    assert!(metrics.text().await.unwrap().contains("strig_http_requests_total"));
+    assert!(
+        std::fs::read_to_string(server.dir.join("audit.jsonl"))
+            .unwrap()
+            .contains("g1")
+    );
+}
+
+/// Whether the policy in force has `project.edit`: asking for a permission the catalog lacks is
+/// answered as an unknown permission.
+async fn knows_edit(server: &Server) -> bool {
+    let (status, body) = check(server, Some(DECIDE_KEY), "project.edit").await;
+    assert_eq!(status, 200, "{body}");
+    !body["decision"].to_string().to_lowercase().contains("unknown")
+}
+
+async fn metrics_text(server: &Server) -> String {
+    reqwest::Client::new()
+        .get(format!("{}/metrics", server.base))
+        .bearer_auth(DECIDE_KEY)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+}
+
+async fn wait_metric(server: &Server, needle: &str) -> bool {
+    for _ in 0..80 {
+        if metrics_text(server).await.contains(needle) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    false
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[tokio::test]
+async fn a_git_source_reloads_valid_commits_and_keeps_the_policy_on_an_invalid_one() {
+    let root = std::env::temp_dir().join(format!("strig-serverd-gitsrc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let bare = root.join("origin.git");
+    let work = root.join("work");
+    std::fs::create_dir_all(&bare).unwrap();
+    std::fs::create_dir_all(work.join("policy")).unwrap();
+    git(&bare, &["init", "--bare", "--quiet", "--initial-branch=main"]);
+    git(&work, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(work.join("policy/p.strig"), POLICY).unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "--quiet", "-m", "one"]);
+    git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
+
+    let sections = format!(
+        "[reload.git]\nurl = \"{}\"\nreference = \"main\"\npath = \"policy\"\nworkdir = \"{{dir}}/checkout\"\npoll_secs = 1\n",
+        bare.display()
+    );
+    let server = launch("git", POLICY, &sections, "", &[]);
+    // the policy comes from the repository, not from the local file the helper wrote
+    wait_ready(&server).await;
+    assert_eq!(check(&server, Some(DECIDE_KEY), "project.view").await.0, 200);
+    assert!(!knows_edit(&server).await, "the first policy has no project.edit");
+
+    std::fs::write(work.join("policy/p.strig"), POLICY_TWO).unwrap();
+    git(&work, &["commit", "--quiet", "-am", "two"]);
+    git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
+    assert!(
+        wait_metric(&server, "strig_policy_reload_total{outcome=\"ok\"}").await,
+        "the new commit was not loaded"
+    );
+    assert!(knows_edit(&server).await, "the new policy is the one deciding");
+
+    std::fs::write(work.join("policy/p.strig"), "permission nope {").unwrap();
+    git(&work, &["commit", "--quiet", "-am", "broken"]);
+    git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
+    assert!(
+        wait_metric(&server, "strig_policy_reload_total{outcome=\"error\"}").await,
+        "the invalid commit was not reported"
+    );
+    assert!(
+        knows_edit(&server).await,
+        "the invalid policy did not replace the one in force"
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A tiny S3: one object, ETag, `If-None-Match`, and a check that the request is SigV4 signed.
+struct FakeS3 {
+    port: u16,
+    body: std::sync::Arc<std::sync::Mutex<(String, String)>>,
+    not_modified: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+fn fake_s3(body: &str) -> FakeS3 {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Arc::new(Mutex::new((body.to_string(), "\"v1\"".to_string())));
+    let not_modified = Arc::new(AtomicUsize::new(0));
+    let (shared, counter) = (Arc::clone(&state), Arc::clone(&not_modified));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buffer = [0_u8; 8192];
+            let n = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).to_string();
+            let lower = request.to_lowercase();
+            let signed = lower.contains("authorization: aws4-hmac-sha256 credential=akiatest/")
+                && lower.contains("x-amz-date:")
+                && request.starts_with("GET /bucket/policy.strig ");
+            let (text, etag) = shared.lock().unwrap().clone();
+            let matches = lower.contains(&format!("if-none-match: {}", etag.to_lowercase()));
+            let response = if !signed {
+                "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
+            } else if matches {
+                counter.fetch_add(1, Ordering::SeqCst);
+                format!("HTTP/1.1 304 Not Modified\r\netag: {etag}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\netag: {etag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                    text.len()
+                )
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    FakeS3 {
+        port,
+        body: state,
+        not_modified,
+    }
+}
+
+#[tokio::test]
+async fn an_s3_source_reloads_on_a_new_etag_and_keeps_the_policy_on_an_invalid_object() {
+    let s3 = fake_s3(POLICY);
+    let sections = format!(
+        "[reload.s3]\nbucket = \"bucket\"\nkey = \"policy.strig\"\nregion = \"us-east-1\"\n\
+         endpoint = \"http://127.0.0.1:{}\"\nworkdir = \"{{dir}}/s3\"\npoll_secs = 1\n",
+        s3.port
+    );
+    let envs = [
+        ("AWS_ACCESS_KEY_ID", "AKIATEST".to_string()),
+        ("AWS_SECRET_ACCESS_KEY", "secret".to_string()),
+    ];
+    let server = launch("s3", POLICY, &sections, "", &envs);
+    wait_ready(&server).await;
+    assert_eq!(check(&server, Some(DECIDE_KEY), "project.view").await.0, 200);
+    assert!(!knows_edit(&server).await, "the first policy has no project.edit");
+
+    // unchanged object: answered with 304, nothing reloaded
+    for _ in 0..40 {
+        if s3.not_modified.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        s3.not_modified.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "no conditional request"
+    );
+
+    *s3.body.lock().unwrap() = (POLICY_TWO.to_string(), "\"v2\"".to_string());
+    assert!(wait_metric(&server, "strig_policy_reload_total{outcome=\"ok\"}").await);
+    assert!(knows_edit(&server).await, "the new policy is the one deciding");
+
+    *s3.body.lock().unwrap() = ("permission nope {".to_string(), "\"v3\"".to_string());
+    assert!(wait_metric(&server, "strig_policy_reload_total{outcome=\"error\"}").await);
+    assert!(
+        knows_edit(&server).await,
+        "the invalid policy did not replace the one in force"
+    );
+}
+
+#[tokio::test]
+async fn a_valid_reload_swaps_the_policy_and_an_invalid_one_keeps_the_old() {
+    let server = start("reload", "", &[]);
+    wait_ready(&server).await;
+    let file = server.dir.join("policy.strig");
+
+    // project.edit is unknown to the first policy
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
+    std::fs::write(&file, POLICY_TWO).unwrap();
+    let mut seen = false;
+    for _ in 0..60 {
+        let text = reqwest::Client::new()
+            .get(format!("{}/metrics", server.base))
+            .bearer_auth(DECIDE_KEY)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        if text.contains("strig_policy_reload_total{outcome=\"ok\"}") {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(seen, "the valid policy was not reloaded");
+
+    // a broken file: the error is counted and the old policy keeps answering
+    std::fs::write(&file, "permission nope {").unwrap();
+    let mut counted = false;
+    for _ in 0..60 {
+        let text = reqwest::Client::new()
+            .get(format!("{}/metrics", server.base))
+            .bearer_auth(DECIDE_KEY)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        if text.contains("strig_policy_reload_total{outcome=\"error\"}") {
+            counted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(counted, "the invalid policy was not reported");
+    assert_eq!(
+        reqwest::get(format!("{}/readyz", server.base)).await.unwrap().status(),
+        200
+    );
+    let (status, _) = check(&server, Some(DECIDE_KEY), "project.view").await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn it_refuses_to_start_without_authentication_unless_told() {
+    let dir = std::env::temp_dir().join(format!("strig-serverd-noauth-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.strig"), POLICY).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_strig-server"))
+        .arg("--policy-file")
+        .arg(dir.join("p.strig"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("auth.decide"));
+    let ok = Command::new(env!("CARGO_BIN_EXE_strig-server"))
+        .args([
+            "--check",
+            "--auth-decide",
+            "none",
+            "--allow-unauthenticated",
+            "--policy-file",
+        ])
+        .arg(dir.join("p.strig"))
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A database of its own, since the migration ledger is one per database.
+async fn fresh_database(url: &str, name: &str) -> String {
+    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    let name = format!("{name}_{}", std::process::id());
+    client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {name}"))
+        .await
+        .unwrap();
+    client.batch_execute(&format!("CREATE DATABASE {name}")).await.unwrap();
+    let base = url.rsplit_once('/').unwrap().0;
+    format!("{base}/{name}")
+}
+
+const PG_STORE: &str = "[store]\nkind = \"postgres\"\n[store.postgres]\npoll_ms = 200\n";
+
+#[tokio::test]
+async fn it_runs_over_postgres() {
+    let Ok(url) = std::env::var("STRIG_PG_URL") else { return };
+    let url = fresh_database(&url, "serverd_basic").await;
+    let server = start("pg", PG_STORE, &[("STRIG_DATABASE_URL", url)]);
+    wait_ready(&server).await;
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
+    let (_, body) = check(&server, Some(DECIDE_KEY), "project.view").await;
+    assert_eq!(body["decision"]["effect"].as_str(), Some("allow"));
+}
+
+#[tokio::test]
+async fn it_runs_over_redis() {
+    let Ok(url) = std::env::var("STRIG_REDIS_URL") else {
+        return;
+    };
+    let server = start(
+        "redis",
+        &format!(
+            "[store]\nkind = \"redis\"\n[store.redis]\nprefix = \"strig-serverd-test-{}\"\npoll_ms = 200\n",
+            std::process::id()
+        ),
+        &[("STRIG_REDIS_URL", url)],
+    );
+    wait_ready(&server).await;
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
+    let (_, body) = check(&server, Some(DECIDE_KEY), "project.view").await;
+    assert_eq!(body["decision"]["effect"].as_str(), Some("allow"));
+}
+
+/// Viewing and editing may not meet in one subject. Each grant alone is fine; together they are not.
+const EXCLUSIVE_POLICY: &str = "language blocks\n\ntarget_kinds = [project]\n\npermission project.view {\n  targets = [project]\n}\n\npermission project.edit {\n  targets = [project]\n}\n\nmutually_exclusive view_or_edit {\n  of = permissions\n  members = [project.view, project.edit]\n}\n\ninvariant separation_of_duties {\n  subjects = [user:ana]\n}\n";
+
+fn ana_grant(id: &str, permission: &str) -> Value {
+    json!({"id": id, "subject": {"kind": "user", "id": "ana"}, "permission": permission,
+           "target": {"kind": "project"}, "effect": "allow"})
+}
+
+async fn post_grant(server: &Server, body: &Value) -> u16 {
+    reqwest::Client::new()
+        .post(format!("{}/admin/v1/grants", server.base))
+        .bearer_auth(WRITE_KEY)
+        .json(body)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// Two instances on one store take two writes that together break a rule, at the same moment: one
+/// passes and one is refused, every round. Judging outside the store's lock would let both through.
+async fn only_one_of_two_racing_writes_passes(tag: &str, extra: &str, envs: &[(&str, String)]) {
+    let a = start_with(&format!("{tag}-a"), EXCLUSIVE_POLICY, extra, envs);
+    let b = start_with(&format!("{tag}-b"), EXCLUSIVE_POLICY, extra, envs);
+    wait_ready(&a).await;
+    wait_ready(&b).await;
+    for round in 0..12 {
+        let view = ana_grant(&format!("r{round}-view"), "project.view");
+        let edit = ana_grant(&format!("r{round}-edit"), "project.edit");
+        let (x, y) = tokio::join!(post_grant(&a, &view), post_grant(&b, &edit));
+        let mut codes = [x, y];
+        codes.sort_unstable();
+        assert_eq!(codes, [200, 422], "round {round}: one write passes and one is refused");
+        let kept = if x == 200 { &view } else { &edit };
+        let response = reqwest::Client::new()
+            .delete(format!("{}/admin/v1/grants/{}", a.base, kept["id"].as_str().unwrap()))
+            .bearer_auth(WRITE_KEY)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+    }
+}
+
+#[tokio::test]
+async fn racing_writes_over_postgres_cannot_both_pass() {
+    let Ok(url) = std::env::var("STRIG_PG_URL") else { return };
+    let url = fresh_database(&url, "serverd_race").await;
+    only_one_of_two_racing_writes_passes("pgrace", PG_STORE, &[("STRIG_DATABASE_URL", url)]).await;
+}
+
+#[tokio::test]
+async fn racing_writes_over_redis_cannot_both_pass() {
+    let Ok(url) = std::env::var("STRIG_REDIS_URL") else {
+        return;
+    };
+    only_one_of_two_racing_writes_passes(
+        "redisrace",
+        &format!(
+            "[store]\nkind = \"redis\"\n[store.redis]\nprefix = \"strig-serverd-race-{}\"\npoll_ms = 200\n",
+            std::process::id()
+        ),
+        &[("STRIG_REDIS_URL", url)],
+    )
+    .await;
+}
+
+#[cfg(not(feature = "otel"))]
+#[test]
+fn an_otel_endpoint_without_the_feature_is_refused_at_start() {
+    let mut server = start("otel-off", "[otel]\nendpoint = \"http://127.0.0.1:4318\"\n", &[]);
+    let mut status = None;
+    for _ in 0..50 {
+        if let Some(done) = server.child.try_wait().unwrap() {
+            status = Some(done);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        status.and_then(|s| s.code()),
+        Some(2),
+        "the server must refuse to run without export"
+    );
+}
+
+const REBAC_POLICY: &str = "language blocks\n\ntarget_kinds = [doc]\n\npermission doc.read {\n  targets = [doc]\n}\n\nrelation doc#viewer {\n  rewrite = this\n}\n\ngrant readers {\n  effect = allow\n  subject = relation viewer\n  permission = doc.read\n  target = doc\n}\n";
+
+async fn read_doc(server: &Server, contextual: Option<Value>) -> (u16, Value) {
+    let mut body = json!({"subject": {"kind": "user", "id": "ana"}, "permission": "doc.read",
+                          "resource": {"path": [{"kind": "doc", "id": "d1"}]}});
+    if let Some(tuples) = contextual {
+        body["contextualTuples"] = tuples;
+    }
+    let response = reqwest::Client::new()
+        .post(format!("{}/v1/check", server.base))
+        .bearer_auth(DECIDE_KEY)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap_or(Value::Null))
+}
+
+fn effect_of(answer: &(u16, Value)) -> &str {
+    answer.1["decision"]["effect"].as_str().unwrap_or("none")
+}
+
+/// A contextual tuple decides the request that carries it and leaves nothing in the store: the
+/// requests before and after, even once the store has been read again, are denied.
+async fn contextual_tuples_do_not_stay(server: &Server) {
+    wait_ready(server).await;
+    let viewer = json!([{"object": {"kind": "doc", "id": "d1"}, "relation": "viewer",
+                         "subject": {"object": {"kind": "user", "id": "ana"}}}]);
+    assert_eq!(effect_of(&read_doc(server, None).await), "deny");
+    assert_eq!(effect_of(&read_doc(server, Some(viewer.clone())).await), "allow");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(effect_of(&read_doc(server, None).await), "deny");
+    // Too many of them is a bad request, never an allow.
+    let many: Vec<Value> = (0..101)
+        .map(|i| {
+            json!({"object": {"kind": "doc", "id": format!("x{i}")}, "relation": "viewer",
+                        "subject": {"object": {"kind": "user", "id": "ana"}}})
+        })
+        .collect();
+    let refused = read_doc(server, Some(json!(many))).await;
+    assert_eq!(refused.0, 400);
+    assert_eq!(refused.1["error"]["code"].as_str(), Some("invalid_request"));
+}
+
+#[tokio::test]
+async fn contextual_tuples_do_not_stay_in_the_memory_store() {
+    let server = launch(
+        "ctx-memory",
+        REBAC_POLICY,
+        "[policy]\nfile = \"{dir}/policy.strig\"\n",
+        "",
+        &[],
+    );
+    contextual_tuples_do_not_stay(&server).await;
+}
+
+#[tokio::test]
+async fn contextual_tuples_do_not_stay_in_postgres() {
+    let Ok(url) = std::env::var("STRIG_PG_URL") else { return };
+    let url = fresh_database(&url, "serverd_ctx").await;
+    let server = launch(
+        "ctx-pg",
+        REBAC_POLICY,
+        "[policy]\nfile = \"{dir}/policy.strig\"\n[reload]\nwatch_secs = 1\n",
+        PG_STORE,
+        &[("STRIG_DATABASE_URL", url.clone())],
+    );
+    contextual_tuples_do_not_stay(&server).await;
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    let rows = client
+        .query_one("SELECT count(*) FROM strig_tuples", &[])
+        .await
+        .unwrap();
+    assert_eq!(rows.get::<_, i64>(0), 0, "a contextual tuple reached the table");
+}
+
+#[tokio::test]
+async fn contextual_tuples_do_not_stay_in_redis() {
+    let Ok(url) = std::env::var("STRIG_REDIS_URL") else {
+        return;
+    };
+    let server = launch(
+        "ctx-redis",
+        REBAC_POLICY,
+        "[policy]\nfile = \"{dir}/policy.strig\"\n[reload]\nwatch_secs = 1\n",
+        &format!(
+            "[store]\nkind = \"redis\"\n[store.redis]\nprefix = \"strig-serverd-ctx-{}\"\npoll_ms = 200\n",
+            std::process::id()
+        ),
+        &[("STRIG_REDIS_URL", url)],
+    );
+    contextual_tuples_do_not_stay(&server).await;
+}

@@ -11,6 +11,31 @@ release that breaks the API before a new major. Rust code that names the types b
 Python, Go and JVM bindings, the JSON formats, the policy language, the stored data and the audit hash need no code edit, but
 the stricter checks in [Behavior that is stricter](#behavior-that-is-stricter) can turn an input that passed before into a deny or an error.
 
+### Default strategy is deny-overrides
+
+Until now, an engine with no strategy chose `MostSpecific`: the grant closest to the resource decided, so an `allow` on
+a project could reopen what a `deny` on the organization closed. The default is now `DenyOverrides`: any applicable
+`deny` wins, at any step, as in IAM and Cedar. It applies to the Rust builder, to a DSL or JSON spec with no
+`strategy`, to `strig-server` and to the Node, wasm, Python, Go and JVM bindings, and to `explain`, `why_not`,
+`capabilities` and `list`, which follow the engine's strategy.
+
+To keep the old behavior, name it in one line:
+
+```rust
+let engine = Engine::builder(catalog).strategy(MostSpecific).build()?;
+```
+
+```text
+strategy = most_specific                    # DSL, Blocks
+strategy most_specific                      # DSL, Rules
+{ "strategy": "most_specific" }             # JSON spec
+```
+
+`strig lint` reports `L010` (`shadowed-deny`) for a policy that keeps `most_specific` and has a `deny` a narrower `allow`
+overrides: those are the decisions that differ between the two strategies. An audit record or a stored decision made
+before the change keeps `strategy: "most_specific"` in its reason; the policy hash does not change for a spec that
+already declared its strategy.
+
 ### Rust: growing enums and result structs are `#[non_exhaustive]`
 
 Every public enum that can gain a variant (the error enums such as `EngineError`, `GrantError`, `SpecError`,
@@ -82,6 +107,7 @@ These checks fail closed. No API changes; an input that used to pass can now be 
 
 | Area | What changed | What to do |
 |---|---|---|
+| Default strategy | An engine, DSL or JSON spec with no `strategy` is now `deny_overrides`: an applicable `deny` wins at any step | Name `MostSpecific` (`strategy most_specific`, `"strategy": "most_specific"`) wherever the old default was relied on; see [Default strategy](#default-strategy-is-deny-overrides) |
 | Audit | `verify_chain` and the conformance report require the first record to open the chain (`ChainError::NotGenesis`); `verify_json_lines` requires each line to be the canonical form of its record (`ChainError::NonCanonical`) | Check a stretch of a trail with `verify_chain_anchored` or `strig audit report --anchor-start`; re-export a non-canonical line with the library |
 | AuthZEN (`strig-server`) | Attribute names, their number and their nesting depth are bounded (256 bytes, 1024, 16) | A request over a bound is refused; raise it with `AuthzenConfig::with_max_attribute_key_bytes`, `with_max_attributes`, `with_max_attribute_depth` |
 | ReBAC | Relation checks stop at a node budget (default 10000, `RebacError::BudgetExceeded`); the grant through the relation does not apply past it | Raise it with `EngineBuilder::max_relation_nodes` if a legitimate graph is cut |

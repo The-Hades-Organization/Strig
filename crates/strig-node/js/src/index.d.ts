@@ -71,6 +71,10 @@ export type ErrorCode =
   | 'EXCLUSIVE_STORE'
   | 'EXCLUSIVE_ERROR'
   | 'UNKNOWN_INVARIANT'
+  /** A resolver of `hooks.resolver` threw, timed out or answered with the wrong shape, and the call has no way to answer "no". */
+  | 'RESOLVER_FAILED'
+  /** `hooks.resolver.unknown: 'error'` and a kind, role or permission is not in the catalog. */
+  | 'UNKNOWN_CATALOG_ENTRY'
   | 'REENTRANT_CALL'
   | DslErrorCode
   | 'INTERNAL';
@@ -297,6 +301,12 @@ export interface DecisionRequest<P extends string = string> {
   resource: Resource;
   /** Asks about one field of the resource. Absent: the resource as a whole. */
   field?: string;
+  /**
+   * Relation tuples that hold for this request only, read like stored tuples (condition and expiry
+   * included) and never written. One with the identity of a stored tuple replaces it, caveat
+   * included; among these, the last one wins.
+   */
+  contextualTuples?: unknown[];
 }
 
 export interface RoleAssignment {
@@ -530,6 +540,14 @@ export interface ListOptions {
   layout?: string[];
   /** Resources to evaluate against the filter, to get back the allowed ids. */
   resources?: Resource[];
+  /** Relation tuples that hold for this listing only (see `DecisionRequest.contextualTuples`). */
+  contextualTuples?: unknown[];
+}
+
+/** Options of `whoCan`, `whoCanOn`, `accessOf` and `checkFor`. */
+export interface QueryOptions {
+  /** Relation tuples that hold for this call only (see `DecisionRequest.contextualTuples`). */
+  contextualTuples?: unknown[];
 }
 
 export interface ListResult {
@@ -1141,7 +1159,47 @@ export type HostInvariantResult = void | null | true | string | { message: strin
  * `Context` while they run: both throw `REENTRANT_CALL`, except a change to the very `Context` under
  * decision, which the runtime refuses with an error of its own (no stable `code`).
  */
+/** What a resolver of `hooks.resolver` hands back for a subject: role names or full assignments. */
+export type ResolvedRoles = Array<string | RoleAssignment>;
+
+/** An entry that a decision mentions and the catalog (or the declared roles) does not know. */
+export interface ResolverWarning {
+  kind: 'kind' | 'role' | 'permission';
+  name: string;
+}
+
+/**
+ * How the engine gets the data a request leaves out. Everything is optional, and a request that carries the data
+ * (a `resource.path` of more than one step, a `subject.roles` array, even an empty one) is judged as it is.
+ *
+ * A resolver that throws, answers with the wrong shape or, in an `*Async` call, does not answer within `timeoutMs`
+ * denies: `check` and `checkMany` give `false`, `decide` a `deny` with the warning `resolver_failed`, and the calls
+ * that have no way to say no (`explain`, `list`, `whyNot`, ...) throw `RESOLVER_FAILED`. A synchronous call cannot wait for a
+ * Promise: a resolver that returns one counts as failed there, so use the `*Async` methods with async resolvers.
+ * Calls made inside the engine (`Exclusive`, `apply`) do not use the resolver.
+ */
+export interface ResolverHooks {
+  /**
+   * The full path of a resource the request names by one step (`path: [{ kind: 'document', id: 'd1' }]`), most
+   * specific first. It must begin with that same step.
+   */
+  resourcePath?: (resource: { kind: string; id?: string }) => Array<{ kind: string; id?: string }> | Promise<Array<{ kind: string; id?: string }>>;
+  /** The roles of a subject whose request has no `roles`. */
+  subjectRoles?: (subject: { kind: string; id?: string; attrs?: Record<string, unknown> }) => ResolvedRoles | Promise<ResolvedRoles>;
+  /** Longest wait for one resolver call in an `*Async` method, in ms (5000 by default). */
+  timeoutMs?: number;
+  /**
+   * A resource kind, role or permission the catalog does not declare: `warn` (the default) calls `onWarning` once per
+   * name, `error` throws `UNKNOWN_CATALOG_ENTRY`, `ignore` stays silent. Roles are checked only when the spec declares some.
+   */
+  unknown?: 'warn' | 'error' | 'ignore';
+  /** Receives the warnings of `unknown: 'warn'`; without it they go to `console.warn`. */
+  onWarning?: (warning: ResolverWarning) => void;
+}
+
 export interface EngineHooks {
+  /** Resolves the path of a resource and the roles of a subject for the requests that do not carry them. */
+  resolver?: ResolverHooks;
   /** Functions of the `call` condition, by `func` name. */
   conditions?: Record<string, HostCondition>;
   overrides?: HostOverride[];
@@ -1204,11 +1262,11 @@ export declare class Context {
  * engine fails closed on windows.
  */
 export declare class Engine<P extends string = string> {
-  /** `EngineSpec` da Strig: catálogo, papéis, relações, estratégia, overrides. */
+  /** Strig's `EngineSpec`: catalog, roles, relations, strategy, overrides. */
   constructor(spec: unknown, hooks?: EngineHooks);
   decide(context: Context, request: DecisionRequest<P>, now?: number | bigint): Decision;
   check(context: Context, request: DecisionRequest<P>, now?: number | bigint): boolean;
-  /** A decisão com o rastro: overrides, destino de cada grant e árvore das condições. */
+  /** The decision with the trace: overrides, outcome of each grant and tree of conditions. */
   explain(context: Context, request: DecisionRequest<P>, now?: number | bigint): Explanation;
   /**
    * The fields of the request's resource the subject may use for its permission. The `field` of the
@@ -1230,6 +1288,16 @@ export declare class Engine<P extends string = string> {
   checkMany(context: Context, requests: readonly DecisionRequest<P>[], now?: number | bigint): boolean[];
   /** `explain` of every request in one crossing, in order. */
   explainMany(context: Context, requests: readonly DecisionRequest<P>[], now?: number | bigint): Explanation[];
+  /** `check` that waits for the async resolvers of `hooks.resolver`. */
+  checkAsync(context: Context, request: DecisionRequest<P>, now?: number | bigint): Promise<boolean>;
+  /** `decide` that waits for the async resolvers of `hooks.resolver`. */
+  decideAsync(context: Context, request: DecisionRequest<P>, now?: number | bigint): Promise<Decision>;
+  /** `explain` that waits for the async resolvers of `hooks.resolver`. */
+  explainAsync(context: Context, request: DecisionRequest<P>, now?: number | bigint): Promise<Explanation>;
+  /** `checkMany` that waits for the async resolvers of `hooks.resolver`; each resolver runs once per subject and resource. */
+  checkManyAsync(context: Context, requests: readonly DecisionRequest<P>[], now?: number | bigint): Promise<boolean[]>;
+  /** `list` that waits for the async resolvers of `hooks.resolver`. */
+  listAsync(context: Context, subject: Subject, permission: PermissionArg<P>, kind: string, options?: ListOptions, now?: number | bigint): Promise<ListResult>;
   capabilities(context: Context, subject: Subject, scope: Resource, now?: number | bigint): CapabilitySet;
   validateGrant(grant: Grant): void;
   catalog(): unknown;
@@ -1258,13 +1326,13 @@ export declare class Engine<P extends string = string> {
   /** The filter of what `subject` holds `permission` on, among `kind` resources. */
   list(context: Context, subject: Subject, permission: PermissionArg<P>, kind: string, options?: ListOptions, now?: number | bigint): ListResult;
   /** Parties named by an allow grant of the permission, anywhere. */
-  whoCan(context: Context, permission: PermissionArg<P>, now?: number | bigint): SubjectRef[];
+  whoCan(context: Context, permission: PermissionArg<P>, now?: number | bigint, options?: QueryOptions): SubjectRef[];
   /** Who holds the permission on the resource, and how. */
-  whoCanOn(context: Context, permission: PermissionArg<P>, resource: Resource, now?: number | bigint): WhoCanOnResult;
+  whoCanOn(context: Context, permission: PermissionArg<P>, resource: Resource, now?: number | bigint, options?: QueryOptions): WhoCanOnResult;
   /** What each party can do on the resource. */
-  accessOf(context: Context, resource: Resource, now?: number | bigint): Array<{ subject: SubjectRef; permissions: string[] }>;
+  accessOf(context: Context, resource: Resource, now?: number | bigint, options?: QueryOptions): Array<{ subject: SubjectRef; permissions: string[] }>;
   /** The decision for a named party; `subjects` are those the resolver knows. An unknown one throws `UNKNOWN_SUBJECT`. */
-  checkFor(context: Context, subject: SubjectRef, permission: PermissionArg<P>, resource: Resource, subjects: Subject[], now?: number | bigint): CheckForResult;
+  checkFor(context: Context, subject: SubjectRef, permission: PermissionArg<P>, resource: Resource, subjects: Subject[], now?: number | bigint, options?: QueryOptions): CheckForResult;
 }
 
 /**

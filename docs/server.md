@@ -1,0 +1,350 @@
+# Running the server
+
+`strig-server` is the decision server as a program: one binary, one TOML file, one container image and one Helm
+chart. You do not write a `main`. It serves the decision API, the optional AuthZEN and Envoy `ext_authz` endpoints,
+an authenticated write API, health and readiness probes and Prometheus metrics, and it reloads the policy without a
+restart.
+
+The configuration format and the Helm chart are **experimental** (see [versioning.md](versioning.md)). The decision
+API they serve is the one of the `strig-server` crate.
+
+The server does not authenticate your users. It authenticates the callers of its own API (your services, your
+operators) with a pre-shared key or an OIDC token, and it takes the subject in each request as established.
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Authentication](#authentication)
+- [Stores](#stores)
+- [Write API](#write-api)
+- [Policy reload](#policy-reload)
+- [Health, readiness and metrics](#health-readiness-and-metrics)
+- [Container image](#container-image)
+- [Docker Compose](#docker-compose)
+- [Helm chart](#helm-chart)
+- [Troubleshooting](#troubleshooting)
+
+## Quick start
+
+```sh
+cargo build --release -p strig-serverd      # the binary is target/release/strig-server; or use the container image below
+strig-server --config strig.toml --check    # validates the file and the policy, prints every problem, exits
+strig-server --config strig.toml
+```
+
+`deploy/strig.example.toml` is a complete file. A policy is a `.strig` file, a JSON spec or a directory of them.
+
+Without a configuration file, flags and environment variables are enough for a first run:
+
+```sh
+strig-server --policy-dir ./policy --allow-unauthenticated --listen 127.0.0.1:8080
+```
+
+This logs a warning at start: a server without authentication answers anyone who can reach it.
+
+## Configuration
+
+One TOML file (`--config`, or `STRIG_CONFIG`). Environment variables and flags override it. Unknown keys are
+refused, so a typo never turns a protection off, and `--check` (or the start) reports every problem at once, each
+with the key it is about. A refused configuration or policy exits non-zero (2 when the file or the policy cannot be read or parsed, 1 for a refusal found later, such as a short key).
+
+| Flag | Environment variable | Overrides |
+|---|---|---|
+| `--config`, `-c` | `STRIG_CONFIG` | the file to read |
+| `--listen` | `STRIG_LISTEN` | `server.listen` |
+| `--policy-file` | `STRIG_POLICY_FILE` | `policy.file` |
+| `--policy-dir` | `STRIG_POLICY_DIR` | `policy.dir` |
+| `--store` | `STRIG_STORE` | `store.kind` |
+| (none) | `STRIG_DATABASE_URL` | `store.postgres.url` |
+| (none) | `STRIG_REDIS_URL` | `store.redis.url` |
+| `--auth-decide` | `STRIG_AUTH_DECIDE` | `auth.decide` |
+| `--allow-unauthenticated` | `STRIG_ALLOW_UNAUTHENTICATED` | `auth.allow_unauthenticated` |
+| `--log-level` | `STRIG_LOG_LEVEL` | `log.level` |
+| `--log-format` | `STRIG_LOG_FORMAT` | `log.format` |
+| `--check` | | validate and exit |
+
+Secrets stay out of the file: connection URLs come from the environment variables above, and a key names an
+environment variable or a file.
+
+### Schema
+
+`server`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `listen` | `0.0.0.0:8080` | address of the HTTP API |
+| `admin_listen` | none | a second listener for `/healthz`, `/readyz` and `/metrics`; without it they share `listen` |
+| `tls.cert`, `tls.key` | none | PEM certificate chain and private key; HTTP/1.1 and h2 |
+| `shutdown_grace_secs` | `30` | seconds to wait for requests in flight after SIGTERM |
+
+`policy` (one of `file`, `dir`, or a remote source under `reload`)
+
+| Key | Meaning |
+|---|---|
+| `file` | a `.strig` file or a JSON spec |
+| `dir` | a directory of policy files |
+| `version` | a label stamped on every decision next to the policy hash |
+
+`store`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `kind` | `memory` | `memory`, `postgres` or `redis` |
+| `postgres.url` | none | prefer `STRIG_DATABASE_URL` |
+| `postgres.grants_table`, `tuples_table` | `strig_grants`, `strig_tuples` | table names |
+| `postgres.migrate` | `true` | run the migrations at start |
+| `postgres.poll_ms` | `1000` | how often to look for changes made by other instances |
+| `postgres.revision_sequence` | `strig_revision` | sequence that numbers writes |
+| `postgres.channel` | `strig_changes` | `LISTEN`/`NOTIFY` channel |
+| `redis.url` | none | prefer `STRIG_REDIS_URL` |
+| `redis.prefix` | `strig` | key prefix; every instance sharing the data uses the same one |
+| `redis.poll_ms` | `1000` | how often to check the revision counter |
+| `redis.channel` | `strig:changes` | pub/sub channel |
+
+`auth` (see [Authentication](#authentication)): `decide`, `write`, `metrics` (each `api_key`, `jwt`, `any` or
+`none`), `allow_unauthenticated`, `keys[]`, `jwt`.
+
+`write.enabled` turns the write API on (default `false`).
+
+`limits`: `max_body_bytes`, `max_batch`, `max_resources`, `default_timeout_ms`, `max_timeout_ms`, `max_work`,
+`max_concurrent_work`, `max_revision_waiters`, `max_contextual_tuples`. Each one is the `ServerConfig` limit of the same name; unset keeps the
+library default.
+
+`authzen`: `enabled`, `issuer` (an `https` URL that identifies this decision point), `reasons`.
+
+`envoy` (build feature `envoy`, on in the image): `enabled`, `listen` (default `0.0.0.0:9191`, gRPC), `subject_header`,
+`roles_header`, `reasons`, and `routes[]` with `methods`, `pattern`, `public`, `permission`, `resource_kind`,
+`resource_id`.
+
+`log`: `format` (`json` or `text`, default `json`), `level` (an `EnvFilter` directive, default `info`).
+
+`audit.path`: file that receives the audit records of governed writes, JSON lines with a hash chain (see
+[audit-format.md](audit-format.md)). Without it they go to standard output.
+
+`otel`: `endpoint` (OTLP/HTTP collector) and `service_name`. Traces only; metrics stay on Prometheus. The `otel` build
+feature is on in the image and the release binary. A binary built without it that is given an endpoint exits with
+code 2 instead of ignoring it.
+
+`reload`: see [Policy reload](#policy-reload).
+
+## Authentication
+
+Every API route needs credentials unless you say otherwise. **The default is closed**: without an `auth` mode for a
+route group the server refuses to start.
+
+| Group | Routes | Scope |
+|---|---|---|
+| `decide` | `/v1/*`, `/access/v1/*` (AuthZEN), `/health/*` of the library | `decide` |
+| `write` | `/admin/v1/*` | `write` |
+| `metrics` | `/metrics` | `metrics` |
+
+`/healthz` and `/readyz` never need credentials.
+
+**Pre-shared keys** (`api_key`): send `Authorization: Bearer <secret>` or `X-API-Key: <secret>`. Each key has an `id`
+(logged, and used as the actor of a governed write), `scopes`, and exactly one of `sha256` (hex of the secret, 64
+characters), `secret_env` or `secret_file`. Comparison is constant time.
+
+```toml
+[[auth.keys]]
+id = "billing"
+sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+scopes = ["decide"]
+```
+
+**OIDC / JWT** (`jwt`): the bearer token is verified against the keys at `jwks_url` (cached for `jwks_ttl_secs`, and
+refetched once when an unknown `kid` shows up, at most once in a short interval), the `iss` and `aud` claims must match, and the scopes come from the
+`scope_claim` (default `scope`; a space separated string or an array). The token needs `strig:decide`, `strig:write`
+or `strig:metrics` (configurable). The actor of a governed write is the `sub` claim. Only the algorithms you list are
+accepted (default `RS256`); the `alg` of the token header must be in that list, and `none` is not an algorithm the
+server knows.
+
+**Both** (`any`) accepts a key or a token.
+
+**No authentication** (`none`) needs `auth.allow_unauthenticated = true` (or `--allow-unauthenticated`) and logs a
+warning at start. The write API never accepts `none`. The metrics group, when unset, is open on `admin_listen` (keep
+that listener inside the cluster) and follows `decide` otherwise.
+
+Failure is closed: a malformed header, an unknown key, an expired token, a missing scope, a JWKS that cannot be
+fetched and an unreachable issuer all answer `401` or `403` and never allow.
+
+## Stores
+
+| Store | Holds | Notes |
+|---|---|---|
+| `memory` | grants and tuples in the process | writes live until the process ends; one instance only |
+| `postgres` | grants, tuples, roles | the tables of `strig-postgres`; several instances share them |
+| `redis` | grants, tuples, roles | `RedisStore` of `strig-redis`; the key schema is in its documentation |
+
+Several instances behind one load balancer share a Postgres or Redis store. An instance notices a change made by
+another through `LISTEN`/`NOTIFY` or pub/sub at once, and through polling (`poll_ms`) when that message is lost.
+`x-strig-min-revision` on a decision request waits for the instance to reach a revision, so a client can read its own
+write.
+
+The server is not ready (`/readyz` answers `503`) until the policy and the store are both loaded.
+
+## Write API
+
+Off by default. Turn it on with `write.enabled = true` and an `auth.write` mode. It sits on a separate permission
+(`write` scope) from the decision routes, so a service that decides cannot change grants.
+
+| Method and path | Body | Effect |
+|---|---|---|
+| `POST /admin/v1/grants` | a grant | add (or replace) a grant |
+| `DELETE /admin/v1/grants/{id}` | | remove a grant |
+| `POST /admin/v1/tuples` | a tuple | add a relation tuple |
+| `DELETE /admin/v1/tuples` | a tuple | remove a tuple |
+| `POST /admin/v1/roles` | `{ "subject": ..., "role": ... }` | assign a role |
+| `DELETE /admin/v1/roles` | `{ "subject": ..., "role": ... }` | revoke a role |
+| `GET /admin/v1/roles/{kind}/{id}` | | the roles stored for a subject |
+
+Every change is judged by the governance rules of the loaded policy, over the data as it is when the write lands,
+inside the store's own lock, so two writers cannot each pass on stale data. The actor is the key `id` or the token
+`sub`. Answers:
+
+- `200 { "applied": true|false, "revision": "strig@N" }`; `applied: false` means nothing changed.
+- `422` with `error.violations` (`invariant`, `message`) when governance refuses.
+- `503` when the store cannot complete the write; nothing is applied.
+
+Audit records go to `audit.path` or standard output.
+
+Limits: the governance judge sees grants and tuples, not the roles stored in the store, so an invariant over stored
+roles is not enforced by this API. The policy itself is not written through the API; change it through a
+[reload source](#policy-reload).
+
+## Contextual tuples
+
+`POST /v1/check` (each check of a batch too), `/v1/list`, `/v1/who` and `/v1/access` take an optional `contextualTuples`
+array: relation tuples, in the same JSON as the tuples of the write API, that hold for that one request.
+
+```sh
+curl -s localhost:8080/v1/check -H 'content-type: application/json' -d '{
+  "subject": {"kind": "user", "id": "ana"}, "permission": "doc.read",
+  "resource": {"path": [{"kind": "doc", "id": "d1"}]},
+  "contextualTuples": [{"object": {"kind": "doc", "id": "d1"}, "relation": "viewer",
+                        "subject": {"object": {"kind": "user", "id": "ana"}}}]}'
+```
+
+- A contextual tuple with the identity of a stored one (object, relation, subject) replaces it, condition and expiry
+  included. Among contextual tuples with one identity the last wins.
+- They are never written to the store (memory, Postgres or Redis) and no other request sees them.
+- **Send them only from your own application code, never from an end user's input.** One that replaces a stored tuple
+  can lift a ban, and the server does not authenticate who sits behind its callers.
+- `limits.max_contextual_tuples` (default 100) caps them per request, per check in a batch. Past it, or with a tuple that
+  does not parse, the answer is `400 invalid_request`.
+- The AuthZEN routes do not take them. The `context` of an AuthZEN request becomes `env` attributes whole, so reserving
+  a key for tuples would change the meaning of requests that already use it.
+
+## Policy reload
+
+The loaded policy is replaced atomically. A new policy is parsed and built **before** the swap; if it is invalid, the
+previous one stays, the error is logged, and `strig_policy_last_reload_ok` goes to `0` until a valid one loads.
+Decisions in flight finish on the policy they started with.
+
+| Source | Config | How it notices |
+|---|---|---|
+| directory or file | `policy.dir` / `policy.file`, `reload.watch_secs` (default 5, `0` turns it off) | modification times |
+| git | `reload.git`: `url`, `reference` (default `main`), `path`, `workdir`, `poll_secs` (default 30) | the commit at the reference |
+| S3 | `reload.s3`: `bucket`, `key`, `region`, `endpoint`, `workdir`, `poll_secs` (default 30) | the ETag (`If-None-Match`) |
+
+`policy.file`/`policy.dir` and a remote source are exclusive.
+
+- **git** runs the `git` program (`init`, `fetch --depth 1`, `checkout`), which the default image does not contain.
+  Use the `-git` image variant. Credentials go in the URL or in the git configuration of the container.
+- **S3** speaks the path-style API with Signature V4. Credentials come from `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY` and optionally `AWS_SESSION_TOKEN`. There is no instance-metadata or IRSA lookup. The object
+  is one policy file, stored under `workdir`.
+- Remote sources need a writable `workdir`; the container root is read-only (the chart mounts one at `/var/lib/strig`).
+
+## Health, readiness and metrics
+
+| Path | Answer |
+|---|---|
+| `/healthz` | `200` while the process runs |
+| `/readyz` | `200` once the policy and the store are loaded and the last store read worked, `503` otherwise |
+| `/metrics` | Prometheus text |
+
+| Metric | Type | Labels |
+|---|---|---|
+| `strig_http_requests_total` | counter | `method`, `route`, `status` |
+| `strig_http_request_seconds` | histogram | |
+| `strig_policy_reload_total` | counter | `outcome` (`ok`, `error`) |
+| `strig_policy_last_reload_ok` | gauge | `1` when the last reload succeeded |
+| `strig_store_refresh_total` | counter | `outcome` |
+| `strig_store_revision` | gauge | |
+| `strig_write_total` | counter | `outcome` (`applied`, `unchanged`, `refused`, `error`) |
+
+Alert on `strig_policy_last_reload_ok == 0` for longer than a few poll intervals, and on a rising
+`strig_store_refresh_total{outcome="error"}`.
+
+Shutdown: on SIGTERM or SIGINT the server stops accepting and answers requests in flight for up to
+`shutdown_grace_secs`, then exits. Keep the pod's termination grace period above it.
+
+## Container image
+
+`ghcr.io/the-hades-organization/strig-server`, built for `linux/amd64` and `linux/arm64`, signed and attested like the
+other release artifacts.
+
+| Tag | Content |
+|---|---|
+| `X.Y.Z`, `X.Y`, `X`, `latest` | distroless static, non-root (uid 65532), the binary only; a pre-release never moves `latest` |
+| `X.Y.Z-git` | the same plus the `git` program, for `reload.git` |
+
+```sh
+docker run --rm -p 8080:8080 \
+  -v "$PWD/strig.toml:/etc/strig/strig.toml:ro" -v "$PWD/policy:/etc/strig/policy:ro" \
+  -e STRIG_DECIDE_KEY=... ghcr.io/the-hades-organization/strig-server:X.Y.Z --config /etc/strig/strig.toml
+```
+
+Verify before you deploy: `gh attestation verify oci://ghcr.io/the-hades-organization/strig-server:X.Y.Z --owner The-Hades-Organization`.
+
+## Docker Compose
+
+`deploy/compose/docker-compose.yml` starts the server with Postgres, the example policy and a development key. Read the
+comments at the top before using it anywhere but a laptop.
+
+## Helm chart
+
+`deploy/helm/strig-server` (experimental). `helm lint` and `helm template` run in CI.
+
+```sh
+helm install strig deploy/helm/strig-server \
+  --set secret.values.STRIG_DECIDE_KEY=... \
+  --set-file config=strig.toml
+```
+
+| Value | Default | Meaning |
+|---|---|---|
+| `replicaCount` | `2` | replicas (ignored when `autoscaling.enabled`) |
+| `image.repository`, `image.tag`, `image.pullPolicy` | GHCR, chart `appVersion`, `IfNotPresent` | use `<version>-git` for `reload.git` |
+| `config` | memory store, `api_key` | the TOML file |
+| `policy` | one permission, no grants (denies everything) | policy files, name to content |
+| `policyConfigMap` | `""` | an existing ConfigMap with the policy files |
+| `secret.existingSecret`, `secret.values` | | environment variables from a Secret (`STRIG_DECIDE_KEY`, `STRIG_DATABASE_URL`, `AWS_*`) |
+| `env` | `[]` | extra environment variables |
+| `service.type`, `service.port`, `service.envoyPort` | `ClusterIP`, `80`, `0` | Service; `envoyPort` exposes the gRPC port |
+| `resources` | 100m / 64Mi, limit 256Mi | |
+| `terminationGracePeriodSeconds` | `30` | keep it above `shutdown_grace_secs` |
+| `autoscaling.*` | off | HPA on CPU |
+| `podDisruptionBudget.*` | on, `minAvailable: 1` | |
+| `workdir.enabled`, `workdir.mountPath` | on, `/var/lib/strig` | writable directory for git and S3 sources |
+
+The probes use `/healthz` (liveness) and `/readyz` (readiness). The pod runs non-root with a read-only root
+filesystem and no added capabilities. With `memory` and more than one replica each pod has its own writes: use
+Postgres or Redis when `write.enabled` is on.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Non-zero exit at start, a list of lines | the configuration or the policy was refused; each line names the key. Run `--check` |
+| `auth.decide: not set` | no authentication was chosen; set a mode, or `--allow-unauthenticated` on purpose |
+| `/readyz` stays `503` | the policy failed to load or the store is unreachable; read the log line before it |
+| `401` on every call | wrong secret, or the key lacks the scope of the route group |
+| `403` with a valid token | the token has no `strig:decide` / `strig:write` scope, or the scope claim is named differently: set `jwt.scope_claim` |
+| tokens refused after an IdP key rotation | the JWKS cache holds the old set for up to `jwks_ttl_secs`; an unknown `kid` forces one refetch |
+| policy change does not apply | `strig_policy_last_reload_ok` is `0`: the new policy is invalid and the old one is kept; the log says why |
+| `git: not found` | the default image has no git: use the `-git` tag |
+| write answers `422` | a governance invariant refused the change; `error.violations` names it |
+| a write is not visible on another instance | wait for the poll interval, or send `x-strig-min-revision: strig@N` with the revision the write returned |
+| `otel` endpoint set and exit code 2 | the binary was built without the `otel` feature |

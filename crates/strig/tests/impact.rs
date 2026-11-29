@@ -1,5 +1,5 @@
-//! Impacto de uma mudança antes de aplicá-la: quem ganha, quem perde, o que não se decide, o corte por
-//! limite, o pedido de aprovação e o resumo na auditoria.
+//! Impact of a change before applying it: who gains, who loses, what is undecided, the cut by
+//! limit, the approval request and the summary in the audit.
 
 use strig::{
     Access, ApprovalPolicy, Approvals, Attributes, Catalog, Condition, Engine, Governance, Grant, Impact,
@@ -21,7 +21,7 @@ fn engine() -> Engine {
         .permission(PermissionDef::new("document.manage").targets(["document", "project"]))
         .permission(PermissionDef::new("access.approve").targets(["project"]))
         .build()
-        .expect("catálogo");
+        .expect("catalog");
     Engine::builder(catalog).build().expect("motor")
 }
 
@@ -62,7 +62,7 @@ fn sample(subjects: impl IntoIterator<Item = Subject>) -> ImpactOptions<'static>
 fn impact(current: &[Grant], mutation: &Mutation, options: &ImpactOptions<'_>) -> Impact {
     Governance::new()
         .impact(&engine(), &Subject::user("root"), current, mutation, options)
-        .expect("a mudança passa")
+        .expect("the change passes")
 }
 
 fn names(list: &[strig::AccessChange]) -> Vec<String> {
@@ -225,9 +225,9 @@ fn the_approver_sees_the_impact_recomputed_over_the_grants_as_they_are_now() {
         .propose(&review(leaked, 10), &Subject::user("ana"), &mutation, "r1", None)
         .unwrap()
     else {
-        panic!("a política pede aprovação")
+        panic!("the policy asks for approval")
     };
-    let proposed = pending.impact.clone().expect("o pedido guarda o impacto");
+    let proposed = pending.impact.clone().expect("the request keeps the impact");
     assert_eq!(names(&proposed.gained), ["role:editor document.view"]);
     assert_eq!(store.get("r1").unwrap().unwrap().impact, Some(proposed.clone()));
 
@@ -242,7 +242,10 @@ fn the_approver_sees_the_impact_recomputed_over_the_grants_as_they_are_now() {
     let seen = flow.review_impact(&review(leaked_later, 20), "r1").unwrap();
     assert!(seen.changed, "o estado mudou desde a proposta");
     assert_eq!(seen.proposed, Some(proposed.clone()));
-    assert!(seen.current.as_ref().unwrap().gained.is_empty(), "o editor já via");
+    assert!(
+        seen.current.as_ref().unwrap().gained.is_empty(),
+        "the editor already saw"
+    );
 
     let approved = flow
         .approve(&review(leaked_later, 30), &Subject::user("boss"), "r1")
@@ -296,7 +299,7 @@ mod audit {
     #[test]
     fn detailed_keeps_a_summary_of_the_impact() {
         let records = run(AuditLevel::Detailed);
-        let summary = records[0].impact.as_ref().expect("resumo do impacto");
+        let summary = records[0].impact.as_ref().expect("impact summary");
         assert_eq!((summary.gained, summary.lost, summary.indeterminate), (1, 0, 0));
         assert_eq!(summary.examples, ["gained role:editor document.view project:p1"]);
     }

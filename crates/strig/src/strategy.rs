@@ -38,8 +38,8 @@ fn first(candidates: &[Candidate], effect: Effect, filter: impl Fn(&Candidate) -
     candidates.iter().position(|c| c.grant.effect == effect && filter(c))
 }
 
-/// The most specific step with any grant decides; within it, `deny` beats `allow`. This is the
-/// engine's default.
+/// The most specific step with any grant decides; within it, `deny` beats `allow`. Opt in with
+/// `EngineBuilder::strategy(MostSpecific)`; the engine's default is [`DenyOverrides`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MostSpecific;
 
@@ -59,7 +59,7 @@ impl Strategy for MostSpecific {
     }
 }
 
-/// Any `deny` wins, at any step.
+/// Any `deny` wins, at any step. This is the engine's default.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DenyOverrides;
 

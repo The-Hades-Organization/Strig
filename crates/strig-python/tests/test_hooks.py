@@ -51,7 +51,7 @@ def test_override_shows_in_trace_respects_except_and_a_raise_denies():
         if who == "banned":
             return "denied"
         if who == "bad":
-            raise RuntimeError("indisponível")
+            raise RuntimeError("unavailable")
         return None
 
     engine = strig.Engine(SPEC, overrides=[{"name": "frozen", "except": ["project.edit"], "evaluate": evaluate}])
@@ -102,7 +102,7 @@ def test_custom_invariant_refuses_suggests_and_audits():
         if rank.get(role["role"], 0) <= top:
             return None
         return {
-            "message": f"o papel {role['role']} no ambiente excede o global ({top})",
+            "message": f"role {role['role']} in the environment exceeds the global one ({top})",
             "suggestion": {"assign_role": {"subject": subject, "role": {"role": "viewer", "scope": role["scope"]}}},
         }
 
@@ -112,7 +112,7 @@ def test_custom_invariant_refuses_suggests_and_audits():
             return None
         grant = next((g for g in proposal["before"] if g["id"] == mutation["remove"]["id"]), None)
         if grant and grant["subject"]["kind"] == "role" and grant["subject"]["id"] in in_use:
-            return f"o papel {grant['subject']['id']} está em uso"
+            return f"role {grant['subject']['id']} is in use"
         return None
 
     def boom(proposal):
@@ -130,7 +130,7 @@ def test_custom_invariant_refuses_suggests_and_audits():
     )
     assert over["ok"] is False
     assert over["violations"][0]["invariant"] == "env_role_within_global"
-    assert "excede o global" in over["violations"][0]["message"]
+    assert "exceeds the global one" in over["violations"][0]["message"]
     assert over["audit"]["outcome"] == "rejected"
     assert over["violations"][0]["suggestion"] == {
         "kind": "assign_role",
@@ -143,7 +143,7 @@ def test_custom_invariant_refuses_suggests_and_audits():
     assert within["ok"] is True
 
     used = engine.apply(governance_input({"remove": {"id": "r"}}, ["role_in_use"]))
-    assert used["ok"] is False and used["violations"][0]["message"] == "o papel editor está em uso"
+    assert used["ok"] is False and used["violations"][0]["message"] == "role editor is in use"
     in_use.discard("editor")
     assert engine.apply(governance_input({"remove": {"id": "r"}}, ["role_in_use"]))["ok"] is True
 

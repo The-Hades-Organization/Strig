@@ -56,7 +56,7 @@ for (const backend of ['native', 'wasm'] as const) {
     return { flow, store };
   };
 
-  await test(`${backend}: uma mudança coberta pela política espera; a que não é, aplica na hora`, async () => {
+  await test(`${backend}: a change covered by the policy waits; one that is not applies at once`, async () => {
     const { flow, store } = await setup();
     const waiting = await flow.propose(admin('ana'), add('g1'), [adminGrant], { id: 'r1', now: T0, expiresAt: T0 + 500 });
     assert.ok(waiting.ok && !waiting.applied);
@@ -70,7 +70,7 @@ for (const backend of ['native', 'wasm'] as const) {
     await assert.rejects(flow.propose(admin('ana'), add('g3'), [adminGrant], { id: 'r1', now: T0 }), (e: unknown) => e instanceof PendingStoreError && e.code === 'PENDING_DUPLICATE');
   });
 
-  await test(`${backend}: o autor nunca aprova o próprio pedido, nem quem não tem a permissão`, async () => {
+  await test(`${backend}: the author never approves their own request, nor does anyone without the permission`, async () => {
     const { flow, store } = await setup();
     await flow.propose(admin('ana'), add('g1'), [adminGrant], { id: 'r1', now: T0 });
 
@@ -85,7 +85,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal((await store.get('r1'))?.status.state, 'pending');
   });
 
-  await test(`${backend}: outro ator aprova; a governança roda de novo sobre o estado atual`, async () => {
+  await test(`${backend}: another actor approves; governance runs again over the current state`, async () => {
     const { flow, store } = await setup();
     await flow.propose(admin('ana'), add('g1'), [adminGrant], { id: 'r1', now: T0 });
 
@@ -103,17 +103,17 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(!again.ok && again.code === 'NOT_PENDING');
   });
 
-  await test(`${backend}: recusa exige motivo e fecha o pedido`, async () => {
+  await test(`${backend}: refusal requires a reason and closes the request`, async () => {
     const { flow, store } = await setup();
     await flow.propose(admin('ana'), add('g1'), [adminGrant], { id: 'r1', now: T0 });
     const empty = await flow.reject('r1', admin('caio'), ' ', [adminGrant], { now: T0 + 1 });
     assert.ok(!empty.ok && empty.code === 'REFUSED');
-    const done = await flow.reject('r1', admin('caio'), 'fora da janela', [adminGrant], { now: T0 + 2 });
+    const done = await flow.reject('r1', admin('caio'), 'outside the window', [adminGrant], { now: T0 + 2 });
     assert.ok(done.ok);
-    assert.deepEqual((await store.get('r1'))?.status, { state: 'rejected', by: 'caio', at: T0 + 2, reason: 'fora da janela' });
+    assert.deepEqual((await store.get('r1'))?.status, { state: 'rejected', by: 'caio', at: T0 + 2, reason: 'outside the window' });
   });
 
-  await test(`${backend}: o pedido expira e não se decide depois`, async () => {
+  await test(`${backend}: the request expires and cannot be decided afterwards`, async () => {
     const { flow, store } = await setup();
     await flow.propose(admin('ana'), add('a'), [adminGrant], { id: 'due', now: T0, expiresAt: T0 + 100 });
     await flow.propose(admin('ana'), add('b'), [adminGrant], { id: 'late', now: T0, expiresAt: T0 + 900 });
@@ -131,7 +131,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok((await flow.approve('never', admin('caio'), [adminGrant], { now: T0 + 5_000 })).ok);
   });
 
-  await test(`${backend}: uma mudança de papel também é pedido e devolve o sujeito a gravar`, async () => {
+  await test(`${backend}: a role change is also a request and returns the subject to write`, async () => {
     const { Engine } = await load({ backend });
     const flow = new Approvals(new Engine(SPEC), new MemoryPendingStore(), { approval: [{ kind: 'assign_role', permission: 'grants.manage', resource: project }] });
     const change: ApplyInput['mutation'] = { assign_role: { subject: { kind: 'user', id: 'dani' }, role: { role: 'admin' } } };
@@ -145,7 +145,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(done.subject?.roles, [{ role: 'admin' }]);
   });
 
-  await test(`${backend}: cada passo deixa registro e a cadeia continua entre as chamadas`, async () => {
+  await test(`${backend}: each step leaves a record and the chain continues across calls`, async () => {
     const records: Array<Record<string, unknown>> = [];
     const { flow } = await setup({ audit: { level: 'forensic' }, hooks: { auditSink: (record) => void records.push(record) } });
     const { verifyAuditChain } = await load({ backend });
@@ -181,7 +181,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(records[7]?.actor, 'strig-expiry');
   });
 
-  await test(`${backend}: o store JSON guarda os pedidos e persiste as grants antes de marcar aprovado`, async (dir) => {
+  await test(`${backend}: the JSON store keeps the requests and persists the grants before marking approved`, async (dir) => {
     const { Engine } = await load({ backend });
     const path = join(dir, 'grants.json');
     await writeFile(path, JSON.stringify({ version: 1, grants: [adminGrant], roles: {} }));
@@ -205,7 +205,7 @@ for (const backend of ['native', 'wasm'] as const) {
     await assert.rejects(async () => reopened.pendingStore.update(saved.pending[0]), (e: unknown) => e instanceof PendingStoreError && e.code === 'PENDING_NOT_PENDING');
   });
 
-  await test(`${backend}: o impacto fica no pedido e é recalculado sobre o estado atual`, async () => {
+  await test(`${backend}: the impact stays on the request and is recalculated over the current state`, async () => {
     const { Engine } = await load({ backend });
     const store = new MemoryPendingStore();
     const impact = { source: { kind: 'sample' as const, subjects: [{ kind: 'user', id: 'bia' }], resources: [project] } };
@@ -229,7 +229,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(done.request.impact?.gained.length, 0, 'the approval recomputed it');
   });
 
-  await test(`${backend}: arquivo de uma versão anterior, sem pedidos, abre e segue como estava`, async (dir) => {
+  await test(`${backend}: a file from an earlier version, without requests, opens and carries on as it was`, async (dir) => {
     const path = join(dir, 'old.json');
     await writeFile(path, JSON.stringify({ version: 1, grants: [adminGrant], roles: {} }));
     const store = await openJsonStore({ path });

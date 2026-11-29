@@ -451,6 +451,7 @@ Exit codes: `0` no change matches `--fail-on`, `1` a change matches, `2` usage o
 | `L007` | `condition-always-true` | a condition true whatever the subject, resource and environment |
 | `L008` | `field-never-granted` | a field no `allow` grant ever reaches |
 | `L009` | `separation-violated` | a subject (or whoever a grant selects) already holds two members of a `mutually_exclusive` set in the same scope |
+| `L010` | `shadowed-deny` | under `strategy most_specific`, a `deny` on a broader target that a narrower `allow` overrides |
 
 Each finding has the code, the name, a severity (`info`, `warning`, `error`), a message, a hint, the element it is about
 and, from the CLI, `file:line:column`. Codes are stable: one is added, never changed. Conditions are judged only when
@@ -526,7 +527,7 @@ Common to the three types:
 ### Blocks
 
 A source is a list of declarations. Top-level settings are `target_kinds`, `broad_targets`, `strategy` (`most_specific`,
-`deny_overrides`, `permit_overrides` or `first_applicable`) and `max_depth`. Fields are `name = value`, and lists are
+`deny_overrides`, the default, `permit_overrides` or `first_applicable`) and `max_depth`. Fields are `name = value`, and lists are
 `[a, b]`.
 
 | Declaration | Fields |
@@ -537,7 +538,7 @@ A source is a list of declarations. Top-level settings are `target_kinds`, `broa
 | `grant <id> { }` | `effect` (`allow` or `deny`), `subject`, `permission`, `target`, `scope`, `when`, `fields`, `valid_from`, `valid_until` |
 | `relation <kind#name> { }` | `rewrite` |
 | `relations = []` | declares that the policy uses no relations |
-| `tuples { }` | one `object#relation@subject` per line |
+| `tuples { }` | one `object#relation@subject [with k = v, ...] [when <condition>] [until <date>]` per line |
 | `override resource_owner { }` | `attr`, `except` |
 | `override permission_holder { }` | `permission`, `except` |
 | `invariant <kind> { }` | depends on the kind, below |
@@ -582,7 +583,7 @@ Headings start in the first column and the lines under them are indented.
 | `principal <id>`, `relation <name>`, `anyone` | the `allow` and `deny` lines |
 | `catalog` | `kinds`, `broad`, then each permission as in rules, without the `permission` word |
 | `relations` | `doc#viewer = this \| owner`, one per line |
-| `tuples` | `doc:d1#owner@user:bob`, one per line |
+| `tuples` | `doc:d1#owner@user:bob [with k = v] [when <condition>] [until <date>]`, one per line |
 | `engine` | `strategy`, `depth` and `override ...` |
 | `governance` | the invariant words, as in rules without `always` |
 
@@ -941,3 +942,14 @@ grant g-read {
   target = doc
 }
 ```
+
+A tuple can carry `with <name> = <value>, ...` (values stored with the tuple), `when <condition>` and `until <date>`, in any order and each once, after the subject. The condition is the language of a grant's `when`, and reads the stored values as `tuple.<name>`:
+
+```strig
+tuples {
+  doc:d2#viewer@user:ana with min = 2 when subject.clearance >= tuple.min until 2026-12-31
+  doc:d3#viewer@user:bob when env.region == "br"
+}
+```
+
+A tuple whose condition is false or cannot be evaluated, or whose date has passed, does not hold. A tuple is its `object#relation@subject`: a second line for the same triple is an error.

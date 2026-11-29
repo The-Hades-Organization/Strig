@@ -360,7 +360,7 @@ pub struct AuditRecord {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuditError {
-    #[error("falha ao gravar auditoria: {0}")]
+    #[error("audit write failure: {0}")]
     Sink(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -1481,19 +1481,19 @@ pub fn record_hash(record: &AuditRecord) -> Result<String, AuditError> {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChainError {
-    #[error("registro {index}: hash não confere")]
+    #[error("record {index}: hash does not match")]
     Tampered { index: usize },
-    #[error("registro {index}: elo quebrado com o anterior")]
+    #[error("record {index}: broken link to the previous one")]
     Broken { index: usize },
-    #[error("registro {index}: sem hash, não é nível forensic")]
+    #[error("record {index}: no hash, not forensic level")]
     Unchained { index: usize },
-    #[error("a cadeia não parte da âncora conhecida")]
+    #[error("the chain does not start at the known anchor")]
     AnchorMismatch,
-    #[error("a cadeia não termina na âncora publicada")]
+    #[error("the chain does not end at the published anchor")]
     HeadMismatch,
-    #[error("o primeiro registro continua outro: a cadeia não abre aqui, informe a âncora de início")]
+    #[error("the first record continues another: the chain does not open here, give the start anchor")]
     NotGenesis,
-    #[error("registro {index}: a linha não é a forma canônica do registro")]
+    #[error("record {index}: the line is not the canonical form of the record")]
     NonCanonical { index: usize },
 }
 
@@ -1603,7 +1603,7 @@ pub fn reference_record(level: AuditLevel) -> AuditRecord {
     let result = Ok(vec![grant.clone()]);
     auditor
         .grant_mutation(&actor, &Mutation::Add(grant), &before, &result, &meta)
-        .expect("registro de referência")
+        .expect("reference record")
 }
 
 /// The reference decision record: a subject with two roles, a resource with three steps, three
@@ -1620,8 +1620,8 @@ pub fn reference_decision_record(level: AuditLevel) -> AuditRecord {
         .permission(PermissionDef::new("document.export").targets(["project", "document"]))
         .permission(PermissionDef::new("document.edit").targets(["project", "document"]))
         .build()
-        .expect("catálogo de referência");
-    let engine = Engine::builder(catalog).build().expect("motor de referência");
+        .expect("reference catalog");
+    let engine = Engine::builder(catalog).build().expect("reference engine");
     let grants = vec![
         Grant::allow(
             "0b8a1e2c-5f6d-4a3b-9c8d-7e6f5a4b3c2d",
@@ -1668,7 +1668,7 @@ pub fn reference_decision_record(level: AuditLevel) -> AuditRecord {
     let ctx = Context::new(&grants).with_env(&env);
     let request = Request::new(&subject, "document.export", &resource);
     let (_, record) = auditor.decide(&engine, &ctx, &request, &meta);
-    record.expect("registro de referência")
+    record.expect("reference record")
 }
 
 fn suggestions_of(violations: &[Violation]) -> Vec<Suggestion> {
@@ -1799,7 +1799,7 @@ pub(crate) mod tests {
     fn rejected_mutation_keeps_violations() {
         let log = Arc::new(MemoryAuditLog::new());
         let auditor = Auditor::new(AuditLevel::Standard, log.clone());
-        let result = Err(vec![Violation::new("forbid", "não pode")]);
+        let result = Err(vec![Violation::new("forbid", "not allowed")]);
         auditor
             .grant_mutation(&actor(), &Mutation::Add(grant("g1")), &[], &result, &Attributes::new())
             .unwrap();

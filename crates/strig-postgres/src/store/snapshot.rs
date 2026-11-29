@@ -5,55 +5,32 @@
 //! delivers a [`Change`]. A store only exists loaded: [`PgStore::load`] reads the tables before it
 //! returns, so the engine never decides over an empty set that would be missing a deny.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use strig::{Grant, GrantIndex, GrantSource, ObjectRef, Resource, Subject, SubjectMatcher, Tuple, TupleIndex};
-use strig::{TupleStore, TupleSubject};
+use strig::{
+    Grant, GrantIndex, GrantSource, ObjectRef, Reached, Resource, Revision, Subject, SubjectMatcher, TupleIndex,
+};
+use strig::{TupleCaveat, TupleStore, TupleStoreError, TupleSubject};
 use strig_sync::{Change, ChangeKind};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::task::JoinHandle;
 use tokio_postgres::{Client, GenericClient, NoTls};
 
+use super::sets::{GrantSet, TupleSet};
 use crate::query::{PgQueryError, PgTables};
 
-#[derive(Default)]
-struct TupleSnapshot {
-    subjects: HashMap<(ObjectRef, String), Vec<TupleSubject>>,
-    objects: HashMap<String, Vec<ObjectRef>>,
-    written: HashMap<ObjectRef, Vec<(String, TupleSubject)>>,
-}
-
-impl TupleSnapshot {
-    fn build(tuples: Vec<Tuple>) -> Self {
-        let mut snapshot = Self::default();
-        for tuple in tuples {
-            let objects = snapshot.objects.entry(tuple.object.kind.clone()).or_default();
-            if objects.last() != Some(&tuple.object) {
-                objects.push(tuple.object.clone());
-            }
-            snapshot
-                .written
-                .entry(tuple.object.clone())
-                .or_default()
-                .push((tuple.relation.clone(), tuple.subject.clone()));
-            snapshot
-                .subjects
-                .entry((tuple.object, tuple.relation))
-                .or_default()
-                .push(tuple.subject);
-        }
-        snapshot
-    }
-}
-
 struct Shared {
-    grants: RwLock<Arc<Vec<Grant>>>,
-    tuples: RwLock<Arc<TupleSnapshot>>,
+    grants: RwLock<Arc<GrantSet>>,
+    tuples: RwLock<Arc<TupleSet>>,
     stale: AtomicBool,
+    /// Held across a read of the database and the swap that applies it, so a full reload never
+    /// overwrites a change applied after it started reading.
+    gate: tokio::sync::Mutex<()>,
+    /// The latest revision a change carried; it only moves forward.
+    revision: Mutex<Option<Revision>>,
 }
 
 fn read<T: Clone>(slot: &RwLock<T>) -> T {
@@ -113,9 +90,11 @@ impl PgStore {
         Ok(Self {
             tables,
             shared: Arc::new(Shared {
-                grants: RwLock::new(Arc::new(grants)),
-                tuples: RwLock::new(Arc::new(TupleSnapshot::build(tuples))),
+                grants: RwLock::new(Arc::new(GrantSet::build(grants))),
+                tuples: RwLock::new(Arc::new(TupleSet::build(tuples))),
                 stale: AtomicBool::new(false),
+                gate: tokio::sync::Mutex::new(()),
+                revision: Mutex::new(None),
             }),
         })
     }
@@ -169,12 +148,120 @@ impl PgStore {
         self.reload_part(client, Reload::Tuples).await
     }
 
+    /// Brings the snapshots up to date with one notice, touching as little as it can.
+    ///
+    /// A grant notice that names the grant (`Change::id`, which `commit_mutation` fills in) and a tuple
+    /// notice built with [`Change::for_tuple`] read that one row and update the snapshot with it: the
+    /// grant is inserted, replaced or removed according to what the table holds now, so a notice that
+    /// arrives late or twice applies the current state, never an older one. A notice that names
+    /// nothing, a `Resync` and an `id` that does not decode reload the part they concern in full, which
+    /// is the recovery path. Other kinds change nothing here.
+    ///
+    /// Nothing is applied unless the read succeeds, and what is applied becomes visible at once: a
+    /// reader sees the snapshot before the notice or after it. On error the previous snapshot stays
+    /// and the store becomes [stale](PgStore::is_stale).
+    ///
+    /// # Errors
+    ///
+    /// The error of the read.
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(name = "strig.postgres.store.apply", level = "info", skip_all)
+    )]
+    pub async fn apply_change<C: GenericClient>(&self, client: &C, change: &Change) -> Result<Applied, PgQueryError> {
+        let Some(part) = Reload::for_change(change) else {
+            return Ok(Applied::Ignored);
+        };
+        let result = self.apply(client, change, part).await;
+        self.shared.stale.store(result.is_err(), Ordering::Release);
+        if result.is_ok()
+            && let Some(revision) = &change.revision
+        {
+            self.note_revision(revision);
+        }
+        result
+    }
+
+    async fn apply<C: GenericClient>(
+        &self,
+        client: &C,
+        change: &Change,
+        part: Reload,
+    ) -> Result<Applied, PgQueryError> {
+        match (part, change.kind) {
+            (Reload::Grants, ChangeKind::Grants) if change.id.is_some() => {
+                let id = change.id.as_deref().unwrap_or_default();
+                let _gate = self.shared.gate.lock().await;
+                let grant = self.tables.grant_by_id(client, id).await?;
+                let current = read(&self.shared.grants);
+                let next = match grant {
+                    Some(grant) => current.with(grant),
+                    None => current.without(id),
+                };
+                replace(&self.shared.grants, Arc::new(next));
+                Ok(Applied::Delta)
+            }
+            (Reload::Tuples, ChangeKind::Tuples) if change.tuple().is_some() => {
+                let named = change.tuple().expect("checked above");
+                let _gate = self.shared.gate.lock().await;
+                // The notice names the tuple by its identity; its condition and expiry come from the
+                // table, or the tuple would land in the snapshot without them.
+                let stored = self.tables.stored_tuple(client, &named).await?;
+                let next = match &stored {
+                    Some(tuple) => read(&self.shared.tuples).with_presence(tuple, true),
+                    None => read(&self.shared.tuples).with_presence(&named, false),
+                };
+                replace(&self.shared.tuples, Arc::new(next));
+                Ok(Applied::Delta)
+            }
+            _ => {
+                let result = self.read_part_locked(client, part).await;
+                result.map(|()| Applied::Reloaded)
+            }
+        }
+    }
+
+    async fn read_part_locked<C: GenericClient>(&self, client: &C, part: Reload) -> Result<(), PgQueryError> {
+        let _gate = self.shared.gate.lock().await;
+        self.read_part(client, part).await
+    }
+
+    fn note_revision(&self, revision: &Revision) {
+        let mut known = self
+            .shared
+            .revision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if known
+            .as_ref()
+            .is_none_or(|have| have.scope() != revision.scope() || have.reaches(revision) == Reached::Behind)
+        {
+            *known = Some(revision.clone());
+        }
+    }
+
+    /// The latest revision a notice applied here carried; it never goes back. `None` until a notice
+    /// with a revision is applied.
+    pub fn revision(&self) -> Option<Revision> {
+        self.shared
+            .revision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// How many grants the snapshot holds, for sizing and metrics.
+    pub fn grant_count(&self) -> usize {
+        read(&self.shared.grants).len()
+    }
+
     /// Did the last reload fail? Cleared by the next one that succeeds.
     pub fn is_stale(&self) -> bool {
         self.shared.stale.load(Ordering::Acquire)
     }
 
     async fn reload_part<C: GenericClient>(&self, client: &C, part: Reload) -> Result<(), PgQueryError> {
+        let _gate = self.shared.gate.lock().await;
         let result = self.read_part(client, part).await;
         self.shared.stale.store(result.is_err(), Ordering::Release);
         result
@@ -190,20 +277,21 @@ impl PgStore {
             Reload::Grants => None,
         };
         if let Some(grants) = grants {
-            replace(&self.shared.grants, Arc::new(grants));
+            replace(&self.shared.grants, Arc::new(GrantSet::build(grants)));
         }
         if let Some(tuples) = tuples {
-            replace(&self.shared.tuples, Arc::new(TupleSnapshot::build(tuples)));
+            replace(&self.shared.tuples, Arc::new(TupleSet::build(tuples)));
         }
         Ok(())
     }
 
-    /// Reloads the snapshots on every notice of `changes` (the receiver of
-    /// [`strig_sync::Hub::subscribe`]) until the hub is dropped.
+    /// Applies every notice of `changes` (the receiver of [`strig_sync::Hub::subscribe`]) to the
+    /// snapshots, with [`PgStore::apply_change`], until the hub is dropped.
     ///
-    /// `connect` opens a connection for each reload (the caller spawns the connection driver, as
-    /// [`connect`] does). A receiver that lagged lost notices, so it reloads everything. A reload that
-    /// fails is retried every `retry` until it succeeds, and the store reads as stale meanwhile.
+    /// `connect` opens a connection for each notice (the caller spawns the connection driver, as
+    /// [`connect`] does). A receiver that lagged lost notices it cannot name, so it reloads
+    /// everything. A notice that fails to apply is retried every `retry` until it succeeds, and the
+    /// store reads as stale meanwhile.
     pub fn follow<F, Fut, E>(
         &self,
         mut changes: broadcast::Receiver<Change>,
@@ -218,23 +306,23 @@ impl PgStore {
         let store = self.clone();
         tokio::spawn(async move {
             loop {
-                let part = match changes.recv().await {
-                    Ok(change) => match Reload::for_change(&change) {
-                        Some(part) => part,
-                        None => continue,
-                    },
-                    Err(RecvError::Lagged(_)) => Reload::Both,
+                let change = match changes.recv().await {
+                    Ok(change) => change,
+                    Err(RecvError::Lagged(_)) => Change::resync(),
                     Err(RecvError::Closed) => break,
                 };
+                if Reload::for_change(&change).is_none() {
+                    continue;
+                }
                 loop {
-                    let reloaded = match connect().await {
-                        Ok(client) => store.reload_part(&client, part).await.is_ok(),
+                    let applied = match connect().await {
+                        Ok(client) => store.apply_change(&client, &change).await.is_ok(),
                         Err(_) => {
                             store.shared.stale.store(true, Ordering::Release);
                             false
                         }
                     };
-                    if reloaded {
+                    if applied {
                         break;
                     }
                     tokio::time::sleep(retry).await;
@@ -242,6 +330,18 @@ impl PgStore {
             }
         })
     }
+}
+
+/// What [`PgStore::apply_change`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Applied {
+    /// One grant or one tuple was read and the snapshot updated with it.
+    Delta,
+    /// The part the notice concerns was reloaded in full.
+    Reloaded,
+    /// The notice does not concern the snapshots.
+    Ignored,
 }
 
 /// Opens a connection without TLS and spawns its driver. For [`PgStore::follow`].
@@ -300,23 +400,39 @@ pub struct PgTuples {
 impl TupleStore for PgTuples {
     fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject)) {
         let snapshot = read(&self.shared.tuples);
-        if let Some(subjects) = snapshot.subjects.get(&(object.clone(), relation.to_string())) {
-            subjects.iter().for_each(visitor);
+        if let Some(subjects) = snapshot.subjects(object, relation) {
+            subjects.iter().for_each(|(subject, _)| visitor(subject));
         }
+    }
+
+    fn try_visit_guarded(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject, Option<&TupleCaveat>),
+    ) -> Result<(), TupleStoreError> {
+        let snapshot = read(&self.shared.tuples);
+        if let Some(subjects) = snapshot.subjects(object, relation) {
+            for (subject, caveat) in subjects {
+                visitor(subject, (!caveat.is_empty()).then_some(caveat));
+            }
+        }
+        Ok(())
     }
 }
 
 impl TupleIndex for PgTuples {
     fn visit_objects(&self, kind: &str, visitor: &mut dyn FnMut(&ObjectRef)) {
         let snapshot = read(&self.shared.tuples);
-        if let Some(objects) = snapshot.objects.get(kind) {
-            objects.iter().for_each(visitor);
-        }
+        // Shards hold the objects in no order; the walk keeps the order the table reads in.
+        let mut objects: Vec<&ObjectRef> = snapshot.objects_of(kind).collect();
+        objects.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        objects.into_iter().for_each(visitor);
     }
 
     fn visit_subjects(&self, object: &ObjectRef, visitor: &mut dyn FnMut(&str, &TupleSubject)) {
         let snapshot = read(&self.shared.tuples);
-        if let Some(written) = snapshot.written.get(object) {
+        if let Some(written) = snapshot.written(object) {
             written
                 .iter()
                 .for_each(|(relation, subject)| visitor(relation, subject));

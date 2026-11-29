@@ -1,4 +1,4 @@
-//! Auditoria da posse exclusiva: aquisição, preempção, recusa, liberação e expiração.
+//! Audit of exclusive ownership: acquisition, preemption, refusal, release and expiry.
 #![cfg(all(feature = "exclusive", feature = "audit"))]
 
 use std::sync::Arc;

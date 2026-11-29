@@ -670,21 +670,28 @@ impl PyEngine {
         out(py, &result)
     }
 
-    #[pyo3(signature = (context, permission, now=None))]
+    #[pyo3(signature = (context, permission, now=None, options=None))]
     fn who_can<'py>(
         &self,
         py: Python<'py>,
         context: &PyContext,
         permission: &Bound<'_, PyAny>,
         now: Option<&Bound<'_, PyAny>>,
+        options: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
-            .who_can(&context.inner, &text(py, "permission", permission)?, now_of(py, now)?);
+            .who_can(
+                &context.inner,
+                &text(py, "permission", permission)?,
+                now_of(py, now)?,
+                optional(py, "options", options)?,
+            )
+            .map_err(|e| fail(py, e))?;
         out(py, &result)
     }
 
-    #[pyo3(signature = (context, permission, resource, now=None))]
+    #[pyo3(signature = (context, permission, resource, now=None, options=None))]
     fn who_can_on<'py>(
         &self,
         py: Python<'py>,
@@ -692,6 +699,7 @@ impl PyEngine {
         permission: &Bound<'_, PyAny>,
         resource: &Bound<'_, PyAny>,
         now: Option<&Bound<'_, PyAny>>,
+        options: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -700,27 +708,34 @@ impl PyEngine {
                 &text(py, "permission", permission)?,
                 json(py, "resource", resource)?,
                 now_of(py, now)?,
+                optional(py, "options", options)?,
             )
             .map_err(|e| fail(py, e))?;
         out(py, &result)
     }
 
-    #[pyo3(signature = (context, resource, now=None))]
+    #[pyo3(signature = (context, resource, now=None, options=None))]
     fn access_of<'py>(
         &self,
         py: Python<'py>,
         context: &PyContext,
         resource: &Bound<'_, PyAny>,
         now: Option<&Bound<'_, PyAny>>,
+        options: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
-            .access_of(&context.inner, json(py, "resource", resource)?, now_of(py, now)?)
+            .access_of(
+                &context.inner,
+                json(py, "resource", resource)?,
+                now_of(py, now)?,
+                optional(py, "options", options)?,
+            )
             .map_err(|e| fail(py, e))?;
         out(py, &result)
     }
 
-    #[pyo3(signature = (context, subject_ref, permission, resource, subjects, now=None))]
+    #[pyo3(signature = (context, subject_ref, permission, resource, subjects, now=None, options=None))]
     fn check_for<'py>(
         &self,
         py: Python<'py>,
@@ -730,6 +745,7 @@ impl PyEngine {
         resource: &Bound<'_, PyAny>,
         subjects: &Bound<'_, PyAny>,
         now: Option<&Bound<'_, PyAny>>,
+        options: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -740,6 +756,7 @@ impl PyEngine {
                 json(py, "resource", resource)?,
                 json(py, "subjects", subjects)?,
                 now_of(py, now)?,
+                optional(py, "options", options)?,
             )
             .map_err(|e| fail(py, e))?;
         out(py, &result)

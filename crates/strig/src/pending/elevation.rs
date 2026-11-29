@@ -563,7 +563,7 @@ impl<'a> Elevations<'a> {
                 super::Proposed::Pending(request) => Ok(Elevated::Pending(request)),
                 super::Proposed::Applied(_) => Err(ApprovalError::refused(
                     ELEVATION,
-                    "a política de aprovação não cobre a elevação",
+                    "the approval policy does not cover the elevation",
                 )),
             };
         }
@@ -599,7 +599,7 @@ impl<'a> Elevations<'a> {
         let policy = ApprovalPolicy::new();
         let violations = vec![Violation::new(
             NOT_IN_POLICY,
-            "a política não prevê a elevação deste papel ou permissão",
+            "the policy has no elevation for this role or permission",
         )];
         let mut meta = elevation_meta(review.meta, &req.id, &info);
         meta.insert("refusal".into(), Value::Str(NOT_IN_POLICY.into()));
@@ -611,18 +611,18 @@ impl<'a> Elevations<'a> {
     fn request_violations(&self, review: &Review<'_>, req: &ElevationRequest, rule: &ElevationRule) -> Vec<Violation> {
         let mut violations = Vec::new();
         if req.id.is_empty() {
-            violations.push(Violation::new("mutation", "o pedido precisa de um id"));
+            violations.push(Violation::new("mutation", "the request needs an id"));
         }
         if req.actor.id.is_none() {
             violations.push(Violation::new(
                 ELEVATION_ACTOR,
-                "quem pede a elevação precisa ser identificado",
+                "whoever asks for the elevation must be identified",
             ));
         }
         if req.break_glass && rule.break_glass.is_some() && rule.limit.is_none() {
             violations.push(Violation::new(
                 ELEVATION_LIMIT,
-                "a regra com break-glass precisa limitar o alvo e o escopo",
+                "a rule with break-glass must limit the target and the scope",
             ));
         }
         if let Some(limit) = &rule.limit
@@ -630,7 +630,7 @@ impl<'a> Elevations<'a> {
         {
             violations.push(Violation::new(
                 ELEVATION_LIMIT,
-                "o alvo ou o escopo pedido passa do que a regra cobre",
+                "the requested target or scope goes beyond what the rule covers",
             ));
         }
         let limit = if req.break_glass {
@@ -639,7 +639,7 @@ impl<'a> Elevations<'a> {
                 None => {
                     violations.push(Violation::new(
                         BREAK_GLASS,
-                        "a política não permite break-glass para esta elevação",
+                        "the policy does not allow break-glass for this elevation",
                     ));
                     None
                 }
@@ -650,27 +650,27 @@ impl<'a> Elevations<'a> {
         if req.duration_ms == 0 {
             violations.push(Violation::new(
                 ELEVATION_DURATION,
-                "a duração precisa ser maior que zero",
+                "the duration must be greater than zero",
             ));
         } else if let Some(limit) = limit
             && req.duration_ms > limit
         {
             violations.push(Violation::new(
                 ELEVATION_DURATION,
-                format!("a duração {} ms passa do máximo de {limit} ms", req.duration_ms),
+                format!("the duration {} ms exceeds the maximum of {limit} ms", req.duration_ms),
             ));
         }
         if review.now.checked_add(req.duration_ms).is_none() {
             violations.push(Violation::new(
                 ELEVATION_DURATION,
-                "a duração não cabe na linha do tempo",
+                "the duration does not fit on the timeline",
             ));
         }
         let justified = req.justification.as_deref().is_some_and(|text| !text.trim().is_empty());
         if (rule.require_justification || req.break_glass) && !justified {
             violations.push(Violation::new(
                 ELEVATION_JUSTIFICATION,
-                "a elevação exige uma justificativa",
+                "the elevation needs a justification",
             ));
         }
         if req.break_glass
@@ -695,13 +695,13 @@ impl<'a> Elevations<'a> {
                     if chained {
                         violations.push(Violation::new(
                             BREAK_GLASS,
-                            "já há um break-glass ativo ou sem revisão deste ator para o mesmo alvo",
+                            "this actor already has an active or unreviewed break-glass for the same target",
                         ));
                     }
                 }
                 Err(e) => violations.push(Violation::new(
                     BREAK_GLASS,
-                    format!("não foi possível ler os pedidos guardados: {e}"),
+                    format!("could not read the stored requests: {e}"),
                 )),
             }
         }
@@ -715,7 +715,7 @@ impl<'a> Elevations<'a> {
             Some(auditor) if auditor.level() >= AuditLevel::Forensic => Ok(()),
             _ => Err(Violation::new(
                 BREAK_GLASS_AUDIT,
-                "break-glass exige um auditor no nível forensic",
+                "break-glass needs an auditor at the forensic level",
             )),
         }
     }
@@ -724,7 +724,7 @@ impl<'a> Elevations<'a> {
     fn forensic_gate(&self) -> Result<(), Violation> {
         Err(Violation::new(
             BREAK_GLASS_AUDIT,
-            "break-glass exige um auditor no nível forensic",
+            "break-glass needs an auditor at the forensic level",
         ))
     }
 
@@ -809,7 +809,7 @@ impl<'a> Elevations<'a> {
             violations.push(Violation::new(
                 ELEVATION_DURATION,
                 format!(
-                    "a duração {} ms passa do máximo de {} ms da política",
+                    "the duration {} ms exceeds the policy maximum of {} ms",
                     info.duration_ms, rule.max_duration_ms
                 ),
             ));
@@ -819,7 +819,7 @@ impl<'a> Elevations<'a> {
         {
             violations.push(Violation::new(
                 ELEVATION_LIMIT,
-                "o alvo ou o escopo pedido passa do que a regra cobre",
+                "the requested target or scope goes beyond what the rule covers",
             ));
         }
         if !violations.is_empty() {
@@ -902,25 +902,28 @@ impl<'a> Elevations<'a> {
         if !matches!(request.status, PendingStatus::Approved { .. }) {
             return Err(ApprovalError::refused(
                 ELEVATION_STATE,
-                "só uma elevação aprovada pode ser revogada",
+                "only an approved elevation can be revoked",
             ));
         }
         if info.revoked.is_some() {
-            return Err(ApprovalError::refused(ELEVATION_STATE, "a elevação já foi revogada"));
+            return Err(ApprovalError::refused(
+                ELEVATION_STATE,
+                "the elevation was already revoked",
+            ));
         }
         if info.valid_until.is_none_or(|until| review.now >= until) {
-            return Err(ApprovalError::refused(ELEVATION_STATE, "a elevação já terminou"));
+            return Err(ApprovalError::refused(ELEVATION_STATE, "the elevation already ended"));
         }
         if by.id.is_none() {
             return Err(ApprovalError::refused(
                 ELEVATION_ACTOR,
-                "quem revoga a elevação precisa ser identificado",
+                "whoever revokes the elevation must be identified",
             ));
         }
         if !same_subject(by, &request.actor) && !self.holds_approver_permission(review, by, rule) {
             return Err(ApprovalError::refused(
                 ELEVATION,
-                format!("falta a permissão {}", rule.approver_permission),
+                format!("missing permission {}", rule.approver_permission),
             ));
         }
         let mutation = match &request.mutation {
@@ -937,7 +940,7 @@ impl<'a> Elevations<'a> {
             Mutation::Remove { .. } | Mutation::RevokeRole { .. } => {
                 return Err(ApprovalError::refused(
                     ELEVATION_STATE,
-                    "o pedido não carrega uma elevação aplicável",
+                    "the request carries no applicable elevation",
                 ));
             }
         };
@@ -1009,24 +1012,24 @@ impl<'a> Elevations<'a> {
         let approvals = self.approvals(&policy, true);
         let mut violations = Vec::new();
         if !(info.break_glass && info.review == Some(ReviewState::Pending)) {
-            violations.push(Violation::new(REVIEW, "não há revisão aberta para este pedido"));
+            violations.push(Violation::new(REVIEW, "there is no open review for this request"));
         }
         if reviewer.id.is_none() {
-            violations.push(Violation::new(REVIEW, "quem revisa precisa ser identificado"));
+            violations.push(Violation::new(REVIEW, "whoever reviews must be identified"));
         } else if same_subject(reviewer, &request.actor) {
             violations.push(Violation::new(
                 REVIEW,
-                "quem usou o break-glass não revisa o próprio uso",
+                "whoever used the break-glass does not review their own use",
             ));
         }
         if !self.holds_approver_permission(review, reviewer, rule) {
             violations.push(Violation::new(
                 REVIEW,
-                format!("falta a permissão {}", rule.approver_permission),
+                format!("missing permission {}", rule.approver_permission),
             ));
         }
         if note.trim().is_empty() {
-            violations.push(Violation::new(REVIEW, "o fechamento da revisão precisa de uma nota"));
+            violations.push(Violation::new(REVIEW, "closing the review needs a note"));
         }
         if let Err(violation) = self.forensic_gate() {
             violations.push(violation);
@@ -1092,11 +1095,11 @@ impl<'a> Elevations<'a> {
         let info = request
             .elevation
             .clone()
-            .ok_or_else(|| ApprovalError::refused(ELEVATION, format!("o pedido {id} não é uma elevação")))?;
+            .ok_or_else(|| ApprovalError::refused(ELEVATION, format!("request {id} is not an elevation")))?;
         let rule = self.policy.rule_for(&info.target).ok_or_else(|| {
             ApprovalError::refused(
                 ELEVATION,
-                "a política não prevê mais a elevação deste papel ou permissão",
+                "the policy no longer has an elevation for this role or permission",
             )
         })?;
         Ok((request, info, rule))

@@ -7,20 +7,20 @@ use std::sync::Arc;
 
 use crate::{BindingError, ContextData, EngineHandle, ExclusiveHandle, HostCallbacks, HostFn, RequestInput};
 
-/// Um `Error` do JavaScript com o `code` estável do binding.
+/// A JavaScript `Error` with the binding's stable `code`.
 type JsFailure = JsValue;
 
 fn err(error: BindingError) -> JsFailure {
     let failure = js_sys::Error::new(&error.message);
-    // Definir uma propriedade num objeto novo e extensível não falha; se falhasse, o erro sairia
-    // sem `code`, mas ainda com a mensagem.
+    // Defining a property on a new, extensible object does not fail; if it did, the error would come out
+    // without `code`, but still with the message.
     js_sys::Reflect::set(&failure, &JsValue::from_str("code"), &JsValue::from_str(error.code)).ok();
     failure.into()
 }
 
-/// Um valor JavaScript em `serde_json::Value` que recusa o que não é JSON: `NaN` e `±Infinity`
-/// viram erro, em vez de `null` (que é o que o `Value` faz com um float não finito e que, num
-/// `now`, apagaria o instante).
+/// A JavaScript value into `serde_json::Value` that refuses what is not JSON: `NaN` and `±Infinity`
+/// become an error, instead of `null` (which is what `Value` does with a non-finite float and which, in a
+/// `now`, would erase the instant).
 struct Strict(Value);
 
 /// How deep a JavaScript value may nest, the same bound `serde_json` applies to text. The conversion recurses
@@ -61,7 +61,7 @@ impl<'de> Deserialize<'de> for Strict {
             type Value = Strict;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("um valor JSON")
+                f.write_str("a JSON value")
             }
 
             fn visit_bool<E>(self, v: bool) -> Result<Strict, E> {
@@ -80,7 +80,7 @@ impl<'de> Deserialize<'de> for Strict {
                 if v.is_finite() {
                     Ok(Strict(Value::from(v)))
                 } else {
-                    Err(E::custom("número não finito (NaN ou Infinity)"))
+                    Err(E::custom("non-finite number (NaN or Infinity)"))
                 }
             }
 
@@ -160,11 +160,11 @@ fn from_js(value: JsValue) -> Result<Value, JsFailure> {
         .map_err(|e| err(BindingError::invalid_argument("argumento", e)))
 }
 
-/// Um argumento de texto: qualquer outro tipo é `INVALID_ARGUMENT`, nunca coagido.
+/// A text argument: any other type is `INVALID_ARGUMENT`, never coerced.
 fn text(what: &str, value: &JsValue) -> Result<String, JsFailure> {
     value
         .as_string()
-        .ok_or_else(|| err(BindingError::invalid_argument(what, "esperado um texto")))
+        .ok_or_else(|| err(BindingError::invalid_argument(what, "expected a text")))
 }
 
 fn to_js(value: &Value) -> Result<JsValue, JsFailure> {
@@ -181,13 +181,13 @@ fn optional(value: JsValue) -> Result<Option<Value>, JsFailure> {
     }
 }
 
-/// O `now` opcional de uma chamada: `undefined` e `null` são "sem instante"; qualquer outra coisa
-/// que não seja um inteiro em milissegundos é `INVALID_ARGUMENT`.
+/// The optional `now` of a call: `undefined` and `null` mean "no instant"; anything else
+/// that is not an integer in milliseconds is `INVALID_ARGUMENT`.
 fn now_of(now: JsValue) -> Result<Option<u64>, JsFailure> {
     crate::now_arg(optional(now)?).map_err(err)
 }
 
-/// O instante da chamada: o do argumento, ou o relógio do navegador.
+/// The instant of the call: the argument's, or the browser clock.
 fn instant(now: JsValue) -> Result<u64, JsFailure> {
     match now_of(now)? {
         Some(ms) => Ok(ms),
@@ -253,7 +253,7 @@ impl WasmContext {
         to_js(&self.inner.load_capabilities(from_js(set)?).map_err(err)?)
     }
 
-    /// Instante das decisões e das consultas, em milissegundos UTC; `null` o remove.
+    /// Instant of decisions and queries, in UTC milliseconds; `null` removes it.
     #[wasm_bindgen(js_name = setNow)]
     pub fn set_now(&mut self, now: JsValue) -> Result<(), JsFailure> {
         self.inner.set_now(optional(now)?.unwrap_or(Value::Null)).map_err(err)
@@ -313,17 +313,17 @@ fn host_fn(what: &str, value: JsValue, sync_only: bool) -> Result<Arc<dyn HostFn
     value
         .dyn_into::<js_sys::Function>()
         .map(|function| Arc::new(WasmFn { function, sync_only }) as Arc<dyn HostFn>)
-        .map_err(|_| err(BindingError::invalid_argument(what, "esperado uma função")))
+        .map_err(|_| err(BindingError::invalid_argument(what, "expected a function")))
 }
 
 fn field(target: &JsValue, key: &str) -> Result<JsValue, JsFailure> {
     js_sys::Reflect::get(target, &JsValue::from_str(key))
-        .map_err(|_| err(BindingError::invalid_argument(key, "ilegível")))
+        .map_err(|_| err(BindingError::invalid_argument(key, "unreadable")))
 }
 
 fn entries_of(what: &str, value: &JsValue) -> Result<Vec<(String, JsValue)>, JsFailure> {
     if !value.is_object() {
-        return Err(err(BindingError::invalid_argument(what, "esperado um objeto")));
+        return Err(err(BindingError::invalid_argument(what, "expected an object")));
     }
     js_sys::Object::keys(value.unchecked_ref::<js_sys::Object>())
         .iter()
@@ -338,7 +338,7 @@ fn entries_of(what: &str, value: &JsValue) -> Result<Vec<(String, JsValue)>, JsF
 /// (`{ name, except?, evaluate }[]`) and `invariants` (name → function).
 fn hooks_of(hooks: &JsValue) -> Result<HostCallbacks, JsFailure> {
     if !hooks.is_object() {
-        return Err(err(BindingError::invalid_argument("hooks", "esperado um objeto")));
+        return Err(err(BindingError::invalid_argument("hooks", "expected an object")));
     }
     let mut host = HostCallbacks::default();
     let set = |v: &JsValue| !(v.is_undefined() || v.is_null());
@@ -353,7 +353,7 @@ fn hooks_of(hooks: &JsValue) -> Result<HostCallbacks, JsFailure> {
         if !js_sys::Array::is_array(&overrides) {
             return Err(err(BindingError::invalid_argument(
                 "hooks.overrides",
-                "esperado uma lista",
+                "expected a list",
             )));
         }
         for rule in js_sys::Array::from(&overrides).iter() {
@@ -690,11 +690,23 @@ impl WasmEngine {
     }
 
     #[wasm_bindgen(js_name = whoCan)]
-    pub fn who_can(&self, ctx: &WasmContext, permission: JsValue, now: JsValue) -> Result<JsValue, JsFailure> {
+    pub fn who_can(
+        &self,
+        ctx: &WasmContext,
+        permission: JsValue,
+        now: JsValue,
+        options: JsValue,
+    ) -> Result<JsValue, JsFailure> {
         to_js(
             &self
                 .inner
-                .who_can(&ctx.inner, &text("permission", &permission)?, now_of(now)?),
+                .who_can(
+                    &ctx.inner,
+                    &text("permission", &permission)?,
+                    now_of(now)?,
+                    optional(options)?,
+                )
+                .map_err(err)?,
         )
     }
 
@@ -705,6 +717,7 @@ impl WasmEngine {
         permission: JsValue,
         resource: JsValue,
         now: JsValue,
+        options: JsValue,
     ) -> Result<JsValue, JsFailure> {
         to_js(
             &self
@@ -714,22 +727,30 @@ impl WasmEngine {
                     &text("permission", &permission)?,
                     from_js(resource)?,
                     now_of(now)?,
+                    optional(options)?,
                 )
                 .map_err(err)?,
         )
     }
 
     #[wasm_bindgen(js_name = accessOf)]
-    pub fn access_of(&self, ctx: &WasmContext, resource: JsValue, now: JsValue) -> Result<JsValue, JsFailure> {
+    pub fn access_of(
+        &self,
+        ctx: &WasmContext,
+        resource: JsValue,
+        now: JsValue,
+        options: JsValue,
+    ) -> Result<JsValue, JsFailure> {
         to_js(
             &self
                 .inner
-                .access_of(&ctx.inner, from_js(resource)?, now_of(now)?)
+                .access_of(&ctx.inner, from_js(resource)?, now_of(now)?, optional(options)?)
                 .map_err(err)?,
         )
     }
 
     #[wasm_bindgen(js_name = checkFor)]
+    #[allow(clippy::too_many_arguments)] // mirrors the positional JS signature
     pub fn check_for(
         &self,
         ctx: &WasmContext,
@@ -738,6 +759,7 @@ impl WasmEngine {
         resource: JsValue,
         subjects: JsValue,
         now: JsValue,
+        options: JsValue,
     ) -> Result<JsValue, JsFailure> {
         let out = self
             .inner
@@ -748,6 +770,7 @@ impl WasmEngine {
                 from_js(resource)?,
                 from_js(subjects)?,
                 now_of(now)?,
+                optional(options)?,
             )
             .map_err(err)?;
         to_js(&out)
@@ -863,7 +886,7 @@ pub fn verify_timestamp(input: JsValue) -> Result<JsValue, JsFailure> {
     to_js(&crate::verify_timestamp(from_js(input)?).map_err(err)?)
 }
 
-/// Um argumento da linguagem: o que não é JSON vira o `INVALID_ARGUMENT` do envelope.
+/// A language argument: what is not JSON becomes the envelope's `INVALID_ARGUMENT`.
 fn dsl_arg(value: JsValue) -> Result<Value, crate::dsl::DslFailure> {
     Strict::deserialize(serde_wasm_bindgen::Deserializer::from(value))
         .map(|strict| strict.0)

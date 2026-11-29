@@ -1,5 +1,5 @@
-//! Governança e campos: `NoEscalation` não dá campo que o ator não tem; `CatalogConformance`
-//! valida os campos de um grant.
+//! Governance and fields: `NoEscalation` does not give a field the actor lacks; `CatalogConformance`
+//! checks the fields of a grant.
 
 use strig::{
     Catalog, CatalogConformance, Engine, Governance, Grant, Mutation, NoEscalation, PermissionDef, Subject,

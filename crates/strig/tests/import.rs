@@ -270,25 +270,124 @@ fn fga_refusal(model: &str, tuples: &str) -> String {
         .to_string()
 }
 
-#[test]
-fn openfga_conditions_are_refused_in_the_model_and_in_the_tuples() {
-    let model = "model\n  schema 1.1\n\ntype user\n\ntype document\n  relations\n    define viewer: [user with in_office]\n\ncondition in_office(ip: string) {\n  ip == \"1\"\n}\n";
-    let said = fga_refusal(model, "");
-    assert!(said.contains("model.fga:8:"), "{said}");
-    assert!(said.contains("CEL"), "{said}");
-    assert!(said.contains("model.fga:10:"), "{said}");
+const CLEARANCE_MODEL: &str = "model\n  schema 1.1\n\ntype user\n\ntype document\n  relations\n    define viewer: [user with clearance]\n\ncondition clearance(level: int, needed: int, banned: bool) {\n  level >= needed && !banned\n}\n";
 
-    let plain = "model\n  schema 1.1\n\ntype user\n\ntype document\n  relations\n    define viewer: [user]\n";
-    let said = fga_refusal(
-        plain,
-        r#"[{"user": "user:a", "relation": "viewer", "object": "document:1", "condition": {"name": "c"}}]"#,
+fn clearance_allows(imported: &openfga::OpenFgaImport, env: &[(&str, Value)]) -> bool {
+    let policy = imported.policy();
+    let engine = policy.engine_spec().build().unwrap();
+    let store: InMemoryTuples = policy.tuples.iter().cloned().collect();
+    let attrs: Attributes = env.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
+    let grants = policy.grants.clone();
+    let ctx = Context::new(&grants).with_tuples(&store).with_env(&attrs);
+    let (subject, permission, resource) = imported.request("user:a", "viewer", "document:1").unwrap();
+    engine.check(&ctx, &Request::new(&subject, &permission, &resource))
+}
+
+#[test]
+fn openfga_conditions_become_tuple_caveats() {
+    let model = CLEARANCE_MODEL;
+    let tuples = r#"[{"user": "user:a", "relation": "viewer", "object": "document:1",
+        "condition": {"name": "clearance", "context": {"needed": 3}}}]"#;
+    let imported = openfga::import(model, tuples, &openfga::Options::default()).unwrap();
+    let tuple = &imported.policy().tuples[0];
+    // `needed` is stored with the tuple, `level` and `banned` come from the request.
+    assert_eq!(tuple.caveat.params.get("needed"), Some(&Value::Int(3)));
+    let text = format!("{:?}", tuple.caveat.condition);
+    assert!(
+        text.contains("tuple.needed") && text.contains("env.level") && text.contains("env.banned"),
+        "{text}"
     );
-    assert!(said.contains("condition"), "{said}");
+    all_syntaxes_round_trip(imported.policy(), "conditions");
+
+    let env = |level: i64, banned: bool| vec![("level", Value::Int(level)), ("banned", Value::Bool(banned))];
+    assert!(clearance_allows(&imported, &env(3, false)));
+    assert!(!clearance_allows(&imported, &env(2, false)));
+    assert!(!clearance_allows(&imported, &env(5, true)));
+    // A parameter the request does not carry never opens access.
+    assert!(!clearance_allows(&imported, &[("level", Value::Int(9))]));
+    assert!(!clearance_allows(&imported, &[]));
+}
+
+#[test]
+fn openfga_condition_in_csv_yaml_and_the_json_model() {
+    let csv = "user_type,user_id,relation,object_type,object_id,condition_name,condition_context\nuser,a,viewer,document,1,gate,\"{\"\"limit\"\": 5}\"\n";
+    let model = "model\n  schema 1.1\ntype user\ntype document\n  relations\n    define viewer: [user with gate]\ncondition gate(n: int, limit: int) {\n  n < limit\n}\n";
+    let imported = openfga::import(model, csv, &openfga::Options::default()).unwrap();
+    assert_eq!(
+        imported.policy().tuples[0].caveat.params.get("limit"),
+        Some(&Value::Int(5))
+    );
+
+    let yaml = "- user: user:a\n  relation: viewer\n  object: document:1\n  condition_name: gate\n  condition_context: {\"limit\": 7}\n";
+    let imported = openfga::import(model, yaml, &openfga::Options::default()).unwrap();
+    assert_eq!(
+        imported.policy().tuples[0].caveat.params.get("limit"),
+        Some(&Value::Int(7))
+    );
 
     let json = r#"{"schema_version":"1.1","type_definitions":[{"type":"user"},{"type":"document","relations":{"viewer":{"this":{}}},
-        "metadata":{"relations":{"viewer":{"directly_related_user_types":[{"type":"user","condition":"c"}]}}}}],"conditions":{"c":{"name":"c","expression":"true"}}}"#;
-    let said = fga_refusal(json, "");
-    assert!(said.contains("condition `c`"), "{said}");
+        "metadata":{"relations":{"viewer":{"directly_related_user_types":[{"type":"user","condition":"gate"}]}}}}],
+        "conditions":{"gate":{"name":"gate","expression":"n in [1, 2, 3] || n == 9","parameters":{"n":{"type_name":"TYPE_NAME_INT"}}}}}"#;
+    let tuples = r#"[{"user":"user:a","relation":"viewer","object":"document:1","condition":{"name":"gate"}}]"#;
+    let imported = openfga::import(json, tuples, &openfga::Options::default()).unwrap();
+    assert!(clearance_allows(&imported, &[("n", Value::Int(2))]));
+    assert!(clearance_allows(&imported, &[("n", Value::Int(9))]));
+    assert!(!clearance_allows(&imported, &[("n", Value::Int(4))]));
+}
+
+#[test]
+fn openfga_a_tuple_written_again_replaces_its_condition() {
+    let model = "model\n  schema 1.1\ntype user\ntype document\n  relations\n    define viewer: [user with gate]\ncondition gate(limit: int) {\n  limit > 0\n}\n";
+    let tuples = "[{\"user\":\"user:a\",\"relation\":\"viewer\",\"object\":\"document:1\",\"condition\":{\"name\":\"gate\",\"context\":{\"limit\":1}}},\
+                   {\"user\":\"user:a\",\"relation\":\"viewer\",\"object\":\"document:1\",\"condition\":{\"name\":\"gate\",\"context\":{\"limit\":2}}}]";
+    let imported = openfga::import(model, tuples, &openfga::Options::default()).unwrap();
+    assert_eq!(imported.policy().tuples.len(), 1);
+    assert_eq!(
+        imported.policy().tuples[0].caveat.params.get("limit"),
+        Some(&Value::Int(2))
+    );
+}
+
+#[test]
+fn openfga_conditions_outside_the_translation_are_refused_with_a_position() {
+    let wrap = |body: &str| {
+        format!(
+            "model\n  schema 1.1\ntype user\ntype document\n  relations\n    define viewer: [user with c]\ncondition c(a: string, t: timestamp) {{\n  {body}\n}}\n"
+        )
+    };
+    for (body, needle) in [
+        ("a.startsWith(\"x\")", "member access"),
+        ("a + a == \"xx\"", "`+`"),
+        ("a == b", "not a parameter"),
+        ("t < timestamp(\"2026-01-01T00:00:00Z\")", "function calls"),
+    ] {
+        let said = fga_refusal(&wrap(body), "");
+        assert!(said.contains("model.fga:7:"), "{body}: {said}");
+        assert!(said.contains(needle), "{body}: {said}");
+    }
+    // Undeclared condition on a relation; undeclared condition, parameter and a bare tuple on use.
+    let model = "model\n  schema 1.1\ntype user\ntype document\n  relations\n    define viewer: [user with nope]\n";
+    assert!(fga_refusal(model, "").contains("does not declare"));
+    let tuple = |c: &str| format!(r#"[{{"user":"user:a","relation":"viewer","object":"document:1","condition":{c}}}]"#);
+    assert!(fga_refusal(CLEARANCE_MODEL, &tuple(r#"{"name":"other"}"#)).contains("does not declare"));
+    assert!(
+        fga_refusal(CLEARANCE_MODEL, &tuple(r#"{"name":"clearance","context":{"zzz":1}}"#)).contains("not a parameter")
+    );
+    assert!(
+        fga_refusal(
+            CLEARANCE_MODEL,
+            &tuple(r#"{"name":"clearance","context":{"level":{"a":1}}}"#)
+        )
+        .contains("not a string")
+    );
+}
+
+#[test]
+fn openfga_a_tuple_without_the_condition_the_relation_requires_is_dropped() {
+    let tuples = r#"[{"user":"user:a","relation":"viewer","object":"document:1"}]"#;
+    let imported = openfga::import(CLEARANCE_MODEL, tuples, &openfga::Options::default());
+    let imported = imported.expect("a dropped tuple is a note, as before");
+    assert!(imported.policy().tuples.is_empty());
 }
 
 #[test]

@@ -1,5 +1,5 @@
-// Testes da API 0.4.0 do binding: validade, consultas, governança com `now`, templates e posse
-// exclusiva. Roda nos dois alvos (N-API e wasm); `run.js` importa este arquivo.
+// Tests of the binding's 0.4.0 API: validity, queries, governance with `now`, templates and exclusive
+// lease. Runs in both targets (N-API and wasm); `run.js` imports this file.
 import assert from 'node:assert/strict';
 import { load, scopeFromString } from '../dist/node.js';
 import type {
@@ -33,7 +33,7 @@ async function test(name: string, fn: () => unknown) {
 }
 const invalid = <T>(value: unknown): T => value as unknown as T;
 const code = (expected: string) => (error: BindingError) => {
-  assert.equal(error.code, expected, `code esperado ${expected}, veio ${error.code}: ${error.message}`);
+  assert.equal(error.code, expected, `expected code ${expected}, got ${error.code}: ${error.message}`);
   return true;
 };
 
@@ -75,42 +75,42 @@ for (const backend of ['native', 'wasm'] as const) {
   const { Engine, Context, Exclusive } = await load({ backend });
   const tag = (name: string) => `${backend}: ${name}`;
 
-  await test(tag('validade: grant futuro, vencido e deny vencido'), () => {
+  await test(tag('validity: future grant, expired grant and expired deny'), () => {
     const engine = new Engine(SPEC);
     const ana = user('ana');
     const view = ask(ana, 'project.view', p1);
     const future = new Context({ grants: [allow('f', { kind: 'user', id: 'ana' }, 'project.view', undefined, { validFrom: NOW + HOUR })] });
     future.setNow(NOW);
-    assert.equal(engine.check(future, view), false, 'grant futuro não vale ainda');
+    assert.equal(engine.check(future, view), false, 'a future grant is not valid yet');
     future.setNow(NOW + HOUR);
-    assert.equal(engine.check(future, view), true, 'validFrom é inclusivo');
+    assert.equal(engine.check(future, view), true, 'validFrom is inclusive');
 
     const expired = new Context({ grants: [allow('e', { kind: 'user', id: 'ana' }, 'project.view', undefined, { validUntil: NOW })] });
     expired.setNow(NOW - 1);
     assert.equal(engine.check(expired, view), true);
     expired.setNow(NOW);
-    assert.equal(engine.check(expired, view), false, 'validUntil é exclusivo');
+    assert.equal(engine.check(expired, view), false, 'validUntil is exclusive');
     assert.equal(engine.explain(expired, view).grants[0]?.verdict.kind, 'outside_window');
 
     const deny: Grant = { ...allow('d', { kind: 'user', id: 'ana' }, 'project.view', undefined, { validUntil: NOW }), effect: 'deny' };
     const open = allow('a', { kind: 'any' }, 'project.view');
     const denied = new Context({ grants: [open, deny] });
     denied.setNow(NOW - 1);
-    assert.equal(engine.check(denied, view), false, 'deny dentro da janela vale');
+    assert.equal(engine.check(denied, view), false, 'a deny inside the window holds');
     denied.setNow(NOW);
-    assert.equal(engine.check(denied, view), true, 'deny vencido deixa de negar');
+    assert.equal(engine.check(denied, view), true, 'an expired deny stops denying');
   });
 
-  await test(tag('validade: sem now falha fechado, e now inválido é recusado'), () => {
+  await test(tag('validity: without now it fails closed, and an invalid now is refused'), () => {
     const engine = new Engine(SPEC);
     const view = ask(user('ana'), 'project.view', p1);
     const windowedAllow = new Context({ grants: [allow('e', { kind: 'any' }, 'project.view', undefined, { validUntil: NOW + HOUR })] });
-    assert.equal(engine.check(windowedAllow, view), false, 'allow com janela e sem now é ignorado');
+    assert.equal(engine.check(windowedAllow, view), false, 'an allow with a window and no now is ignored');
     const windowedDeny = new Context({ grants: [allow('a', { kind: 'any' }, 'project.view'), { ...allow('d', { kind: 'any' }, 'project.view', undefined, { validUntil: NOW }), effect: 'deny' }] });
-    assert.equal(engine.check(windowedDeny, view), false, 'deny com janela e sem now vale');
+    assert.equal(engine.check(windowedDeny, view), false, 'a deny with a window and no now holds');
     windowedAllow.setNow(NOW);
     windowedAllow.setNow(null);
-    assert.equal(engine.check(windowedAllow, view), false, 'setNow(null) remove o instante');
+    assert.equal(engine.check(windowedAllow, view), false, 'setNow(null) removes the instant');
     assert.throws(() => windowedAllow.setNow(-1), code('INVALID_ARGUMENT'));
     assert.throws(() => windowedAllow.setNow(1.5), code('INVALID_ARGUMENT'));
     assert.throws(() => new Context({ now: invalid('agora') }), code('INVALID_ARGUMENT'));
@@ -118,7 +118,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(new Context({ now: NOW }).size, 0);
   });
 
-  await test(tag('governança com now: janela do ator conta no instante'), () => {
+  await test(tag('governance with now: the actor window counts at the instant'), () => {
     const engine = new Engine(SPEC);
     const ana = user('ana');
     const mine = allow('a', { kind: 'user', id: 'ana' }, 'project.edit', undefined, { validUntil: NOW });
@@ -131,16 +131,16 @@ for (const backend of ['native', 'wasm'] as const) {
       now,
     });
     const before = engine.apply(input(NOW - 1));
-    assert.equal(before.ok, true, 'o grant do ator ainda vale');
-    assert.equal(before.audit?.at, NOW - 1, 'a auditoria usa o mesmo instante');
+    assert.equal(before.ok, true, 'the actor grant still holds');
+    assert.equal(before.audit?.at, NOW - 1, 'the audit uses the same instant');
     const after = engine.apply(input(NOW));
-    assert.equal(after.ok, false, 'o grant do ator venceu: não pode repassar');
+    assert.equal(after.ok, false, 'the actor grant expired: cannot pass it on');
     assert.equal(after.violations?.[0]?.invariant, 'no_escalation');
     assert.throws(() => engine.apply(input(-5)), code('INVALID_ARGUMENT'));
     assert.throws(() => engine.apply({ ...input(NOW), mutation: invalid({ nope: 1 }) }), code('INVALID_INPUT'));
   });
 
-  await test(tag('invariantes do catálogo: depends_on, non_delegable, management_only, override_only'), () => {
+  await test(tag('catalog invariants: depends_on, non_delegable, management_only, override_only'), () => {
     const engine = new Engine(SPEC);
     const ctx = new Context({ grants: [allow('v', role('member'), 'project.view')] });
     const member = user('ana', ['member']);
@@ -168,7 +168,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(engine.check(overrideOnly, ask(member, 'project.system', p1)), false, 'override_only ignora grants');
   });
 
-  await test(tag('proposta de correção de lockout'), () => {
+  await test(tag('lockout fix proposal'), () => {
     const engine = new Engine(SPEC);
     const ana = user('ana', ['owner']);
     const zed = user('zed');
@@ -191,7 +191,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(out.violations?.[0]?.suggestion, { kind: 'assign_role', subjectId: 'zed', role: { role: 'owner' } });
   });
 
-  await test(tag('templates: cópia desconectada, lote aplicado e recusa'), () => {
+  await test(tag('templates: disconnected copy, batch applied and refusal'), () => {
     const engine = new Engine(SPEC);
     const template: RoleTemplate = {
       id: 'viewer',
@@ -210,29 +210,29 @@ for (const backend of ['native', 'wasm'] as const) {
     const snapshot = JSON.stringify(copy);
     template.grants.pop();
     assert.equal(JSON.stringify(engine.materialize({ template: { ...template, grants: [...template.grants] }, subject: { kind: 'user', id: 'bob' }, scope: { kind: 'org', id: 'o1' }, idPrefix: 'bob' })).includes('bob:view'), false);
-    assert.equal(JSON.stringify(copy), snapshot, 'mudar o template não muda a cópia já feita');
+    assert.equal(JSON.stringify(copy), snapshot, 'changing the template does not change the copy already made');
     added.id = 'x';
-    assert.equal(template.grants[0]?.id, 'export', 'mudar a cópia não muda o template');
+    assert.equal(template.grants[0]?.id, 'export', 'changing the copy does not change the template');
 
     const actor: Subject = { kind: 'user', id: 'root' };
     const base: Omit<ApplyTemplateInput, 'template'> = { actor, current: [], subject: { kind: 'user', id: 'bob' }, idPrefix: 'bob', invariants: [{ kind: 'prerequisites' }, { kind: 'catalog_conformance' }], audit: { level: 'standard' } };
     const full = { ...template, grants: [...template.grants, { id: 'view', permission: 'project.view', target: { kind: 'project' } }] };
     const applied = engine.applyTemplate({ ...base, template: full });
-    assert.equal(applied.ok, true, 'a dependência vai antes de quem depende dela');
+    assert.equal(applied.ok, true, 'the dependency goes before the one that depends on it');
     assert.deepEqual(applied.grants?.map((g) => g.id), ['bob:view', 'bob:export']);
     assert.equal(applied.audits.length, 2);
 
     const refused = engine.applyTemplate({ ...base, template: { id: 'bad', version: 1, grants: [{ id: 'x', permission: 'nope', target: { kind: 'project' } }] } });
     assert.equal(refused.ok, false);
     assert.equal(refused.grants, undefined);
-    assert.equal(refused.audits.length, 1, 'só a recusa vai à trilha');
+    assert.equal(refused.audits.length, 1, 'only the refusal goes to the trail');
     assert.equal(refused.audits[0]?.outcome, 'rejected');
 
     assert.throws(() => engine.materialize(invalid({ template: 5 })), code('INVALID_INPUT'));
     assert.throws(() => engine.applyTemplate({ ...base, template: full, now: invalid('x') }), code('INVALID_ARGUMENT'));
   });
 
-  await test(tag('list: forma, expressão, ids e erro'), () => {
+  await test(tag('list: shape, expression, ids and error'), () => {
     const engine = new Engine(SPEC);
     const ctx = new Context({
       grants: [
@@ -247,7 +247,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(all.shape.type, 'compound');
     assert.deepEqual(all.expr, { op: 'on_path', selector: { kind: 'project' } });
     assert.equal(all.exact, true);
-    assert.equal(all.ids, null, 'sem recursos não há ids');
+    assert.equal(all.ids, null, 'without resources there are no ids');
 
     const some = engine.list(ctx, ana, 'project.edit', 'project', { layout: ['project', 'org'], resources: [p1, p2] });
     assert.deepEqual(some.shape, { type: 'ids', ids: ['p1'] });
@@ -262,7 +262,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.throws(() => engine.list(ctx, ana, 'project.view', 'project', { resources: invalid('p1') }), code('INVALID_INPUT'));
   });
 
-  await test(tag('list: o instante do contexto vale na listagem'), () => {
+  await test(tag('list: the context instant applies to the listing'), () => {
     const engine = new Engine(SPEC);
     const ctx = new Context({ grants: [allow('t', { kind: 'user', id: 'ana' }, 'project.view', undefined, { validUntil: NOW })] });
     const ana = user('ana');
@@ -304,7 +304,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.throws(() => engine.accessOf(ctx, invalid(7)), code('INVALID_INPUT'));
   });
 
-  await test(tag('consultas reversas: QueryLimits fecham em vez de responder parcial'), () => {
+  await test(tag('reverse queries: QueryLimits close instead of answering partially'), () => {
     const engine = new Engine(SPEC);
     const grants = ['a', 'b', 'c'].map((id): Grant => allow(`g${id}`, { kind: 'user', id }, 'project.view'));
     const ctx = new Context({ grants, limits: { maxParties: 2 } });
@@ -318,7 +318,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.throws(() => ctx.setLimits(invalid('muitos')), code('INVALID_INPUT'));
   });
 
-  await test(tag('consultas reversas respeitam o now do contexto'), () => {
+  await test(tag('reverse queries respect the context now'), () => {
     const engine = new Engine(SPEC);
     const ctx = new Context({ grants: [allow('t', { kind: 'user', id: 'ana' }, 'project.view', undefined, { validFrom: NOW + HOUR })], now: NOW });
     assert.deepEqual(engine.whoCan(ctx, 'project.view'), []);
@@ -327,7 +327,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(engine.whoCan(ctx, 'project.view').length, 1);
   });
 
-  await test(tag('posse exclusiva: prioridade, preempção, prazo e erros'), () => {
+  await test(tag('exclusive lease: priority, preemption, deadline and errors'), () => {
     const engine = new Engine(SPEC);
     const ctx = new Context({
       grants: [
@@ -349,12 +349,12 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal((first as Outcome<'granted'>).lease.expiresAt, NOW + HOUR);
 
     const same = lock.acquire(engine, ctx, user('low2', ['op']), doc, { priority: 1, ttlMs: HOUR }, NOW + 1);
-    assert.equal(same.outcome, 'busy', 'prioridade igual nunca toma');
+    assert.equal(same.outcome, 'busy', 'equal priority never takes');
     assert.equal((same as Outcome<'busy'>).holder.holder.id, 'low');
 
     const taken = lock.acquire(engine, ctx, chief, doc, { priority: 9, ttlMs: HOUR }, NOW + 2);
     assert.equal(taken.outcome, 'preempted');
-    assert.equal((taken as Outcome<'preempted'>).previous.holder.id, 'low', 'quem perdeu a posse, para avisar');
+    assert.equal((taken as Outcome<'preempted'>).previous.holder.id, 'low', 'who lost the lease, to be told');
     assert.equal(lock.holder(d1, NOW + 3)?.holder.id, 'chief');
 
     assert.throws(() => lock.acquire(engine, ctx, low, doc, { priority: 99, ttlMs: HOUR }, NOW + 4), code('EXCLUSIVE_DENIED'));
@@ -380,14 +380,14 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(lock.release(d1, { kind: 'user', id: 'low' }, NOW + 10 * HOUR + 1).holder.id, 'low');
   });
 
-  await test(tag('posse exclusiva: catálogo sem as permissões e nomes configuráveis'), () => {
+  await test(tag('exclusive lease: catalog without the permissions and configurable names'), () => {
     const bare = new Engine({ catalog: { targetKinds: ['document'], permissions: [{ key: 'doc.edit', targets: ['document'] }] } });
     assert.throws(() => new Exclusive().validate(bare), code('EXCLUSIVE_UNKNOWN_PERMISSION'));
     new Exclusive({ permissions: { hold: 'doc.edit', preempt: 'doc.edit' } }).validate(bare);
     assert.throws(() => new Exclusive(invalid({ ttl: 5 })), code('INVALID_INPUT'));
   });
 
-  await test(tag('now inválido: recusado com INVALID_ARGUMENT em todas as entradas'), () => {
+  await test(tag('invalid now: refused with INVALID_ARGUMENT in every entry point'), () => {
     const engine = new Engine(SPEC);
     const base: ApplyInput = { actor: user('root'), current: [], mutation: { add: allow('b', { kind: 'any' }, 'project.view') }, invariants: [], audit: { level: 'standard' } };
     const tpl: ApplyTemplateInput = { template: { id: 't', version: 1, grants: [{ id: 'v', permission: 'project.view', target: { kind: 'project' } }] }, subject: { kind: 'user', id: 'bob' }, idPrefix: 'bob', actor: user('root'), current: [], invariants: [], audit: { level: 'standard' } };
@@ -404,39 +404,39 @@ for (const backend of ['native', 'wasm'] as const) {
       assert.throws(() => lock.holder({ kind: 'document', id: 'd1' }, now), code('INVALID_ARGUMENT'), `holder ${label}`);
       assert.throws(() => lock.expire(now), code('INVALID_ARGUMENT'), `expire ${label}`);
     }
-    assert.equal(ctx.setNow(0), undefined, 'zero é um instante válido');
+    assert.equal(ctx.setNow(0), undefined, 'zero is a valid instant');
   });
 
-  await test(tag('now inválido em setNow não limpa o instante guardado'), () => {
+  await test(tag('an invalid now in setNow does not clear the stored instant'), () => {
     const engine = new Engine(SPEC);
     const ctx = new Context({ grants: [allow('e', { kind: 'any' }, 'project.view', undefined, { validUntil: NOW + HOUR })] });
     ctx.setNow(NOW);
     assert.throws(() => ctx.setNow(Number.NaN), code('INVALID_ARGUMENT'));
-    assert.equal(engine.check(ctx, ask(user('ana'), 'project.view', p1)), true, 'o instante anterior segue valendo');
+    assert.equal(engine.check(ctx, ask(user('ana'), 'project.view', p1)), true, 'the previous instant still applies');
   });
 
-  await test(tag('tipo errado em parâmetro tipado: INVALID_ARGUMENT'), () => {
+  await test(tag('wrong type in a typed parameter: INVALID_ARGUMENT'), () => {
     const engine = new Engine(SPEC);
     const ctx = new Context();
     assert.throws(() => ctx.removeGrant(invalid(5)), code('INVALID_ARGUMENT'));
     assert.throws(() => engine.whoCan(ctx, invalid(5)), code('INVALID_ARGUMENT'));
-    assert.throws(() => new Exclusive().acquire(engine, ctx, user('a'), doc, invalid({ priority: 1, ttlMs: '5' }), NOW), code('INVALID_INPUT'), 'forma do objeto terms');
+    assert.throws(() => new Exclusive().acquire(engine, ctx, user('a'), doc, invalid({ priority: 1, ttlMs: '5' }), NOW), code('INVALID_INPUT'), 'shape of the terms object');
     assert.throws(() => new Exclusive().renew(engine, ctx, user('a'), doc, invalid('5'), NOW), code('INVALID_ARGUMENT'));
   });
 
-  await test(tag('now por chamada vence o do contexto'), () => {
+  await test(tag('per-call now beats the context one'), () => {
     const engine = new Engine(SPEC);
     const view = ask(user('ana'), 'project.view', p1);
     const ctx = new Context({ grants: [allow('e', { kind: 'any' }, 'project.view', undefined, { validUntil: NOW })] });
     ctx.setNow(NOW - 1);
     assert.equal(engine.check(ctx, view), true);
-    assert.equal(engine.check(ctx, view, NOW), false, 'o now da chamada decide');
+    assert.equal(engine.check(ctx, view, NOW), false, 'the call now decides');
     assert.equal(engine.decide(ctx, view, NOW).effect, 'deny');
     assert.equal(engine.whoCan(ctx, 'project.view', NOW).length, 0);
     assert.throws(() => engine.check(ctx, view, Number.NaN), code('INVALID_ARGUMENT'));
   });
 
-  await test(tag('posse exclusiva: renew de quem perdeu a permissão'), () => {
+  await test(tag('exclusive lease: renew by someone who lost the permission'), () => {
     const engine = new Engine(SPEC);
     const ctx = new Context({ grants: [allow('h', role('op'), 'exclusive.hold', { kind: 'document' }, { validUntil: NOW + 100 })] });
     const lock = new Exclusive();
@@ -444,13 +444,13 @@ for (const backend of ['native', 'wasm'] as const) {
     lock.acquire(engine, ctx, low, doc, { priority: 1, ttlMs: HOUR }, NOW);
     assert.equal(lock.renew(engine, ctx, low, doc, HOUR, NOW + 50).expiresAt, NOW + 50 + HOUR);
     assert.throws(() => lock.renew(engine, ctx, low, doc, HOUR, NOW + 100), code('EXCLUSIVE_DENIED'));
-    assert.equal(lock.holder({ kind: 'document', id: 'd1' }, NOW + 60)?.expiresAt, NOW + 50 + HOUR, 'a posse não mudou');
+    assert.equal(lock.holder({ kind: 'document', id: 'd1' }, NOW + 60)?.expiresAt, NOW + 50 + HOUR, 'the lease did not change');
   });
-  await test(tag('condições de texto, conjunto, rede e tempo decidem'), () => {
+  await test(tag('text, set, network and time conditions decide'), () => {
     const engine = new Engine(SPEC);
     const view = (attrs: Record<string, unknown>) => ask({ ...user('ana'), attrs }, 'project.view', p1);
     const attr = (name: string) => ({ attr: `subject.${name}` });
-    // NOW é terça, 22:13:20 UTC.
+    // NOW is a Tuesday, 22:13:20 UTC.
     const decide = (condition: Condition, attrs: Record<string, unknown> = {}, now = NOW) => {
       const ctx = new Context({ grants: [allow('c', { kind: 'any' }, 'project.view', undefined, { condition })] });
       ctx.setNow(now);
@@ -488,15 +488,15 @@ for (const backend of ['native', 'wasm'] as const) {
     for (const [condition, attrs, expected] of cases) {
       assert.equal(decide(condition, attrs), expected, JSON.stringify([condition, attrs]));
     }
-    // Operando com tipo errado ou CIDR inválido nunca permite.
+    // An operand of the wrong type or an invalid CIDR never allows.
     assert.equal(decide({ op: 'starts_with', left: attr('n'), right: 'a' }, { n: 5 }), false);
     assert.equal(decide({ op: 'ip_in', item: attr('ip'), set: 'not-a-cidr' }, { ip: '10.1.2.3' }), false);
-    // Fuso desconhecido nunca permite.
+    // An unknown time zone never allows.
     assert.equal(decide({ op: 'time_between', from: '00:00', until: '23:59', tz: 'Mars/Olympus' }), false);
-    // Sem now, as condições de tempo não resolvem e o allow não vale.
+    // Without now, time conditions do not resolve and the allow does not hold.
     const noNow = new Context({ grants: [allow('t', { kind: 'any' }, 'project.view', undefined, { condition: { op: 'weekday_in', days: ['tue'] } })] });
-    assert.equal(engine.check(noNow, view({})), false, 'sem now o allow não vale');
+    assert.equal(engine.check(noNow, view({})), false, 'without now the allow does not hold');
   });
 }
 
-if (failures) console.log(`# binding040: ${failures} falha(s)`);
+if (failures) console.log(`# binding040: ${failures} failure(s)`);

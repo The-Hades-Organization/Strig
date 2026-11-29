@@ -86,6 +86,8 @@ gate that exists for it (a `.pyi` snapshot, the Go and Java tests) reports a cha
 | Java and Kotlin package `io.github.the-hades-organization:strig` | Experimental | Outside the core; no API baseline |
 | Wasm ABI (`strig_alloc`, `strig_free`, `strig_call`) | Experimental | Outside the core; the Go and Java bindings are its only consumers |
 | `strig-cli`, `strig-lsp`, `strig-inspect` | Experimental | Applications, not libraries; no gate on flags or exit codes |
+| `strig-server` binary (`strig-serverd`): configuration format, flags, `/admin/v1` write API, metric names | Experimental | An application; no gate on the TOML schema, flags or exit codes. The decision routes it serves are the `strig-server` wire (stable) |
+| Container image `ghcr.io/the-hades-organization/strig-server` and Helm chart `deploy/helm/strig-server` | Experimental | Values and tags may change in a minor release; the chart is linted and templated in CI |
 
 Experimental does not mean careless: the error codes, the JSON and the decisions stay the ones of the stable core, and a
 change to an experimental surface still goes through the changelog and, when it needs a step from you, through
@@ -109,7 +111,7 @@ after it graduates; until then the guarantees of "What counts as a breaking chan
 | **JSON spec** | The shape of `EngineSpec`, `Grant`, `Condition`, `Catalog`, the exported catalog and the files read by the JSON store, including their `schema` numbers (`DSL_SCHEMA` for the policy JSON). |
 | **Audit format** | The canonical form of a record and the hash of the chain, fixed in [audit-format.md](audit-format.md), with its test vector. |
 | **`errorCode`s** | The `code` of every error the JS, Python, Go and Java bindings raise (`ErrorCode`) and the stable machine-readable names the Rust errors map to. |
-| **Wire protocol** | The messages of `strig-sync`, `strig-server` and the JS `/protocol` module. The client protocol is version 2 (`hello.version`, 1 when absent): version 2 adds revisions (`capabilities.revision`, `change.revision`, `refresh_at_least`, the `x-strig-min-revision` header and the `min_revision` field) as optional fields, so a peer that sends none keeps working. |
+| **Wire protocol** | The messages of `strig-sync`, `strig-server` and the JS `/protocol` module. The client protocol is version 2 (`hello.version`, 1 when absent): version 2 adds revisions (`capabilities.revision`, `change.revision`, `refresh_at_least`, the `x-strig-min-revision` header and the `min_revision` field) as optional fields, so a peer that sends none keeps working. A tuple in a notice, a snapshot or a trail can carry `condition`, `params` and `expiresAt`: optional, omitted when empty, so it is additive and the protocol stays at version 2. |
 | **`strig-inspect` command line** | Subcommands, flags and exit codes. The window and the text of messages are not covered. |
 
 Not public, and free to change in any release: items marked `#[doc(hidden)]`, anything under an `internal` or

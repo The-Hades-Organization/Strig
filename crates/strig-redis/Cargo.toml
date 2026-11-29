@@ -14,9 +14,11 @@ homepage.workspace = true
 authors.workspace = true
 
 [features]
-default = ["exclusive"]
+default = ["exclusive", "store"]
 ## `RedisExclusiveStore`, an `ExclusiveStore` over Redis keys.
 exclusive = ["dep:strig", "dep:serde_json", "strig/exclusive"]
+## `RedisStore`, grants, tuples and role assignments in Redis keys.
+store = ["dep:strig", "dep:serde_json"]
 ## Spans (`tracing`) for the redis transport, and everything `strig-sync/tracing` covers. Off by default; off costs nothing.
 tracing = ["dep:tracing", "strig-sync/tracing"]
 

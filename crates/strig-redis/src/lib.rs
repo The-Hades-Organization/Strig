@@ -23,6 +23,11 @@ mod exclusive;
 #[cfg(feature = "exclusive")]
 pub use exclusive::RedisExclusiveStore;
 
+#[cfg(feature = "store")]
+mod store;
+#[cfg(feature = "store")]
+pub use store::{GuardedError, RedisStore, RedisStoreError, SCHEMA_VERSION, StoreSnapshot};
+
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use redis::aio::ConnectionManager;

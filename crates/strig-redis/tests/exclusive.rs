@@ -1,5 +1,5 @@
-//! Precisa de um Redis em `STRIG_REDIS_URL`; sem a variável cada teste é pulado. Cada teste usa um
-//! prefixo próprio.
+//! Needs a Redis at `STRIG_REDIS_URL`; without the variable each test is skipped. Each test uses its
+//! own prefix.
 #![cfg(feature = "exclusive")]
 
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -1,5 +1,5 @@
-//! Precisa de um Redis em `STRIG_REDIS_URL` (ex.: `redis://127.0.0.1:6379/`); sem a
-//! variável o teste não roda nada.
+//! Needs a Redis at `STRIG_REDIS_URL` (e.g. `redis://127.0.0.1:6379/`); without the
+//! variable the test does nothing.
 
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ async fn two_hubs_exchange_changes_over_redis() {
         .unwrap();
     let got = tokio::time::timeout(Duration::from_secs(3), at_b.recv())
         .await
-        .expect("mudança chega pelo Redis")
+        .expect("change arrives through Redis")
         .unwrap();
     assert_eq!(got.kind, ChangeKind::Grants);
     assert_eq!(got.origin, "a");

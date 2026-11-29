@@ -1,5 +1,5 @@
-//! Posse exclusiva de recurso (`strig::ExclusiveRegistry`) sobre um armazenamento em memória.
-//! O tempo é sempre um parâmetro, em milissegundos UTC; quem chama é quem confere o relógio.
+//! Exclusive resource lease (`strig::ExclusiveRegistry`) over an in-memory store.
+//! Time is always a parameter, in UTC milliseconds; the caller is the one who checks the clock.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -14,10 +14,10 @@ use crate::{ContextData, EngineHandle, parse, to_value};
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExclusiveOptions {
-    /// Teto do prazo de uma posse, em milissegundos.
+    /// Ceiling for the duration of a lease, in milliseconds.
     #[serde(default)]
     max_ttl_ms: Option<u64>,
-    /// Nomes das permissões de posse e de preempção no catálogo.
+    /// Names of the lease and preemption permissions in the catalog.
     #[serde(default)]
     permissions: Option<PermissionNames>,
 }
@@ -56,15 +56,15 @@ impl ExclusiveHandle {
         Ok(Self { registry })
     }
 
-    /// Confere que o catálogo declara as duas permissões. Falha com `EXCLUSIVE_UNKNOWN_PERMISSION`.
+    /// Checks that the catalog declares both permissions. Fails with `EXCLUSIVE_UNKNOWN_PERMISSION`.
     pub fn validate(&self, engine: &EngineHandle) -> BindingResult<()> {
         Ok(self.registry.validate(engine.engine())?)
     }
 
-    /// Pede a posse de `resource` para `subject`: exige a permissão de posse e, para tomar de um
-    /// holder de prioridade menor, a de preempção. Devolve `{ outcome, lease?, previous?, holder? }`
-    /// com `outcome` em `granted`, `preempted` (`previous` é a posse tomada, a avisar) ou `busy`
-    /// (`holder` é quem segura). Sem a permissão falha com `EXCLUSIVE_DENIED`.
+    /// Asks for the lease on `resource` for `subject`: requires the lease permission and, to take it from a
+    /// lower-priority holder, the preemption one. Returns `{ outcome, lease?, previous?, holder? }`
+    /// with `outcome` one of `granted`, `preempted` (`previous` is the lease taken, to be announced) or `busy`
+    /// (`holder` is who holds it). Without the permission it fails with `EXCLUSIVE_DENIED`.
     pub fn acquire(
         &mut self,
         engine: &EngineHandle,
@@ -77,7 +77,7 @@ impl ExclusiveHandle {
         let subject: Subject = parse("subject", subject)?;
         let resource: Resource = parse("resource", resource)?;
         let terms: TermsInput = parse("terms", terms)?;
-        // A permissão vale no mesmo instante da posse, não no `now` que o contexto guardou antes.
+        // The permission holds at the same instant as the lease, not at the `now` the context stored earlier.
         let data: Context<'_> = ctx.context().at(now);
         let outcome = self.registry.acquire_checked(
             engine.engine(),
@@ -105,23 +105,23 @@ impl ExclusiveHandle {
         Ok(to_value(&self.registry.holder(&target, now)?))
     }
 
-    /// A posse ativa do recurso, ou `null`.
+    /// The active lease on the resource, or `null`.
     pub fn holder(&self, resource: Value, now: u64) -> BindingResult<Value> {
         let resource: ObjectRef = parse("resource", resource)?;
         Ok(to_value(&self.registry.holder(&resource, now)?))
     }
 
-    /// Libera o recurso; só o holder pode. Quem chama responde por `holder`.
+    /// Releases the resource; only the holder can. The caller answers for `holder`.
     pub fn release(&mut self, resource: Value, holder: Value, now: u64) -> BindingResult<Value> {
         let resource: ObjectRef = parse("resource", resource)?;
         let holder: ObjectRef = parse("holder", holder)?;
         Ok(to_value(&self.registry.release(&resource, &holder, now)?))
     }
 
-    /// Estende a posse de `subject` para `now + ttl_ms`, mantendo a prioridade. Confere no
-    /// instante `now` a permissão de posse: quem a perdeu não renova, e falha com
-    /// `EXCLUSIVE_DENIED` sem mexer na posse. `release` não confere nada, porque largar a posse é
-    /// sempre seguro.
+    /// Extends the lease of `subject` to `now + ttl_ms`, keeping the priority. Checks at
+    /// instant `now` the lease permission: whoever lost it does not renew, and fails with
+    /// `EXCLUSIVE_DENIED` without touching the lease. `release` checks nothing, because giving up a lease is
+    /// always safe.
     pub fn renew(
         &mut self,
         engine: &EngineHandle,
@@ -133,7 +133,7 @@ impl ExclusiveHandle {
     ) -> BindingResult<Value> {
         let subject: Subject = parse("subject", subject)?;
         let resource: Resource = parse("resource", resource)?;
-        // O núcleo troca o instante do contexto por `now` ao conferir a permissão.
+        // The core swaps the context instant for `now` when checking the permission.
         let data: Context<'_> = ctx.context();
         Ok(to_value(&self.registry.renew_checked(
             engine.engine(),
@@ -145,13 +145,13 @@ impl ExclusiveHandle {
         )?))
     }
 
-    /// Remove e devolve as posses que venceram.
+    /// Removes and returns the leases that expired.
     pub fn expire(&mut self, now: u64) -> BindingResult<Value> {
         Ok(to_value(&self.registry.expire(now)?))
     }
 }
 
-/// `ttl_ms` que veio de um número JavaScript.
+/// `ttl_ms` that came from a JavaScript number.
 #[cfg(any(feature = "napi", feature = "wasm", feature = "dsl"))]
 pub fn ttl(value: &Value) -> BindingResult<u64> {
     crate::millis_value("ttlMs", value)

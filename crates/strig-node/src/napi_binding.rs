@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{BindingError, ContextData, EngineHandle, ExclusiveHandle, HostCallbacks, HostFn, RequestInput};
 
-/// O `code` estável do erro vira `error.code` no JavaScript.
+/// The stable `code` of the error becomes `error.code` in JavaScript.
 type Error = napi::Error<String>;
 type Result<T> = std::result::Result<T, Error>;
 
@@ -38,16 +38,16 @@ fn guarded<T>(poisoned: &mut bool, f: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 
-/// Um argumento JavaScript em `serde_json::Value`. O que não é JSON (`NaN`, `±Infinity`, função,
-/// símbolo, `undefined` solto) é `INVALID_ARGUMENT`, o mesmo código do alvo wasm: o napi-rs teria
-/// falhado com um `InvalidArg` próprio, fora do contrato.
+/// A JavaScript argument into `serde_json::Value`. What is not JSON (`NaN`, `±Infinity`, function,
+/// symbol, bare `undefined`) is `INVALID_ARGUMENT`, the same code as the wasm target: napi-rs would have
+/// failed with its own `InvalidArg`, outside the contract.
 fn json(env: &Env, arg: Unknown<'_>) -> Result<Value> {
-    // SAFETY: `env` e `arg` são do mesmo escopo de chamada, e a conversão só lê o valor.
+    // SAFETY: `env` and `arg` are from the same call scope, and the conversion only reads the value.
     unsafe { Value::from_napi_value(env.raw(), arg.raw()) }
         .map_err(|e| err(BindingError::invalid_argument("argumento", e)))
 }
 
-/// Um argumento opcional: `undefined` e `null` são "sem valor".
+/// An optional argument: `undefined` and `null` mean "no value".
 fn optional(env: &Env, arg: Option<Unknown<'_>>) -> Result<Option<Value>> {
     match arg {
         None => Ok(None),
@@ -58,21 +58,21 @@ fn optional(env: &Env, arg: Option<Unknown<'_>>) -> Result<Option<Value>> {
     }
 }
 
-/// Um argumento de texto: qualquer outro tipo é `INVALID_ARGUMENT`, nunca coagido.
+/// A text argument: any other type is `INVALID_ARGUMENT`, never coerced.
 fn text(env: &Env, what: &str, arg: Unknown<'_>) -> Result<String> {
     match json(env, arg)? {
         Value::String(text) => Ok(text),
-        _ => Err(err(BindingError::invalid_argument(what, "esperado um texto"))),
+        _ => Err(err(BindingError::invalid_argument(what, "expected a text"))),
     }
 }
 
-/// O `now` opcional de uma chamada: `undefined` e `null` são "sem instante"; qualquer outra coisa
-/// que não seja um inteiro em milissegundos é `INVALID_ARGUMENT`.
+/// The optional `now` of a call: `undefined` and `null` mean "no instant"; anything else
+/// that is not an integer in milliseconds is `INVALID_ARGUMENT`.
 fn now_of(env: &Env, now: Option<Unknown<'_>>) -> Result<Option<u64>> {
     crate::now_arg(optional(env, now)?).map_err(err)
 }
 
-/// O instante da chamada: o do argumento, ou o relógio do sistema.
+/// The instant of the call: the argument's, or the system clock.
 fn instant(env: &Env, now: Option<Unknown<'_>>) -> Result<u64> {
     match now_of(env, now)? {
         Some(ms) => Ok(ms),
@@ -143,7 +143,7 @@ impl<T> Raw<T> for napi::Result<T> {
 
 fn host_fn(env: &Env, what: &str, value: Unknown<'_>, sync_only: bool) -> Result<Arc<dyn HostFn>> {
     if value.get_type().raw()? != ValueType::Function {
-        return Err(err(BindingError::invalid_argument(what, "esperado uma função")));
+        return Err(err(BindingError::invalid_argument(what, "expected a function")));
     }
     // SAFETY: the value was just checked to be a function of this env.
     let function = unsafe { Function::<Value, Unknown<'static>>::from_napi_value(env.raw(), value.raw()) }.raw()?;
@@ -156,7 +156,7 @@ fn host_fn(env: &Env, what: &str, value: Unknown<'_>, sync_only: bool) -> Result
 
 fn object_of<'a>(env: &Env, what: &str, value: Unknown<'a>) -> Result<Object<'a>> {
     if value.get_type().raw()? != ValueType::Object {
-        return Err(err(BindingError::invalid_argument(what, "esperado um objeto")));
+        return Err(err(BindingError::invalid_argument(what, "expected an object")));
     }
     // SAFETY: the value was just checked to be an object of this env.
     unsafe { Object::from_napi_value(env.raw(), value.raw()) }.raw()
@@ -187,14 +187,14 @@ fn hooks_of(env: &Env, hooks: Unknown<'_>) -> Result<HostCallbacks> {
             let name: String = rule.get("name").raw()?.ok_or_else(|| {
                 err(BindingError::invalid_argument(
                     "hooks.overrides[].name",
-                    "esperado um texto",
+                    "expected a text",
                 ))
             })?;
             let except: Vec<String> = rule.get("except").raw()?.unwrap_or_default();
             let evaluate = rule.get::<Unknown>("evaluate").raw()?.ok_or_else(|| {
                 err(BindingError::invalid_argument(
                     "hooks.overrides[].evaluate",
-                    "esperado uma função",
+                    "expected a function",
                 ))
             })?;
             host.override_rule(
@@ -329,8 +329,8 @@ impl JsContext {
         })
     }
 
-    /// Instante das decisões e das consultas, em milissegundos UTC; `null` o remove. Um valor que
-    /// não é um inteiro em milissegundos (`NaN`, texto, negativo) é recusado e não mexe no instante.
+    /// Instant of decisions and queries, in UTC milliseconds; `null` removes it. A value that
+    /// is not an integer in milliseconds (`NaN`, text, negative) is refused and leaves the instant alone.
     #[napi(catch_unwind)]
     pub fn set_now(&mut self, env: &Env, now: Option<Unknown<'_>>) -> Result<()> {
         guarded(&mut self.poisoned, || {
@@ -674,10 +674,16 @@ impl JsEngine {
         ctx: &JsContext,
         permission: Unknown<'_>,
         now: Option<Unknown<'_>>,
+        options: Option<Unknown<'_>>,
     ) -> Result<Value> {
-        Ok(self
-            .inner
-            .who_can(ctx.live()?, &text(env, "permission", permission)?, now_of(env, now)?))
+        self.inner
+            .who_can(
+                ctx.live()?,
+                &text(env, "permission", permission)?,
+                now_of(env, now)?,
+                optional(env, options)?,
+            )
+            .map_err(err)
     }
 
     #[napi(catch_unwind)]
@@ -688,6 +694,7 @@ impl JsEngine {
         permission: Unknown<'_>,
         resource: Unknown<'_>,
         now: Option<Unknown<'_>>,
+        options: Option<Unknown<'_>>,
     ) -> Result<Value> {
         self.inner
             .who_can_on(
@@ -695,6 +702,7 @@ impl JsEngine {
                 &text(env, "permission", permission)?,
                 json(env, resource)?,
                 now_of(env, now)?,
+                optional(env, options)?,
             )
             .map_err(err)
     }
@@ -706,9 +714,15 @@ impl JsEngine {
         ctx: &JsContext,
         resource: Unknown<'_>,
         now: Option<Unknown<'_>>,
+        options: Option<Unknown<'_>>,
     ) -> Result<Value> {
         self.inner
-            .access_of(ctx.live()?, json(env, resource)?, now_of(env, now)?)
+            .access_of(
+                ctx.live()?,
+                json(env, resource)?,
+                now_of(env, now)?,
+                optional(env, options)?,
+            )
             .map_err(err)
     }
 
@@ -726,6 +740,7 @@ impl JsEngine {
         resource: Unknown<'_>,
         subjects: Unknown<'_>,
         now: Option<Unknown<'_>>,
+        options: Option<Unknown<'_>>,
     ) -> Result<Value> {
         self.inner
             .check_for(
@@ -735,6 +750,7 @@ impl JsEngine {
                 json(env, resource)?,
                 json(env, subjects)?,
                 now_of(env, now)?,
+                optional(env, options)?,
             )
             .map_err(err)
     }
@@ -879,7 +895,7 @@ pub fn verify_timestamp(env: &Env, input: Unknown<'_>) -> Result<Value> {
     crate::verify_timestamp(json(env, input)?).map_err(err)
 }
 
-/// Um argumento da linguagem: o que não é JSON vira o `INVALID_ARGUMENT` do envelope.
+/// A language argument: what is not JSON becomes the envelope's `INVALID_ARGUMENT`.
 fn dsl_arg(env: &Env, arg: Unknown<'_>) -> std::result::Result<Value, crate::dsl::DslFailure> {
     json(env, arg).map_err(|e| BindingError::invalid_argument("argumento", &e.reason).into())
 }

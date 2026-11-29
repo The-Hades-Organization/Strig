@@ -97,18 +97,18 @@ pub enum RecertError {
     /// The rules, the invariants or the audit refused. The campaign stays as it was.
     #[error("recusado: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     Refused(Vec<Violation>),
-    #[error("a campanha {0} já existe")]
+    #[error("campaign {0} already exists")]
     Duplicate(String),
-    #[error("a campanha {0} não existe")]
+    #[error("campaign {0} does not exist")]
     Unknown(String),
-    #[error("o item {item} não existe na campanha {campaign}")]
+    #[error("item {item} does not exist in campaign {campaign}")]
     UnknownItem { campaign: String, item: String },
-    #[error("a campanha {0} já foi encerrada")]
+    #[error("campaign {0} was already closed")]
     Closed(String),
     /// Another writer changed the campaign since it was read.
     #[error("a campanha {0} mudou desde a leitura")]
     Stale(String),
-    #[error("falha no armazenamento de campanhas: {0}")]
+    #[error("campaign store failure: {0}")]
     Store(String),
 }
 
@@ -808,9 +808,9 @@ impl<'a> Recertifications<'a> {
                 Some(source) => {
                     let read = source
                         .current(subject)
-                        .map_err(|e| format!("não foi possível ler o sujeito atual: {e}"))?;
+                        .map_err(|e| format!("could not read the current subject: {e}"))?;
                     if read.id != subject.id {
-                        return Err("a fonte devolveu outro sujeito".into());
+                        return Err("the source returned another subject".into());
                     }
                     read
                 }
@@ -883,7 +883,7 @@ impl<'a> Recertifications<'a> {
         if violations.is_empty() {
             campaign.items = self.generate(review, opener, &campaign, subjects);
             if campaign.items.is_empty() {
-                violations.push(Violation::new(SPEC, "o escopo não tem nenhum acesso a recertificar"));
+                violations.push(Violation::new(SPEC, "the scope has no access to recertify"));
             }
         }
         if !violations.is_empty() {
@@ -1021,7 +1021,7 @@ impl<'a> Recertifications<'a> {
         let mut violations = self.reviewer_violations(review, reviewer, &campaign, &current);
         let reason = reason.map(str::trim).filter(|r| !r.is_empty());
         if matches!(decision, RecertDecision::Revoke | RecertDecision::Delegate { .. }) && reason.is_none() {
-            violations.push(Violation::new(REVIEWER, "revogar ou delegar exige um motivo"));
+            violations.push(Violation::new(REVIEWER, "revoking or delegating needs a reason"));
         }
         if let RecertDecision::Delegate { to } = &decision {
             violations.extend(self.delegate_violations(review, reviewer, to, &campaign, &current));
@@ -1126,7 +1126,7 @@ impl<'a> Recertifications<'a> {
         if closer.id.is_none() {
             violations.push(Violation::new(
                 REVIEWER,
-                "quem encerra a campanha precisa ser identificado",
+                "whoever closes the campaign must be identified",
             ));
         } else if label(closer) != campaign.opened_by
             && !holds(
@@ -1138,13 +1138,13 @@ impl<'a> Recertifications<'a> {
         {
             violations.push(Violation::new(
                 REVIEWER,
-                format!("falta a permissão {}", campaign.reviewer_permission),
+                format!("missing permission {}", campaign.reviewer_permission),
             ));
         }
         if review.now < campaign.due_at {
             violations.push(Violation::new(
                 NOT_DUE,
-                format!("a campanha só encerra a partir do prazo ({} ms)", campaign.due_at),
+                format!("the campaign can only close from the deadline ({} ms)", campaign.due_at),
             ));
         }
         if !violations.is_empty() {
@@ -1321,10 +1321,10 @@ impl<'a> Recertifications<'a> {
     ) -> Vec<Violation> {
         let mut violations = Vec::new();
         if !item.is_open() {
-            violations.push(Violation::new(STATE, "o item já foi decidido"));
+            violations.push(Violation::new(STATE, "the item was already decided"));
         }
         if review.now >= campaign.due_at {
-            violations.push(Violation::new(OVERDUE, "o prazo da campanha já passou"));
+            violations.push(Violation::new(OVERDUE, "the campaign deadline has passed"));
         }
         violations.extend(common_violations(review, who, campaign, item));
         let allowed = match &item.assignee {
@@ -1335,8 +1335,8 @@ impl<'a> Recertifications<'a> {
             violations.push(Violation::new(
                 REVIEWER,
                 match &item.assignee {
-                    Some(assignee) => format!("o item foi delegado a {assignee}"),
-                    None => "quem decide não é o revisor deste item".to_string(),
+                    Some(assignee) => format!("the item was delegated to {assignee}"),
+                    None => "whoever decides is not the reviewer of this item".to_string(),
                 },
             ));
         }
@@ -1352,14 +1352,17 @@ impl<'a> Recertifications<'a> {
         item: &RecertItem,
     ) -> Vec<Violation> {
         if to.id.is_none() {
-            return vec![Violation::new(DELEGATE, "quem recebe o item precisa ser identificado")];
+            return vec![Violation::new(DELEGATE, "whoever receives the item must be identified")];
         }
         if same_subject(from, to) {
-            return vec![Violation::new(DELEGATE, "o item não se delega a quem o delega")];
+            return vec![Violation::new(
+                DELEGATE,
+                "an item is not delegated back to whoever delegates it",
+            )];
         }
         common_violations(review, to, campaign, item)
             .into_iter()
-            .map(|v| Violation::new(DELEGATE, format!("o delegado não pode revisar o item: {}", v.message)))
+            .map(|v| Violation::new(DELEGATE, format!("the delegate cannot review the item: {}", v.message)))
             .collect()
     }
 
@@ -1474,30 +1477,30 @@ fn matcher_kind(matcher: &SubjectMatcher) -> &'static str {
 fn spec_violations(review: &Review<'_>, opener: &Subject, spec: &CampaignSpec) -> Vec<Violation> {
     let mut violations = Vec::new();
     if spec.id.trim().is_empty() {
-        violations.push(Violation::new(SPEC, "a campanha precisa de um id"));
+        violations.push(Violation::new(SPEC, "the campaign needs an id"));
     }
     if opener.id.is_none() {
-        violations.push(Violation::new(SPEC, "quem abre a campanha precisa ser identificado"));
+        violations.push(Violation::new(SPEC, "whoever opens the campaign must be identified"));
     }
     if spec.due_at <= review.now {
-        violations.push(Violation::new(SPEC, "o prazo precisa ser depois da abertura"));
+        violations.push(Violation::new(SPEC, "the deadline must be after the opening"));
     }
     if spec.keep_period_ms == 0 || review.now.checked_add(spec.keep_period_ms).is_none() {
         violations.push(Violation::new(
             SPEC,
-            "o período de renovação precisa ser maior que zero e caber na linha do tempo",
+            "the renewal period must be greater than zero and fit on the timeline",
         ));
     }
     if spec.reviewer_permission.trim().is_empty() {
         violations.push(Violation::new(
             SPEC,
-            "a campanha precisa declarar a permissão do revisor",
+            "the campaign must declare the reviewer permission",
         ));
     }
     if spec.default_action == DefaultAction::Escalate && spec.escalate_to.is_none() {
         violations.push(Violation::new(
             SPEC,
-            "a ação padrão escalar exige um revisor de escalonamento",
+            "the default action escalate needs an escalation reviewer",
         ));
     }
     violations
@@ -1538,13 +1541,13 @@ fn matches_rule(review: &Review<'_>, who: &Subject, rule: &ReviewerRule) -> bool
 fn common_violations(review: &Review<'_>, who: &Subject, campaign: &Campaign, item: &RecertItem) -> Vec<Violation> {
     let mut violations = Vec::new();
     let Some(id) = who.id.as_deref() else {
-        violations.push(Violation::new(REVIEWER, "quem decide o item precisa ser identificado"));
+        violations.push(Violation::new(REVIEWER, "whoever decides the item must be identified"));
         return violations;
     };
     if !holds(review, who, &campaign.reviewer_permission, &campaign.reviewer_resource) {
         violations.push(Violation::new(
             REVIEWER,
-            format!("falta a permissão {}", campaign.reviewer_permission),
+            format!("missing permission {}", campaign.reviewer_permission),
         ));
     }
     let own_role = item
@@ -1561,7 +1564,7 @@ fn common_violations(review: &Review<'_>, who: &Subject, campaign: &Campaign, it
         _ => false,
     };
     if item.holder.as_deref() == Some(id) || own_role || own_matcher {
-        violations.push(Violation::new(SELF_REVIEW, "ninguém revisa o próprio acesso"));
+        violations.push(Violation::new(SELF_REVIEW, "nobody reviews their own access"));
     }
     if let Some(clash) = clashes_of(review.engine, who, review.current, Some(review.now)).first() {
         violations.push(Violation::new(SEPARATION, clash.describe(id)));

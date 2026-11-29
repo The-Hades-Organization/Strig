@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(got.origin, "a");
         assert_eq!(at_a.recv().await.unwrap().origin, "a");
         let echo = tokio::time::timeout(Duration::from_millis(100), at_a.recv()).await;
-        assert!(echo.is_err(), "o eco do próprio nó não pode voltar");
+        assert!(echo.is_err(), "the node's own echo must not come back");
     }
 
     struct Flaky {

@@ -1,5 +1,5 @@
-//! Tamanho medido do registro de referência em cada nível de auditoria e a projeção por
-//! milhão de registros.
+//! Measured size of the reference record at each audit level, and the projection per
+//! million records.
 //!
 //! `cargo run -p strig --example audit_storage`
 
@@ -9,7 +9,7 @@ use strig::audit::reference_record;
 fn main() {
     println!(
         "{:<10} {:>12} {:>14} {:>16}",
-        "nível", "bytes/reg.", "por 1 milhão", "estimativa doc."
+        "level", "bytes/rec.", "per 1 million", "doc. estimate"
     );
     for level in AuditLevel::ALL {
         let measured = serde_json::to_vec(&reference_record(level)).expect("json").len() as u64 + 1;

@@ -312,11 +312,11 @@ impl Condition {
                 Value::Str(text) => match ctx.operand(right)? {
                     Value::Str(part) => Ok(text.contains(part.as_str())),
                     other => Err(ConditionError::TypeMismatch(format!(
-                        "contains: texto só contém texto, veio {other:?}"
+                        "contains: text only contains text, got {other:?}"
                     ))),
                 },
                 other => Err(ConditionError::TypeMismatch(format!(
-                    "contains: o lado esquerdo precisa ser texto ou lista, veio {other:?}"
+                    "contains: the left side must be text or a list, got {other:?}"
                 ))),
             },
             Condition::AnyIn { left, right } => {
@@ -332,7 +332,7 @@ impl Condition {
                     Value::Str(text) => parse_addr(&text)?,
                     other => {
                         return Err(ConditionError::TypeMismatch(format!(
-                            "ip_in: o endereço precisa ser texto, veio {other:?}"
+                            "ip_in: the address must be text, got {other:?}"
                         )));
                     }
                 };
@@ -342,7 +342,7 @@ impl Condition {
                         for value in &values {
                             let Value::Str(cidr) = value else {
                                 return Err(ConditionError::TypeMismatch(format!(
-                                    "ip_in: CIDR precisa ser texto, veio {value:?}"
+                                    "ip_in: a CIDR must be text, got {value:?}"
                                 )));
                             };
                             if Cidr::parse(cidr)?.contains(addr) {
@@ -352,7 +352,7 @@ impl Condition {
                         Ok(false)
                     }
                     other => Err(ConditionError::TypeMismatch(format!(
-                        "ip_in: o conjunto precisa ser CIDR ou lista de CIDRs, veio {other:?}"
+                        "ip_in: the set must be a CIDR or a list of CIDRs, got {other:?}"
                     ))),
                 }
             }
@@ -408,11 +408,11 @@ impl Condition {
 pub enum ConditionError {
     #[error("atributo ausente: {0}")]
     MissingAttribute(String),
-    #[error("caminho de atributo inválido: {0}")]
+    #[error("invalid attribute path: {0}")]
     BadPath(String),
-    #[error("tipos incompatíveis: {0}")]
+    #[error("incompatible types: {0}")]
     TypeMismatch(String),
-    #[error("função não registrada: {0}")]
+    #[error("unregistered function: {0}")]
     UnknownFunction(String),
     #[error("{0}")]
     Function(String),
@@ -425,11 +425,25 @@ pub struct EvalContext<'a> {
     pub subject: &'a Subject,
     pub resource: &'a Resource,
     pub env: &'a Attributes,
+    /// Parameters stored with a relationship tuple, read as `tuple.<name>`. Only the condition of a
+    /// tuple sees them; elsewhere the root `tuple` resolves to nothing.
+    pub tuple: Option<&'a Attributes>,
 }
 
 impl<'a> EvalContext<'a> {
     pub fn new(subject: &'a Subject, resource: &'a Resource, env: &'a Attributes) -> Self {
-        Self { subject, resource, env }
+        Self {
+            subject,
+            resource,
+            env,
+            tuple: None,
+        }
+    }
+
+    /// The same context with the parameters of a tuple, for `tuple.<name>`.
+    pub fn with_tuple(mut self, params: &'a Attributes) -> Self {
+        self.tuple = Some(params);
+        self
     }
 }
 
@@ -446,6 +460,7 @@ impl EvalContext<'_> {
             ("resource", "kind") => self.resource.primary().map(|a| Value::Str(a.kind.clone())),
             ("resource", _) => self.resource.attrs.get(name).cloned(),
             ("env", _) => self.env.get(name).cloned(),
+            ("tuple", _) => self.tuple.and_then(|params| params.get(name)).cloned(),
             _ => return Err(ConditionError::BadPath(path.to_string())),
         };
         Ok(value)
@@ -470,7 +485,7 @@ impl EvalContext<'_> {
         match (self.operand(left)?, self.operand(right)?) {
             (Value::Str(l), Value::Str(r)) => Ok(test(&l, &r)),
             (l, r) => Err(ConditionError::TypeMismatch(format!(
-                "{op}: {l:?} e {r:?} precisam ser texto"
+                "{op}: {l:?} and {r:?} must be text"
             ))),
         }
     }
@@ -479,7 +494,7 @@ impl EvalContext<'_> {
         match (self.operand(left)?, self.operand(right)?) {
             (Value::List(l), Value::List(r)) => Ok((l, r)),
             (l, r) => Err(ConditionError::TypeMismatch(format!(
-                "{op}: {l:?} e {r:?} precisam ser listas"
+                "{op}: {l:?} and {r:?} must be lists"
             ))),
         }
     }
@@ -494,19 +509,19 @@ impl EvalContext<'_> {
         let (l, r) = (self.operand(left)?, self.operand(right)?);
         l.compare(&r)
             .map(accept)
-            .ok_or_else(|| ConditionError::TypeMismatch(format!("{op}: {l:?} e {r:?} não se comparam")))
+            .ok_or_else(|| ConditionError::TypeMismatch(format!("{op}: {l:?} and {r:?} cannot be compared")))
     }
 }
 
 fn bad_value(what: &str, text: &str) -> ConditionError {
-    ConditionError::TypeMismatch(format!("{what} inválido: {text:?}"))
+    ConditionError::TypeMismatch(format!("invalid {what}: {text:?}"))
 }
 
 /// An address with an IPv4-mapped IPv6 form read as the IPv4 address it wraps.
 fn parse_addr(text: &str) -> Result<IpAddr, ConditionError> {
     text.parse::<IpAddr>()
         .map(|a| a.to_canonical())
-        .map_err(|_| bad_value("endereço IP", text))
+        .map_err(|_| bad_value("IP address", text))
 }
 
 /// A CIDR block, normalized so that IPv4 and its IPv4-mapped IPv6 spelling are the same block.
@@ -575,7 +590,7 @@ pub(crate) fn parse_clock(text: &str) -> Result<u32, ConditionError> {
         let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
         (h < 24 && m < 60).then_some(h * 60 + m)
     });
-    parsed.ok_or_else(|| bad_value("horário (use HH:MM)", text))
+    parsed.ok_or_else(|| bad_value("time (use HH:MM)", text))
 }
 
 /// Day of the week, 0 for Monday.
@@ -584,7 +599,7 @@ pub(crate) fn parse_weekday(text: &str) -> Result<u8, ConditionError> {
     DAYS.iter()
         .position(|d| *d == text)
         .and_then(|i| u8::try_from(i).ok())
-        .ok_or_else(|| bad_value("dia da semana (mon a sun)", text))
+        .ok_or_else(|| bad_value("weekday (mon to sun)", text))
 }
 
 const MS_PER_MINUTE: i64 = 60_000;
@@ -723,7 +738,7 @@ mod tests {
             [Value::Str(s), Value::Str(prefix)] => Ok(s.starts_with(prefix.as_str())),
             _ => Err(ConditionError::Function("starts_with(str, str)".to_string())),
         });
-        cond.evaluate(&EvalContext { subject, resource, env }, &registry)
+        cond.evaluate(&EvalContext::new(subject, resource, env), &registry)
     }
 
     #[test]
@@ -784,6 +799,7 @@ mod tests {
                 subject: &s,
                 resource: &r,
                 env: &Attributes::new(),
+                tuple: None,
             },
             &ConditionRegistry::new(),
         )
@@ -796,6 +812,7 @@ mod tests {
                 subject: &s,
                 resource: &r,
                 env: &Attributes::new(),
+                tuple: None,
             },
             &ConditionRegistry::new(),
             Some(now),

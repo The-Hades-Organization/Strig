@@ -1,5 +1,5 @@
-//! A linguagem de políticas no binding: a lógica comum aos dois alvos. Cada função devolve o JSON
-//! canônico da política ou um `DslFailure` com `code` estável e os diagnósticos posicionados.
+//! The policy language in the binding: the logic shared by both targets. Each function returns the
+//! canonical JSON of the policy or a `DslFailure` with a stable `code` and the positioned diagnostics.
 
 use std::collections::HashSet;
 
@@ -11,15 +11,15 @@ use strig::dsl::{
 
 use crate::BindingError;
 
-/// Nome usado nas posições quando o texto não diz de qual arquivo veio.
+/// Name used in positions when the text does not say which file it came from.
 const DEFAULT_FILE: &str = "<input>";
 
-/// Quantos diagnósticos um erro leva: o núcleo corta em 100 e acrescenta uma linha "and N more";
-/// o binding deixa passar essa linha e não mais que isso.
+/// How many diagnostics an error carries: the core cuts at 100 and appends an "and N more" line;
+/// the binding lets that line through and no more than that.
 const MAX_DIAGNOSTICS: usize = 100;
 
-/// Os códigos da linguagem, mais os do binding que ela reaproveita. `as_str` é o texto que chega
-/// ao JavaScript e não muda entre versões.
+/// The language codes, plus those of the binding that it reuses. `as_str` is the text that reaches
+/// JavaScript and does not change between versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DslCode {
     Parse,
@@ -27,12 +27,12 @@ pub enum DslCode {
     Conflict,
     Unrepresentable,
     Unsupported,
-    /// Só o módulo nativo lê arquivos.
+    /// Only the native module reads files.
     #[cfg(feature = "dsl-fs")]
     Io,
     Limit,
     DuplicateSource,
-    /// Um código do binding (`INVALID_ARGUMENT`, `INVALID_INPUT`, `INTERNAL`).
+    /// A binding code (`INVALID_ARGUMENT`, `INVALID_INPUT`, `INTERNAL`).
     Binding(&'static str),
 }
 
@@ -53,7 +53,7 @@ impl DslCode {
     }
 }
 
-/// Falha da linguagem: `code` estável (igual nos dois alvos), mensagem e diagnósticos.
+/// Language failure: stable `code` (the same in both targets), message and diagnostics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DslFailure {
     pub code: DslCode,
@@ -103,7 +103,7 @@ fn failure(code: DslCode, found: &Diagnostics) -> DslFailure {
     }
 }
 
-/// Um conflito entre fontes aponta os dois lados; qualquer outra falha da montagem é validação.
+/// A conflict between sources points at both sides; any other assembly failure is validation.
 fn project_code(found: &Diagnostics) -> DslCode {
     if found.iter().any(|d| d.related.is_some()) {
         DslCode::Conflict
@@ -127,24 +127,24 @@ fn unrepresentable(error: PrintError) -> DslFailure {
 fn language(value: &Value) -> DslResult<Language> {
     let name = value
         .as_str()
-        .ok_or_else(|| BindingError::invalid_argument("language", "esperado um texto"))?;
+        .ok_or_else(|| BindingError::invalid_argument("language", "expected a text"))?;
     name.parse().map_err(|()| {
-        BindingError::invalid_argument("language", format!("`{name}` não é blocks, rules nem actors")).into()
+        BindingError::invalid_argument("language", format!("`{name}` is not blocks, rules or actors")).into()
     })
 }
 
 fn string<'a>(what: &str, value: &'a Value) -> DslResult<&'a str> {
     value
         .as_str()
-        .ok_or_else(|| BindingError::invalid_argument(what, "esperado um texto").into())
+        .ok_or_else(|| BindingError::invalid_argument(what, "expected a text").into())
 }
 
 fn to_value(policy: &dsl::Policy) -> DslResult<Value> {
     serde_json::to_value(policy).map_err(|e| BindingError::new("INTERNAL", e.to_string()).into())
 }
 
-/// Lê um texto em qualquer um dos três tipos. A falha é `DSL_PARSE` quando a sintaxe não fecha e
-/// `DSL_VALIDATE` quando ela fecha e a política não vale.
+/// Reads a text in any of the three kinds. The failure is `DSL_PARSE` when the syntax does not close and
+/// `DSL_VALIDATE` when it closes and the policy is not valid.
 fn read(file: &str, text: &str) -> DslResult<dsl::Parsed> {
     dsl::parse(file, text).map_err(|found| {
         let syntax = Project::new().add_source(file, text).is_err();
@@ -178,7 +178,7 @@ pub fn convert(text: &Value, to: &Value) -> DslResult<String> {
     dsl::print(&parsed.policy, to).map_err(unrepresentable)
 }
 
-/// O nome do arquivo em `options.file`, ou o padrão.
+/// The file name in `options.file`, or the default.
 #[cfg(any(feature = "napi", feature = "wasm", feature = "dsl"))]
 fn file_option(options: Option<&Value>) -> DslResult<&str> {
     match options.and_then(|o| o.get("file")) {
@@ -187,38 +187,38 @@ fn file_option(options: Option<&Value>) -> DslResult<&str> {
     }
 }
 
-/// `format(text, { file? })`: reescreve o texto no layout canônico da sintaxe que ele declara.
+/// `format(text, { file? })`: rewrites the text in the canonical layout of the syntax it declares.
 #[cfg(any(feature = "napi", feature = "wasm", feature = "dsl"))]
 pub fn format(text: &Value, options: Option<&Value>) -> DslResult<String> {
     let parsed = read(file_option(options)?, string("text", text)?)?;
     dsl::print(&parsed.policy, parsed.language).map_err(unrepresentable)
 }
 
-/// `isFormatted(text, { file? })`: se o texto já está no layout canônico.
+/// `isFormatted(text, { file? })`: whether the text is already in the canonical layout.
 #[cfg(any(feature = "napi", feature = "wasm", feature = "dsl"))]
 pub fn is_formatted(text: &Value, options: Option<&Value>) -> DslResult<bool> {
     let formatted = format(text, options)?;
     Ok(string("text", text)? == formatted)
 }
 
-/// Junta `[{ path, text }]` numa política só.
+/// Joins `[{ path, text }]` into a single policy.
 pub fn load_project(sources: &Value) -> DslResult<Value> {
     let list = sources
         .as_array()
-        .ok_or_else(|| BindingError::invalid_argument("sources", "esperada uma lista de { path, text }"))?;
+        .ok_or_else(|| BindingError::invalid_argument("sources", "expected a list of { path, text }"))?;
     let mut project = Project::new();
     let mut seen: HashSet<&str> = HashSet::new();
     let mut bytes = 0usize;
     for item in list {
         let path = string("path", item.get("path").unwrap_or(&Value::Null))?;
         let text = string("text", item.get("text").unwrap_or(&Value::Null))?;
-        // O núcleo recusa nome repetido e estouro de limite com um diagnóstico só; o binding
-        // separa os dois casos da sintaxe antes de chamá-lo.
+        // The core refuses a repeated name and a limit overflow with a single diagnostic; the binding
+        // tells the two syntax cases apart before calling it.
         if !seen.insert(path) {
             return Err(refusal(
                 DslCode::DuplicateSource,
                 path,
-                format!("a fonte `{path}` já foi adicionada"),
+                format!("source `{path}` was already added"),
             ));
         }
         bytes = bytes.saturating_add(text.len());
@@ -227,7 +227,7 @@ pub fn load_project(sources: &Value) -> DslResult<Value> {
                 DslCode::Limit,
                 path,
                 format!(
-                    "limite do projeto: até {MAX_SOURCES} fontes, {MAX_SOURCE_BYTES} bytes cada e {MAX_PROJECT_BYTES} bytes no total"
+                    "project limit: up to {MAX_SOURCES} sources, {MAX_SOURCE_BYTES} bytes each and {MAX_PROJECT_BYTES} bytes in total"
                 ),
             ));
         }
@@ -249,11 +249,11 @@ fn refusal(code: DslCode, path: &str, message: String) -> DslFailure {
 
 fn build(project: &Project) -> DslResult<Value> {
     let built = project.build().map_err(|found| failure(project_code(&found), &found))?;
-    // A montagem segue a ordem das fontes; o JSON canônico não depende dela.
+    // Assembly follows the order of the sources; the canonical JSON does not depend on it.
     to_value(&built.policy.canonical())
 }
 
-/// `loadProjectDir(dir)`: só no módulo nativo, o wasm não tem IO.
+/// `loadProjectDir(dir)`: native module only, wasm has no IO.
 #[cfg(feature = "dsl-fs")]
 pub fn load_project_dir(dir: &Value) -> DslResult<Value> {
     use strig::dsl::fs::{FsError, read_dir};
@@ -273,8 +273,8 @@ pub fn load_project_dir(dir: &Value) -> DslResult<Value> {
     build(&project)
 }
 
-/// `runTests(policy, tests)`: roda os arquivos de teste (`TestFile`, objetos ou o texto JSON de cada
-/// um) contra a política, sem IO. Um `fixture` dado como caminho não é lido aqui: o caso vira erro.
+/// `runTests(policy, tests)`: runs the test files (`TestFile`, objects or the JSON text of each
+/// one) against the policy, without IO. A `fixture` given as a path is not read here: the case becomes an error.
 pub fn run_tests(policy: &Value, tests: &Value) -> DslResult<Value> {
     use strig::dsl::testing::{self, TestFile};
 
@@ -282,7 +282,7 @@ pub fn run_tests(policy: &Value, tests: &Value) -> DslResult<Value> {
     policy.validate().map_err(|found| failure(DslCode::Validate, &found))?;
     let list = tests
         .as_array()
-        .ok_or_else(|| BindingError::invalid_argument("tests", "esperada uma lista de arquivos de teste"))?;
+        .ok_or_else(|| BindingError::invalid_argument("tests", "expected a list of test files"))?;
     let mut files = Vec::with_capacity(list.len());
     for (at, item) in list.iter().enumerate() {
         let text = match item {
@@ -395,8 +395,8 @@ pub fn lint_policy(policy: &Value, options: Option<&Value>) -> DslResult<Value> 
         .map_err(|e| BindingError::new("INTERNAL", e.to_string()).into())
 }
 
-/// O resultado de uma chamada como o JavaScript o recebe: `{ ok: true, value }` ou
-/// `{ ok: false, code, message, diagnostics }`. `dsl.js` o abre e lança o `Error`.
+/// The result of a call as JavaScript receives it: `{ ok: true, value }` or
+/// `{ ok: false, code, message, diagnostics }`. `dsl.js` opens it and throws the `Error`.
 pub fn envelope<T: Into<Value>>(result: DslResult<T>) -> Value {
     match result {
         Ok(value) => json!({ "ok": true, "value": value.into() }),
@@ -411,7 +411,7 @@ mod tests {
     const BLOCKS: &str = "language blocks\n\ntarget_kinds = [org]\n\npermission org.read {\n  targets = [org]\n}\n";
 
     fn code<T: std::fmt::Debug>(result: DslResult<T>) -> &'static str {
-        result.expect_err("devia falhar").code.as_str()
+        result.expect_err("should have failed").code.as_str()
     }
 
     #[test]
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn envelope_shapes() {
         assert_eq!(envelope(Ok::<_, DslFailure>("x".to_string()))["ok"], true);
-        let out = envelope(compile(&json!("nada"), None));
+        let out = envelope(compile(&json!("nothing"), None));
         assert_eq!(out["ok"], false);
         assert_eq!(out["code"], "DSL_PARSE");
     }

@@ -1,10 +1,11 @@
-// Node e Bun: carrega o módulo nativo (N-API) e cai para o WebAssembly se ele não existir para a
-// plataforma. STRIG_BACKEND=native|wasm força um dos dois.
+// Node and Bun: loads the native module (N-API) and falls back to WebAssembly if it does not exist for the
+// platform. STRIG_BACKEND=native|wasm forces one of the two.
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { makeDsl, type DslBinding } from './dsl.js';
 import { installFastPaths } from './fast.js';
+import { withResolver } from './resolver.js';
 import { guardWasm } from './wasm-guard.js';
 import { guardText } from './well-formed.js';
 import type { Strig } from './index.js';
@@ -21,7 +22,7 @@ function wrap(raw: Binding, backend: 'native' | 'wasm'): Strig {
   const mod = guardText(raw);
   installFastPaths(mod);
   return {
-    Engine: mod.Engine,
+    Engine: withResolver(mod.Engine),
     Context: mod.Context,
     auditEstimate: mod.auditEstimate,
     verifyAuditChain: mod.verifyAuditChain,

@@ -70,7 +70,7 @@ for (const backend of ['native', 'wasm'] as const) {
     return { flow, store };
   };
 
-  await test(`${backend}: abrir gera um item por grant do escopo, manter certifica e revogar tira o grant`, async () => {
+  await test(`${backend}: opening produces one item per grant in scope, keeping certifies and revoking removes the grant`, async () => {
     const { flow, store } = await setup();
     const opened = await flow.open(spec('c1'), admin('bia'), [], current, { now: T0 });
     assert.ok(opened.ok && opened.campaign);
@@ -98,7 +98,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(report.open, 0);
   });
 
-  await test(`${backend}: revisor sem a permissão é recusado e a campanha fica como estava`, async () => {
+  await test(`${backend}: a reviewer without the permission is refused and the campaign stays as it was`, async () => {
     const { flow, store } = await setup();
     await flow.open(spec('c1'), admin('bia'), [], current, { now: T0 });
     const stranger = await flow.decide('c1', 'grant:ana-edit', { action: 'keep' }, { kind: 'user', id: 'zed' }, current, { now: T0 + 1 });
@@ -106,7 +106,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal((await store.get('c1'))?.revision, 0);
   });
 
-  await test(`${backend}: o revisor não revisa o próprio acesso`, async () => {
+  await test(`${backend}: the reviewer does not review their own access`, async () => {
     const { flow } = await setup();
     const own = [adminGrant, grant('bia-edit', 'bia')];
     await flow.open(spec('c1'), admin('opener'), [], own, { now: T0 });
@@ -114,7 +114,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(!self.ok && self.code === 'REFUSED');
   });
 
-  await test(`${backend}: delegar passa o item a quem tem a permissão`, async () => {
+  await test(`${backend}: delegating passes the item to someone who has the permission`, async () => {
     const { flow } = await setup();
     await flow.open(spec('c1'), admin('bia'), [], current, { now: T0 });
     const delegated = await flow.decide('c1', 'grant:ana-edit', { action: 'delegate', to: admin('dan') }, admin('bia'), current, {
@@ -128,7 +128,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal((await flow.report('c1')).delegated, 1);
   });
 
-  await test(`${backend}: no prazo a ação padrão expira o que ninguém revisou, e depois disso a campanha está fechada`, async () => {
+  await test(`${backend}: at the deadline the default action expires what nobody reviewed, and after that the campaign is closed`, async () => {
     const { flow, store } = await setup();
     await flow.open(spec('c1'), admin('bia'), [], current, { now: T0 });
     await flow.decide('c1', 'grant:ana-edit', { action: 'keep' }, admin('bia'), current, { now: T0 + 1 });
@@ -153,7 +153,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(!again.ok && again.code === 'CLOSED');
   });
 
-  await test(`${backend}: cada passo é auditado em cadeia`, async () => {
+  await test(`${backend}: each step is audited in a chain`, async () => {
     const { flow } = await setup();
     const opened = await flow.open(spec('c1'), admin('bia'), [], current, { now: T0 });
     const kept = await flow.decide('c1', 'grant:ana-edit', { action: 'keep' }, admin('bia'), current, { now: T0 + 1 });
@@ -161,7 +161,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(kept.audits[0]?.prevHash, opened.audits.at(-1)?.hash);
   });
 
-  await test(`${backend}: o store JSON guarda a campanha e recusa escrita velha`, async (dir) => {
+  await test(`${backend}: the JSON store keeps the campaign and refuses a stale write`, async (dir) => {
     const { Engine } = await load({ backend });
     const file = await openJsonStore({ path: join(dir, 'store.json'), createIfMissing: true });
     const flow = new Recertifications(new Engine(SPEC), file.recertStore, { invariants });

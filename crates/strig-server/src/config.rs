@@ -44,6 +44,9 @@ pub struct ServerConfig {
     /// (each wait re-reads the source). A request past the cap, with data still behind, is answered
     /// 503 `overloaded` at once. A request that finds the data already there never counts.
     pub max_revision_waiters: usize,
+    /// Most contextual tuples one request (one check of a batch, included) may carry. Past it the
+    /// answer is 400 `invalid_request`.
+    pub max_contextual_tuples: usize,
 }
 
 impl ServerConfig {
@@ -59,6 +62,8 @@ impl ServerConfig {
     pub const DEFAULT_MAX_DECISIONS: usize = 100_000;
     /// Default of [`ServerConfig::max_revision_waiters`].
     pub const DEFAULT_MAX_REVISION_WAITERS: usize = 64;
+    /// Default of [`ServerConfig::max_contextual_tuples`].
+    pub const DEFAULT_MAX_CONTEXTUAL_TUPLES: usize = 100;
 
     #[must_use]
     pub fn with_max_body_bytes(mut self, bytes: usize) -> Self {
@@ -116,6 +121,20 @@ impl ServerConfig {
         self
     }
 
+    #[must_use]
+    pub fn with_max_contextual_tuples(mut self, tuples: usize) -> Self {
+        self.max_contextual_tuples = tuples;
+        self
+    }
+
+    /// Refuses a request that carries more contextual tuples than the limit.
+    pub(crate) fn ensure_contextual(&self, tuples: &[strig::Tuple]) -> Result<(), ApiError> {
+        if tuples.len() > self.max_contextual_tuples {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        Ok(())
+    }
+
     /// The deadline of a request: the header when it has one, the default otherwise, never more
     /// than the ceiling.
     pub(crate) fn timeout_for(&self, headers: &HeaderMap) -> Result<Duration, ApiError> {
@@ -147,6 +166,7 @@ impl Default for ServerConfig {
             // One slot per core: the work is CPU-bound, more only adds queueing.
             max_concurrent_work: std::thread::available_parallelism().map_or(2, std::num::NonZero::get),
             max_revision_waiters: Self::DEFAULT_MAX_REVISION_WAITERS,
+            max_contextual_tuples: Self::DEFAULT_MAX_CONTEXTUAL_TUPLES,
         }
     }
 }

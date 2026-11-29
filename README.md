@@ -17,7 +17,7 @@ Strig is an authorization library for Rust, Node, Bun, the browser, Python, Go a
 
 The core does no IO, needs no async runtime and compiles to WebAssembly. Real time, transports and the JavaScript bindings are separate, optional crates.
 
-[Documentation](https://strig.vercel.app/docs) · [Playground](https://strig-playground.vercel.app) · [API on docs.rs](https://docs.rs/strig) · [Changelog](CHANGELOG.md)
+[Documentation](https://strig.vercel.app/docs) · [Playground](https://strig-playground.vercel.app) · [API on docs.rs](https://docs.rs/strig) · [Changelog](CHANGELOG.md) · [For AI agents](https://strig.vercel.app/docs/for-ai-agents) · [AGENTS.md](AGENTS.md)
 
 > [!NOTE]
 > Strig is at 1.0: the public API is frozen, so from here only a major version breaks it, and CI checks the Rust API (`cargo semver-checks`), the `.d.ts` and `.pyi` snapshots, the policy JSON, the audit format and the wire protocol against frozen fixtures. Versions before 1.0 could change the API between minor versions. Versions up to 0.5.0 were published as Themis. The [versioning and deprecation policy](docs/versioning.md) says what counts as public API and what breaks it, [migration.md](docs/migration.md) shows what to change when you upgrade, and [benchmarks](docs/benchmarks.md) has the numbers.
@@ -85,11 +85,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 ```text
-Deny Grant { grant_id: "g2", permission: "document.invoice.export", rank: 1, strategy: "most_specific" }
-Allow Grant { grant_id: "g1", permission: "document.export", rank: 3, strategy: "most_specific" }
+Deny Grant { grant_id: "g2", permission: "document.invoice.export", rank: 1, strategy: "deny_overrides" }
+Allow Grant { grant_id: "g1", permission: "document.export", rank: 3, strategy: "deny_overrides" }
 ```
 
-Dave may export documents anywhere in `acme` (`g1`), but not invoices: `g2` sits on `doc_type:invoice`, one step from the document (`rank: 1`), while `g1` sits on `org:acme`, three steps away (`rank: 3`). The rank counts steps from the resource itself (rank 0), and the default strategy lets the lowest rank decide.
+Dave may export documents anywhere in `acme` (`g1`), but not invoices: `g2` sits on `doc_type:invoice`, one step from the document (`rank: 1`), while `g1` sits on `org:acme`, three steps away (`rank: 3`). The rank counts steps from the resource itself (rank 0), and `MostSpecific` lets the lowest rank decide (the default, `DenyOverrides`, lets any applicable `deny` win whatever its rank).
 
 The same engine runs in Node, Bun and the browser; see [JavaScript](#javascript-node-bun-and-the-browser).
 
@@ -157,8 +157,8 @@ A condition or relation that cannot be evaluated (missing attribute, engine with
 
 | Strategy | Rule |
 |---|---|
-| `MostSpecific` (default) | The most specific step with any grant decides; on that step, `deny` wins. |
-| `DenyOverrides` | Any `deny` wins. |
+| `DenyOverrides` (default) | Any applicable `deny` wins, at any step. A `deny` on the organization cannot be reopened by an `allow` on a project. |
+| `MostSpecific` | The most specific step with any grant decides; on that step, `deny` wins. A narrower `allow` overrides a broader `deny`. Opt in with `EngineBuilder::strategy(MostSpecific)`, `strategy most_specific` in the DSL, `"strategy": "most_specific"` in a JSON spec. `strig lint` warns when a `deny` is overridden this way (`L010`). |
 | `PermitOverrides` | Any `allow` wins. |
 | `FirstApplicable` | The first grant in source order decides. |
 
@@ -198,6 +198,22 @@ Office hours are local, so `time_between` and `weekday_in` take an optional IANA
 Store `object#relation@subject` tuples in a `TupleStore` and describe each type in a `RelationSchema` with `This`, `Computed`, `TupleToUserset`, `Union`, `Intersection` and `Exclusion`. `user:*` stands for every user.
 
 A grant with `SubjectMatcher::relation("editor")` applies to whoever holds `editor` on the step its target matched. The search stops at `max_relation_depth` (32 by default) and cuts cycles. Each `(object, relation)` is evaluated once per check, and a check that needs more than `max_relation_nodes` nodes (10000 by default, `EngineBuilder::max_relation_nodes`) is not decided: the grant does not apply, as when the depth is exceeded.
+
+**Conditions and expiry on tuples.** A tuple can carry a condition and an expiry, as a SpiceDB caveat or an OpenFGA condition does: `Tuple::new(...).when(condition).with_param("min", 2).expires_at(ms)`. The condition is the same language as a grant's, and reads the values stored with the tuple as `tuple.<name>` next to `subject.`, `resource.` and `env.` of the request. A tuple whose condition is false, whose condition cannot be evaluated (a missing attribute, no `env`) or whose expiry has passed (`expires_at` is exclusive, in milliseconds; no decision instant is not "never expires") is not in force: it opens nothing, and under an `Exclusion` the question is not decided, so access is denied. A tuple is its `(object, relation, subject)`: writing it again replaces its condition and expiry. A tuple without either behaves as before, and nothing in the JSON of an existing tuple changes (`condition`, `params` and `expiresAt` are optional fields, omitted when empty). `explain` lists the tuple that was not in force and why in the decision's warnings. The policy language reads `doc:d2#viewer@user:ana with min = 2 when subject.clearance >= tuple.min until 2026-12-31`, and Postgres keeps them in the `caveat` and `expires_at` columns of the tuples table (migration 6).
+
+**Contextual tuples.** Tuples that hold for one request only, as OpenFGA's [contextual tuples](https://openfga.dev/docs/interacting/contextual-tuples) do: a fact the caller knows now (the document is in the folder the user is looking at, the user is on a team through a session) and that is not worth writing to the store. `Context::with_contextual_tuples(&tuples)` makes `decide`, `check_for`, `explain` and `why_not` see them, and `QueryContext::with_contextual_tuples(&tuples)` does the same for `list`, `who_can`, `who_can_on` and `access_of`. They are never written to a `TupleStore`, never audited as stored data and never seen by another call: the value lives in the context you build for the request. A contextual tuple with the identity of a stored one (`(object, relation, subject)`) replaces it, condition and expiry included; among contextual tuples with one identity the last wins. Their conditions and expiry are evaluated like any tuple's. Because a contextual tuple replaces the stored one, a ban included, contextual tuples must come from your application's code and never from an end user's input.
+
+In the other languages the request carries them: a `contextualTuples` array on `check`, `decide`, `explain`, `whyNot`, `checkMany` and the other request calls, and a `contextualTuples` key in the `options` of `list`. `whoCan`, `whoCanOn`, `accessOf` and `checkFor` take an optional last argument `options`, `{ contextualTuples?: Tuple[] }`. Go has `WithContextualTuples`.
+
+```js
+engine.check(ctx, {
+  subject: ana,
+  permission: 'project.view',
+  resource: scopeFromString('project:p1'),
+  contextualTuples: [{ object: { kind: 'project', id: 'p1' }, relation: 'viewer', subject: { object: { kind: 'user', id: 'ana' } } }],
+}); // true here, and false on the next call that leaves the field out
+engine.whoCan(ctx, 'project.view', undefined, { contextualTuples });
+```
 
 ## Governance
 
@@ -774,7 +790,7 @@ let tuples = store.tuples(); // TupleStore + TupleIndex
 let _follower = store.follow(hub.subscribe(), move || connect(&url), Duration::from_secs(1));
 ```
 
-- **Why a snapshot.** The core does no IO and `GrantSource` is synchronous, so `PgStore::load` reads the tables and the engine is served from memory. The snapshot reloads when the transport delivers a `Change` (grants, tuples or resync; a lagging receiver reloads everything). A store only exists loaded, so the engine never decides over an empty set that is missing a deny. If a reload fails the previous snapshot stays and `is_stale()` turns true: put it in your readiness probe. The snapshot holds every grant and tuple, so size it for that; for very large tuple sets keep answering `TupleStore` from your own indexed query.
+- **Why a snapshot.** The core does no IO and `GrantSource` is synchronous, so `PgStore::load` reads the tables and the engine is served from memory. A `Change` that names what changed (a grant by `id`, as `commit_mutation` does, or a tuple with `Change::for_tuple`) updates the snapshot with that one row, in well under a millisecond, whatever the size of the table; a `Resync`, a lagging receiver and a notice that names nothing reload the part they concern in full, as the recovery path. A notice carries no data, so one that arrives late or twice applies what the table holds now, and `PgStore::revision()` only moves forward; an apply that fails leaves the snapshot as it was. `PgStore::follow` does this for you. A store only exists loaded, so the engine never decides over an empty set that is missing a deny. If a reload fails the previous snapshot stays and `is_stale()` turns true: put it in your readiness probe. The snapshot holds every grant and tuple, so size it for that; about 600 bytes per grant and per tuple, 3 s of load per million of each, and 2.5 times that while a full reload runs (see `docs/benchmarks.md`). A `TupleStore` that cannot answer (a backend that loads on demand and whose query failed) returns the error from `try_visit`, and the check is denied instead of reading the gap as "no tuples".
 - **Writing.** `put_grant`, `delete_grant`, `put_tuple`, `delete_tuple`, `assign_role` and `revoke_role` take a client or a transaction. `commit_mutation(&tx, channel, &mutation)` writes what a `Mutation` changes and sends its `NOTIFY` in the same transaction, so the notice goes out if, and only if, the change commits. Call `lock_governance(&tx)` first and read `all_grants(&tx)` inside the transaction, so two instances never judge a change against the same stale set.
 - **Governance end to end.** Read the grants and the actor (`tables.subject(&tx, "user", id)` builds the `Subject` with its stored roles), run `Governance::apply`, then `commit_mutation` and commit. Other instances reload on the notice.
 - **Roles.** `strig_roles` keeps the assignments per subject (role, optional scope, optional window). A subject read from it carries the `authenticated` principal when its kind is `user`.
@@ -797,6 +813,8 @@ axum::serve(listener, router).await?;
 The router serves `POST /v1/check`, `/v1/check/batch`, `/v1/list`, `/v1/who` and `/v1/access`, plus `GET /health/live` and `/health/ready`. Grants come from a `DecisionSource`; `MemorySource` holds a `Snapshot` you can `replace`. Decisions use the server's clock. The full contract is in [`crates/strig-server/API.md`](crates/strig-server/API.md).
 
 > **The server does not authenticate and has no rate limit.** `/v1/list`, `/v1/who` and `/v1/access` tell whoever reaches the port who can do what. Bind it to a private interface (the example uses `127.0.0.1`) and put it behind a gateway or a service mesh that authenticates the caller and limits the rate, as [`API.md`](crates/strig-server/API.md) describes.
+
+**Contextual tuples on the server.** `check` (each check of a batch too), `list`, `who` and `access` take an optional `contextualTuples` array: relation tuples, with their condition and expiry, that hold for that request only. A contextual tuple with the identity of a stored one replaces it, and among contextual tuples with one identity the last wins; none is ever written to the store or seen by another request. They must come from your application's code, never from an end user's input, because one that replaces a stored tuple can lift a ban. `ServerConfig::with_max_contextual_tuples` (`limits.max_contextual_tuples` in the binary, default 100) caps them per request; past it the answer is `400 invalid_request`. The AuthZEN routes do not take them. See [`docs/server.md`](docs/server.md).
 
 The client fails closed. Only a `200` counts as an answer: a timeout, a refused connection, a `503` or an unreadable body becomes `ClientDecision::Denied` with the reason, and a circuit breaker stops calling a server that keeps failing.
 
@@ -841,6 +859,34 @@ service.serve(TcpListener::bind("127.0.0.1:9191").await?, shutdown).await?;
 ```
 
 Hardening of the mapping: a path segment with a `;` (a path parameter, raw or encoded, `..;` included) matches no route by default, because some upstreams (Tomcat, Spring) drop it and would serve another path; `with_path_params(PathParams::Strip)` strips it as they do, and `..;x` stays a dot segment. Literals match exactly; `with_case_insensitive_paths(true)` is for an upstream that ignores case. Roles can come from the filter metadata with `with_roles_metadata("envoy.filters.http.jwt_authn", ["payload", "roles"])` (a list of strings or one string): then the roles header is never read and a missing claim means no roles. If you use the roles header, remove `x-user` and `x-roles` from the request before the JWT filter (some Envoy versions append to a header instead of replacing it). The decision server also caps the requests that wait for a `min_revision` (`ServerConfig::with_max_revision_waiters`, default 64): past it, with the data still behind, the answer is `503 overloaded` at once. `Client::check_at_least` and `check_batch_at_least` deny an answer whose `revision` does not prove the one required.
+
+## Running the server
+
+You do not have to write a `main` to run the decision server. `strig-server` is a binary with a TOML configuration, an authenticated write API, `/healthz`, `/readyz` and `/metrics`, policy reload and graceful shutdown, shipped as a container image and a Helm chart (both **experimental**, see [docs/versioning.md](docs/versioning.md)).
+
+```sh
+cargo build --release -p strig-serverd   # target/release/strig-server
+strig-server --config strig.toml --check # validates the file and the policy, reports every problem
+strig-server --config strig.toml
+```
+
+```toml
+[policy]
+dir = "/etc/strig/policy"          # a .strig file, a JSON spec, or a directory; watched for changes
+
+[store]
+kind = "postgres"                  # "memory" | "postgres" | "redis"; the URL is STRIG_DATABASE_URL
+
+[auth]
+decide = "api_key"                 # no mode, no start; "none" needs allow_unauthenticated = true
+
+[[auth.keys]]
+id = "app"
+secret_env = "STRIG_DECIDE_KEY"
+scopes = ["decide"]
+```
+
+Authentication is closed by default and per route group (decision, write, metrics): pre-shared keys or OIDC/JWT with a cached JWKS. The write API (`/admin/v1`) is separate, off by default, judged by the governance rules and audited. A new policy from a directory, a git repository or an S3 object is validated before it replaces the old one; an invalid one keeps the previous policy and shows in `strig_policy_last_reload_ok`. The image is `ghcr.io/the-hades-organization/strig-server` (`linux/amd64` and `linux/arm64`, distroless, non-root; a `-git` tag adds `git` for the git source), and the chart is `deploy/helm/strig-server`. The runbook, with the full configuration schema, is [docs/server.md](docs/server.md).
 
 ## Observability
 
@@ -991,6 +1037,36 @@ engine.apply({ actor, current, mutation, invariants: [{ kind: 'custom', name: 'e
 - **Callbacks are synchronous.** A promise is not awaited; it is a wrong answer and denies like a throw.
 - **No re-entry.** A callback that calls the engine, or changes another `Context`, gets `REENTRANT_CALL`; changing the `Context` under decision is refused by the runtime. Read what you need before the call and keep it in the closure.
 - A custom override is opaque to listings (`list`), like any override that does not describe its reach: the resources it might decide on stay as residue, never as allowed.
+
+### Resolving the resource path and the subject roles in the engine
+
+A request has to say where the resource sits (`resource.path`) and which roles the subject holds (`subject.roles`). Instead of building both on every call, register how to get them once, in `hooks.resolver`; `check`, `checkMany`, `decide`, `explain` and `list` (and their `*Async` twins) fill in what the request leaves out. It works the same on the native and the Wasm backend, and it is optional.
+
+```ts
+const engine = new Engine(spec, {
+  resolver: {
+    // `{ kind: 'document', id: 'd1' }` -> the whole path, most specific first, starting at that same step.
+    resourcePath: (resource) => paths.get(resource), // sync, or async with the *Async methods
+    // `{ kind: 'user', id: 'ana' }` -> role names or full assignments.
+    subjectRoles: (subject) => roles.get(subject.id),
+    timeoutMs: 2000, // longest wait of an async resolver (5000 by default)
+    unknown: 'warn', // 'warn' (default), 'error' or 'ignore': see below
+    onWarning: ({ kind, name }) => log.warn(`not in the catalog: ${kind} ${name}`),
+  },
+});
+
+await engine.checkAsync(context, {
+  subject: { kind: 'user', id: 'ana' },            // no `roles`: asked of subjectRoles
+  permission: 'document.view',
+  resource: { path: [{ kind: 'document', id: 'd1' }] }, // one step: asked of resourcePath
+});
+```
+
+- A request that carries the data is judged as before: a `resource.path` of more than one step, or a `subject.roles` array (even an empty one), is never replaced.
+- A resolver that throws, answers with the wrong shape, returns a path that does not start at the resource or, in an `*Async` call, does not answer within `timeoutMs`, denies. `check` and `checkMany` give `false`, `decide` gives a `deny` with the warning `resolver_failed`, and the calls that cannot say no (`explain`, `list`, `whyNot`, ...) throw `RESOLVER_FAILED`. A synchronous call does not wait for a Promise: use the `*Async` methods with async resolvers.
+- Each resolver runs once per distinct subject and resource in a `checkMany`.
+- A resource kind, a role or a permission that the catalog does not declare is reported once to `onWarning` (or `console.warn`); with `unknown: 'error'` the call throws `UNKNOWN_CATALOG_ENTRY`. Roles are compared only when the spec declares some.
+- `Exclusive` and `apply` call the engine directly and do not use the resolver.
 
 ### Real time on a JS backend
 
@@ -1459,7 +1535,7 @@ holds, an unused role, a redundant `implied_by`, a condition that is always fals
 
 ```sh
 strig diff main/policies policies --fail-on allow     # exit 1 if any access widened
-strig lint policies/ --json                           # codes L001..L009, severity, position, hint
+strig lint policies/ --json                           # codes L001..L010, severity, position, hint
 ```
 
 ```js
@@ -1543,7 +1619,7 @@ It writes `<dir>/policy.strig` and prints what was converted, what was converted
 
 **Casbin.** ACL, RBAC (`g = _, _`, and domains with `g = _, _, _`), RBAC with `keyMatch` on the resource, and ABAC over attributes are read. A `p` line becomes grants, a `g` line a role assignment or an edge of the role graph, and the policy effect picks the strategy (`some(where (p.eft == allow))` is `most_specific`, with a `deny` line dropped and reported; `!some(where (p.eft == deny))`, allow-and-deny and `priority(p.eft)` become `deny_overrides` or `first_applicable`). A model that does not constrain the action (ABAC) needs `--action <name>`. `keyMatch` becomes a `starts_with` condition and `regexMatch` is read only over alternations of literals, expanded over the actions the policy names. A matcher with no faithful translation (`keyMatch2`, `globMatch`, arithmetic, `!=` between request and policy) is an error with the file, line and column and the reason, never an approximation that allows more.
 
-**OpenFGA.** The DSL and the JSON of the model are read, and the tuples as JSON, CSV, YAML or one per line. Types and relations become a `RelationSchema` (`This`, `Computed`, `TupleToUserset`, `Union`, `Intersection`, `Exclusion`), tuples go to the `TupleStore`, and each relation gets a permission and a grant. Conditions (CEL) are not translated: a model or a tuple that uses one is an error that points at it.
+**OpenFGA.** The DSL and the JSON of the model are read, and the tuples as JSON, CSV, YAML or one per line. Types and relations become a `RelationSchema` (`This`, `Computed`, `TupleToUserset`, `Union`, `Intersection`, `Exclusion`), tuples go to the `TupleStore`, and each relation gets a permission and a grant. Conditions are translated from a subset of CEL (comparisons, `in` over a list, `&&`, `||`, `!`, parentheses and literals) into a tuple condition: a parameter the tuple's `context` sets is stored with the tuple (`tuple.<name>`), any other is read from the request (`env.<name>`). A tuple written again with the same user, relation and object keeps the last one. Anything else in CEL (method calls, arithmetic, timestamps, maps) is an error that points at it.
 
 Each fixture under `crates/strig/tests/fixtures/import/` holds a model, a policy and a table of requests with the answers the source library gives (from its documentation); the tests decide the same requests with the imported policy, in the three syntaxes, and compare.
 
@@ -1558,7 +1634,7 @@ strig-inspect explain --scenario crates/strig-inspect/examples/scenario.json \
 
 ```text
 DENIED — ben asks document.view on document:secret → project:roadmap → org:acme → global
-reason: grant no-secret (document.view, step 0) chosen by strategy most_specific
+reason: grant no-secret (document.view, step 0) chosen by strategy deny_overrides
 permissions that grant: document.view, project.view
 effective roles: member
 override resource_owner: abstained

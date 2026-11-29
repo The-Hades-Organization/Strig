@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -15,10 +16,10 @@ use crate::field::{FieldExplanation, FieldSet, FieldVerdict};
 use crate::grant::{Effect, Grant, GrantIndex, GrantSource, SubjectMatcher};
 use crate::overrides::Override;
 use crate::rbac::RoleGraph;
-use crate::rebac::{RelationSchema, TupleStore};
+use crate::rebac::{CaveatContext, Layered, RelationSchema, Tuple, TupleStore};
 use crate::resource::{Anchor, Resource};
 use crate::separation::SeparationRule;
-use crate::strategy::{Candidate, MostSpecific, Strategy};
+use crate::strategy::{Candidate, DenyOverrides, Strategy};
 use crate::subject::Subject;
 use crate::validity::ValidityError;
 
@@ -52,6 +53,8 @@ const OTHER_FIELD: &str = "\0other";
 pub struct Context<'a> {
     pub grants: &'a dyn GrantSource,
     pub tuples: Option<&'a dyn TupleStore>,
+    /// Tuples that hold for this decision only (see [`Context::with_contextual_tuples`]).
+    pub contextual: &'a [Tuple],
     pub env: &'a Attributes,
     /// Instant of the decision, in milliseconds since the Unix epoch. It decides which validity
     /// windows are open (see [`crate::validity`]). `None` fails closed.
@@ -63,6 +66,7 @@ impl<'a> Context<'a> {
         Self {
             grants,
             tuples: None,
+            contextual: &[],
             env: &EMPTY_ENV,
             now: None,
         }
@@ -70,6 +74,22 @@ impl<'a> Context<'a> {
 
     pub fn with_tuples(mut self, tuples: &'a dyn TupleStore) -> Self {
         self.tuples = Some(tuples);
+        self
+    }
+
+    /// Adds relation tuples that hold for this decision only, on top of the stored ones: the
+    /// caller knows a fact the store does not (the request came through this group, the document
+    /// is being shared right now). They are read by `check`, `decide`, `explain` and `why_not`
+    /// exactly like stored tuples, conditions and expiry included, and are never written anywhere.
+    ///
+    /// A contextual tuple with the same identity (object, relation, subject) as a stored one
+    /// replaces it, caveat included; among contextual tuples with the same identity the last wins.
+    /// Without a [`RelationSchema`] in the engine they have no effect.
+    ///
+    /// Because a contextual tuple replaces the stored one, a ban included, contextual tuples must
+    /// come from the application's code and never from an end user's input.
+    pub fn with_contextual_tuples(mut self, tuples: &'a [Tuple]) -> Self {
+        self.contextual = tuples;
         self
     }
 
@@ -94,32 +114,32 @@ impl<'a> Context<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum EngineError {
-    #[error("exceção de override cita permissão fora do catálogo: {0}")]
+    #[error("override exception names a permission outside the catalog: {0}")]
     UnknownPermission(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum GrantError {
-    #[error("grant sem id")]
+    #[error("grant without an id")]
     EmptyId,
-    #[error("permissão desconhecida: {0}")]
+    #[error("unknown permission: {0}")]
     UnknownPermission(String),
-    #[error("tipo de alvo não registrado: {0}")]
+    #[error("unregistered target kind: {0}")]
     UnknownTargetKind(String),
-    #[error("a permissão {permission} não aceita alvo {target}")]
+    #[error("permission {permission} does not accept target {target}")]
     TargetNotAllowed { permission: String, target: String },
-    #[error("a permissão {0} vale só por override e não pode ser citada em grant")]
+    #[error("permission {0} applies only through an override and cannot be named in a grant")]
     OverrideOnly(String),
-    #[error("grant por relação exige RelationSchema no motor")]
+    #[error("a relation grant needs a RelationSchema in the engine")]
     RelationsDisabled,
-    #[error("condição chama função não registrada: {0}")]
+    #[error("condition calls an unregistered function: {0}")]
     UnknownFunction(String),
-    #[error("janela de validade inválida: {0}")]
+    #[error("invalid validity window: {0}")]
     InvalidWindow(#[from] ValidityError),
-    #[error("campo inválido '{0}': use segmentos [A-Za-z_][A-Za-z0-9_]* separados por ponto")]
+    #[error("invalid field '{0}': use dot-separated segments of [A-Za-z_][A-Za-z0-9_]*")]
     InvalidField(String),
-    #[error("a permissão {permission} não declara o campo {field}")]
+    #[error("permission {permission} does not declare the field {field}")]
     UnknownField { permission: String, field: String },
 }
 
@@ -243,7 +263,7 @@ impl Engine {
                 roles: RoleGraph::default(),
                 relations: None,
                 conditions: ConditionRegistry::default(),
-                strategy: Arc::new(MostSpecific),
+                strategy: Arc::new(DenyOverrides),
                 overrides: separation,
                 max_relation_depth: DEFAULT_MAX_RELATION_DEPTH,
                 max_relation_nodes: crate::rebac::DEFAULT_MAX_NODES,
@@ -685,6 +705,7 @@ impl Engine {
             subject: request.subject,
             resource: request.resource,
             env: ctx.env,
+            tuple: None,
         };
         let tracing = recorder.is_some();
         let mut out = Vec::new();
@@ -763,9 +784,17 @@ impl Engine {
         };
         let fail_safe = grant.effect == Effect::Deny;
         let mut problem = None;
-        match self.subject_matches(ctx, request.subject, roles, &grant.subject, anchor) {
+        let lapsed = RefCell::new(Vec::new());
+        match self.subject_matches(ctx, request, roles, &grant.subject, anchor, &lapsed) {
             Ok(true) => {}
             Ok(false) => {
+                // A tuple that was in the way and was not in force is part of the answer.
+                warnings.extend(
+                    lapsed
+                        .into_inner()
+                        .into_iter()
+                        .map(|note| format!("grant {}: {note}", grant.id)),
+                );
                 judged.verdict = Verdict::SubjectMismatch;
                 return judged;
             }
@@ -809,11 +838,13 @@ impl Engine {
     fn subject_matches(
         &self,
         ctx: &Context<'_>,
-        subject: &Subject,
+        request: &Request<'_>,
         roles: &BTreeSet<String>,
         matcher: &SubjectMatcher,
         anchor: &Anchor,
+        lapsed: &RefCell<Vec<String>>,
     ) -> Result<bool, String> {
+        let subject = request.subject;
         match matcher {
             SubjectMatcher::User { id } => Ok(subject.id.as_deref() == Some(id.as_str())),
             SubjectMatcher::Role { id } => Ok(roles.contains(id)),
@@ -821,18 +852,26 @@ impl Engine {
             SubjectMatcher::Any => Ok(true),
             SubjectMatcher::Relation { relation } => {
                 let schema = self.relations.as_ref().ok_or("ReBAC desligado no motor")?;
-                let store = ctx.tuples.ok_or("contexto sem TupleStore")?;
+                let layered = Layered::new(ctx.tuples, ctx.contextual).ok_or("context without a TupleStore")?;
+                let store: &dyn TupleStore = &layered;
                 let (Some(object), Some(who)) = (anchor.object_ref(), subject.object_ref()) else {
                     return Ok(false);
                 };
+                let caveats = CaveatContext::new(&self.conditions)
+                    .with_subject(request.subject)
+                    .with_resource(request.resource)
+                    .with_env(ctx.env)
+                    .with_notes(lapsed)
+                    .at(ctx.now);
                 schema
-                    .check_bounded(
+                    .check_with(
                         store,
                         &object,
                         relation,
                         &who,
                         self.max_relation_depth,
                         self.max_relation_nodes,
+                        &caveats,
                     )
                     .map_err(|e| e.to_string())
             }

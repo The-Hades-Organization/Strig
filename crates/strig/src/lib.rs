@@ -10,8 +10,9 @@
 //!   subject of a grant ([`SubjectMatcher::Relation`]).
 //!
 //! A decision goes through three stages: overrides ([`Override`]), collection of the applicable
-//! grants and combination by a [`Strategy`]. The default strategy ([`MostSpecific`]) lets the most
-//! specific target decide and, within it, `deny` beats `allow`.
+//! grants and combination by a [`Strategy`]. The default strategy ([`DenyOverrides`]) lets any applicable
+//! `deny` win, at any target. [`MostSpecific`] lets the most specific target decide instead and,
+//! within it, `deny` beats `allow`.
 //!
 //! Grant changes and role assignments go through [`Governance`], which applies invariants
 //! (no self-management, no leaving a scope without an administrator, prohibitions) before the
@@ -122,7 +123,10 @@ pub use query::{
     WhoCan, WhoCanEntry, WhoCanExcept,
 };
 pub use rbac::{RbacError, RoleGraph};
-pub use rebac::{InMemoryTuples, RebacError, RelationSchema, Rewrite, Tuple, TupleIndex, TupleStore, TupleSubject};
+pub use rebac::{
+    CaveatContext, InMemoryTuples, RebacError, RelationSchema, Rewrite, Standing, Tuple, TupleCaveat, TupleIndex,
+    TupleStore, TupleStoreError, TupleSubject,
+};
 pub use recert::{
     Campaign, CampaignReport, CampaignSpec, CampaignStatus, Closed, Decided, DefaultAction, Delegation, ItemState,
     MemoryRecertStore, RecertDecision, RecertError, RecertItem, RecertScope, RecertStore, RecertTarget,

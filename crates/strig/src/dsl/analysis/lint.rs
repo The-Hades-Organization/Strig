@@ -63,11 +63,14 @@ pub enum LintCode {
     /// A subject, or whoever a grant's matcher selects, already holds two members of a
     /// `mutually_exclusive` set in the same scope.
     SeparationViolated,
+    /// Under `most_specific`, a `deny` that a narrower `allow` overrides: the broad deny does not
+    /// hold where the allow applies.
+    ShadowedDeny,
 }
 
 impl LintCode {
     /// Every code, in order.
-    pub const ALL: [LintCode; 9] = [
+    pub const ALL: [LintCode; 10] = [
         LintCode::ShadowedGrant,
         LintCode::UnreachableDeny,
         LintCode::UnheldPermission,
@@ -77,6 +80,7 @@ impl LintCode {
         LintCode::ConditionAlwaysTrue,
         LintCode::FieldNeverGranted,
         LintCode::SeparationViolated,
+        LintCode::ShadowedDeny,
     ];
 
     /// The stable code: `L001`, `L002`, ...
@@ -91,6 +95,7 @@ impl LintCode {
             LintCode::ConditionAlwaysTrue => "L007",
             LintCode::FieldNeverGranted => "L008",
             LintCode::SeparationViolated => "L009",
+            LintCode::ShadowedDeny => "L010",
         }
     }
 
@@ -106,6 +111,7 @@ impl LintCode {
             LintCode::ConditionAlwaysTrue => "condition-always-true",
             LintCode::FieldNeverGranted => "field-never-granted",
             LintCode::SeparationViolated => "separation-violated",
+            LintCode::ShadowedDeny => "shadowed-deny",
         }
     }
 
@@ -116,7 +122,8 @@ impl LintCode {
             | LintCode::UnreachableDeny
             | LintCode::ConditionAlwaysFalse
             | LintCode::FieldNeverGranted
-            | LintCode::SeparationViolated => Severity::Warning,
+            | LintCode::SeparationViolated
+            | LintCode::ShadowedDeny => Severity::Warning,
             LintCode::UnheldPermission
             | LintCode::UnusedRole
             | LintCode::RedundantImpliedBy
@@ -229,6 +236,9 @@ pub fn lint(policy: &Policy, origins: Option<&Origins>, options: &LintOptions) -
     if wanted(LintCode::SeparationViolated) {
         cx.separation_violated();
     }
+    if wanted(LintCode::ShadowedDeny) {
+        cx.shadowed_denies();
+    }
     let mut found = cx.found.into_inner();
     found.retain(|f| f.lint_code().is_none_or(wanted));
     found.sort_by(|a, b| {
@@ -310,6 +320,31 @@ impl Cx<'_> {
                     effect_word(by.effect),
                 ),
                 "remove the grant, or narrow the one that shadows it",
+            );
+        }
+    }
+
+    /// Under `most_specific`, a `deny` on a broader target does not hold where a narrower `allow`
+    /// applies. Another strategy never lets a narrower allow win over a deny.
+    fn shadowed_denies(&self) {
+        if self.policy.strategy != StrategySpec::MostSpecific {
+            return;
+        }
+        for deny in self.grants().iter().filter(|g| g.effect == Effect::Deny) {
+            let overridden = self
+                .grants()
+                .iter()
+                .find(|a| a.effect == Effect::Allow && a.target.kind != deny.target.kind && self.covers(deny, a));
+            let Some(by) = overridden else { continue };
+            self.report(
+                LintCode::ShadowedDeny,
+                ids::grant(&deny.id),
+                &ids::grant(&deny.id),
+                format!(
+                    "deny `{}` on {} is overridden where grant `{}` (allow {}) applies: under `most_specific` the narrower allow wins",
+                    deny.id, deny.permission, by.id, by.permission
+                ),
+                "use `strategy deny_overrides` so the deny always holds, or narrow the allow",
             );
         }
     }
@@ -727,6 +762,7 @@ fn ground_value(leaf: &Condition, registry: &ConditionRegistry) -> Option<bool> 
         subject: &subject,
         resource: &resource,
         env: &env,
+        tuple: None,
     };
     leaf.evaluate(&ctx, registry).ok()
 }
