@@ -218,6 +218,28 @@ fn writing_a_tuple_again_replaces_its_caveat() {
 }
 
 #[test]
+fn the_store_keys_on_the_identity_not_on_the_caveat() {
+    // Equal by `Hash` (identity) yet different by `==`: a `HashSet` would keep both, the store must not.
+    let (a, b) = (viewer().expires_at(100), viewer().when(clearance_covers_level()));
+    assert_ne!(a, b);
+    let mut store = InMemoryTuples::new();
+    assert!(store.insert(a));
+    assert!(!store.insert(b.clone()));
+    assert_eq!(store.len(), 1);
+    // The last write wins: the condition replaced the expiry.
+    let registry = ConditionRegistry::new();
+    let ctx = CaveatContext::new(&registry).at(Some(500));
+    let subject = Subject::user("ana").with_attr("clearance", 3);
+    let doc = Resource::new("doc", "d1").with_attr("level", 2);
+    let ctx = ctx.with_subject(&subject).with_resource(&doc);
+    let got = RelationSchema::new().check_with(&store, &o("doc", "d1"), "viewer", &o("user", "ana"), 8, 100, &ctx);
+    assert_eq!(got, Ok(true));
+    // Removing names the identity; whatever caveat the argument carries.
+    assert!(store.remove(&viewer().expires_at(1)));
+    assert!(store.is_empty());
+}
+
+#[test]
 fn json_of_a_tuple_without_a_caveat_is_what_it_always_was() {
     let plain = serde_json::to_value(viewer()).unwrap();
     assert_eq!(
