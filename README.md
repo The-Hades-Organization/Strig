@@ -844,6 +844,34 @@ service.serve(TcpListener::bind("127.0.0.1:9191").await?, shutdown).await?;
 
 Hardening of the mapping: a path segment with a `;` (a path parameter, raw or encoded, `..;` included) matches no route by default, because some upstreams (Tomcat, Spring) drop it and would serve another path; `with_path_params(PathParams::Strip)` strips it as they do, and `..;x` stays a dot segment. Literals match exactly; `with_case_insensitive_paths(true)` is for an upstream that ignores case. Roles can come from the filter metadata with `with_roles_metadata("envoy.filters.http.jwt_authn", ["payload", "roles"])` (a list of strings or one string): then the roles header is never read and a missing claim means no roles. If you use the roles header, remove `x-user` and `x-roles` from the request before the JWT filter (some Envoy versions append to a header instead of replacing it). The decision server also caps the requests that wait for a `min_revision` (`ServerConfig::with_max_revision_waiters`, default 64): past it, with the data still behind, the answer is `503 overloaded` at once. `Client::check_at_least` and `check_batch_at_least` deny an answer whose `revision` does not prove the one required.
 
+## Running the server
+
+You do not have to write a `main` to run the decision server. `strig-server` is a binary with a TOML configuration, an authenticated write API, `/healthz`, `/readyz` and `/metrics`, policy reload and graceful shutdown, shipped as a container image and a Helm chart (both **experimental**, see [docs/versioning.md](docs/versioning.md)).
+
+```sh
+cargo build --release -p strig-serverd   # target/release/strig-server
+strig-server --config strig.toml --check # validates the file and the policy, reports every problem
+strig-server --config strig.toml
+```
+
+```toml
+[policy]
+dir = "/etc/strig/policy"          # a .strig file, a JSON spec, or a directory; watched for changes
+
+[store]
+kind = "postgres"                  # "memory" | "postgres" | "redis"; the URL is STRIG_DATABASE_URL
+
+[auth]
+decide = "api_key"                 # no mode, no start; "none" needs allow_unauthenticated = true
+
+[[auth.keys]]
+id = "app"
+secret_env = "STRIG_DECIDE_KEY"
+scopes = ["decide"]
+```
+
+Authentication is closed by default and per route group (decision, write, metrics): pre-shared keys or OIDC/JWT with a cached JWKS. The write API (`/admin/v1`) is separate, off by default, judged by the governance rules and audited. A new policy from a directory, a git repository or an S3 object is validated before it replaces the old one; an invalid one keeps the previous policy and shows in `strig_policy_last_reload_ok`. The image is `ghcr.io/the-hades-organization/strig-server` (`linux/amd64` and `linux/arm64`, distroless, non-root; a `-git` tag adds `git` for the git source), and the chart is `deploy/helm/strig-server`. The runbook, with the full configuration schema, is [docs/server.md](docs/server.md).
+
 ## Observability
 
 Every crate has an optional `tracing` feature, off by default. It adds spans through [`tracing`](https://docs.rs/tracing) and metrics through the [`metrics`](https://docs.rs/metrics) facade, so you pick the backend: Prometheus, OpenTelemetry or your own recorder. The features chain (`strig-sync/tracing` turns on `strig/tracing`, `strig-postgres/tracing` and `strig-redis/tracing` turn on `strig-sync/tracing`, `strig-server/tracing` turns on `strig/tracing`).
