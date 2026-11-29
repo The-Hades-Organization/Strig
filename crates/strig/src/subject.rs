@@ -218,16 +218,17 @@ mod tests {
 
     #[test]
     fn role_window_reads_camel_and_snake_case() {
-        let camel: Subject = serde_json::from_str(
-            r#"{"kind":"user","id":"u","roles":[{"role":"r","validFrom":5,"validUntil":9}]}"#,
-        )
-        .unwrap();
-        let snake: Subject = serde_json::from_str(
-            r#"{"kind":"user","id":"u","roles":[{"role":"r","valid_from":5,"valid_until":9}]}"#,
-        )
-        .unwrap();
+        let camel: Subject =
+            serde_json::from_str(r#"{"kind":"user","id":"u","roles":[{"role":"r","validFrom":5,"validUntil":9}]}"#)
+                .unwrap();
+        let snake: Subject =
+            serde_json::from_str(r#"{"kind":"user","id":"u","roles":[{"role":"r","valid_from":5,"valid_until":9}]}"#)
+                .unwrap();
         assert_eq!(camel, snake);
-        assert_eq!((camel.roles[0].valid_from, camel.roles[0].valid_until), (Some(5), Some(9)));
+        assert_eq!(
+            (camel.roles[0].valid_from, camel.roles[0].valid_until),
+            (Some(5), Some(9))
+        );
         // What the engine writes stays as it was.
         assert!(serde_json::to_string(&camel).unwrap().contains("valid_from"));
     }
