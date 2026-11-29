@@ -27,7 +27,7 @@
     }
   ],
   "relations": [],
-  "strategy": "most_specific",
+  "strategy": "deny_overrides",
   "subjects": [
     {
       "kind": "user",

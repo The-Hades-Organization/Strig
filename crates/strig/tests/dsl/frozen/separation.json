@@ -63,7 +63,7 @@
       "inherits": []
     }
   ],
-  "strategy": "most_specific",
+  "strategy": "deny_overrides",
   "invariants": [
     {
       "kind": "separation_of_duties",

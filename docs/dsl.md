@@ -451,6 +451,7 @@ Exit codes: `0` no change matches `--fail-on`, `1` a change matches, `2` usage o
 | `L007` | `condition-always-true` | a condition true whatever the subject, resource and environment |
 | `L008` | `field-never-granted` | a field no `allow` grant ever reaches |
 | `L009` | `separation-violated` | a subject (or whoever a grant selects) already holds two members of a `mutually_exclusive` set in the same scope |
+| `L010` | `shadowed-deny` | under `strategy most_specific`, a `deny` on a broader target that a narrower `allow` overrides |
 
 Each finding has the code, the name, a severity (`info`, `warning`, `error`), a message, a hint, the element it is about
 and, from the CLI, `file:line:column`. Codes are stable: one is added, never changed. Conditions are judged only when
@@ -526,7 +527,7 @@ Common to the three types:
 ### Blocks
 
 A source is a list of declarations. Top-level settings are `target_kinds`, `broad_targets`, `strategy` (`most_specific`,
-`deny_overrides`, `permit_overrides` or `first_applicable`) and `max_depth`. Fields are `name = value`, and lists are
+`deny_overrides`, the default, `permit_overrides` or `first_applicable`) and `max_depth`. Fields are `name = value`, and lists are
 `[a, b]`.
 
 | Declaration | Fields |

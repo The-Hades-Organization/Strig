@@ -239,7 +239,7 @@ for (const backend of ['native', 'wasm'] as const) {
     const decision = stamped.decide(ctx, view);
     assert.equal(decision.policyVersion, '2026.11');
     assert.match(decision.policyHash ?? '', /^[0-9a-f]{64}$/);
-    const other = new Engine({ ...SPEC, strategy: 'deny_overrides' }, { policyHash: true }).decide(ctx, view);
+    const other = new Engine({ ...SPEC, strategy: 'permit_overrides' }, { policyHash: true }).decide(ctx, view);
     assert.notEqual(other.policyHash, decision.policyHash, 'outra política, outro hash');
     assert.equal(other.policyVersion, undefined);
     assert.throws(() => new Engine(SPEC, { policyVersion: 7 as never }), code('INVALID_INPUT'));

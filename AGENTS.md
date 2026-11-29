@@ -61,7 +61,7 @@ It does not authenticate anyone: it takes the subject you give it as already est
 
 ### The model in one paragraph
 
-A **catalog** lists dotted permission keys (`project.edit`) and the kinds of target each accepts. A **resource** is a path of steps from the most specific to the broadest (`project:p1/org:acme`). A **subject** has an id, roles (optionally scoped to a step), principals and attributes. A **grant** says who (a user, a role, a principal, a relation or anyone), which permission, on which target, allow or deny, with an optional scope and condition. The engine collects the grants that apply to the request and a strategy picks the deciding one; the default strategy lets the grant closest to the resource decide, and a deny wins on the same step. With no applicable grant the answer is deny. A condition or relation that cannot be evaluated never opens access.
+A **catalog** lists dotted permission keys (`project.edit`) and the kinds of target each accepts. A **resource** is a path of steps from the most specific to the broadest (`project:p1/org:acme`). A **subject** has an id, roles (optionally scoped to a step), principals and attributes. A **grant** says who (a user, a role, a principal, a relation or anyone), which permission, on which target, allow or deny, with an optional scope and condition. The engine collects the grants that apply to the request and a strategy picks the deciding one; the default strategy lets any applicable deny win, at any step (`MostSpecific`, where the grant closest to the resource decides, is opt-in). With no applicable grant the answer is deny. A condition or relation that cannot be evaluated never opens access.
 
 ### Minimal example
 

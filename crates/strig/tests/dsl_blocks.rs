@@ -7,7 +7,7 @@ const SOURCE: &str = "\
 language blocks
 
 target_kinds = [org, project]
-strategy = deny_overrides
+strategy = most_specific
 
 // Reading is the base of everything else.
 permission org.read {

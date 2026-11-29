@@ -52,7 +52,7 @@ fn a_deny_shadows_an_allow_at_the_same_step() {
 #[test]
 fn a_more_specific_allow_is_not_shadowed_by_a_broader_deny() {
     let text = format!(
-        "{HEAD}{}{}{}",
+        "{HEAD}strategy = most_specific\n\n{}{}{}",
         perm("doc.read"),
         grant("g-deny", "deny", "anyone", "doc.read", "").replace("target = doc", "target = global"),
         grant("g-allow", "allow", "anyone", "doc.read", ""),
@@ -464,4 +464,25 @@ fn the_separation_finding_can_be_ignored() {
             .iter()
             .all(|f| f.code != "L009")
     );
+}
+
+fn broad_deny_narrow_allow(strategy: &str) -> String {
+    format!(
+        "{HEAD}{strategy}{}{}{}",
+        perm("doc.read"),
+        grant("g-deny", "deny", "anyone", "doc.read", "").replace("target = doc", "target = global"),
+        grant("g-allow", "allow", "anyone", "doc.read", ""),
+    )
+}
+
+#[test]
+fn a_deny_overridden_by_a_narrower_allow_is_reported_under_most_specific() {
+    let found = codes(&broad_deny_narrow_allow("strategy = most_specific\n\n"));
+    assert!(found.contains(&"L010 grant:g-deny".to_string()), "{found:?}");
+}
+
+#[test]
+fn the_default_strategy_does_not_report_a_shadowed_deny() {
+    let found = codes(&broad_deny_narrow_allow(""));
+    assert!(!found.iter().any(|c| c.starts_with("L010")), "{found:?}");
 }
