@@ -68,7 +68,7 @@ pub fn parse_subject_ref(value: Value) -> BindingResult<SubjectRef> {
             .get(name)
             .and_then(Value::as_str)
             .map(str::to_string)
-            .ok_or_else(|| BindingError::invalid_input("subject ref", format!("falta `{name}`")))
+            .ok_or_else(|| BindingError::invalid_input("subject ref", format!("`{name}` is missing")))
     };
     match value.get("type").and_then(Value::as_str) {
         Some("user") => Ok(SubjectRef::User { id: field("id")? }),

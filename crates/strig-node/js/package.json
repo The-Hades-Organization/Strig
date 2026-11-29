@@ -1,6 +1,6 @@
 {
   "name": "@the-hades-organization/strig",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Authorization engine for Node, Bun and the browser: RBAC, ABAC and ReBAC in one decision, with governance, audit and real-time permissions.",
   "keywords": ["authorization", "rbac", "abac", "rebac", "permissions", "policy", "access-control", "zanzibar", "typescript", "wasm"],
   "homepage": "https://strig.vercel.app",
@@ -8,7 +8,7 @@
   "license": "MIT",
   "type": "module",
   "repository": { "type": "git", "url": "git+https://github.com/The-Hades-Organization/Strig.git", "directory": "crates/strig-node/js" },
-  "bin": { "strig-types": "./dist/types-cli.js" },
+  "bin": { "strig-types": "dist/types-cli.js" },
   "files": ["dist/", "wasm/", "README.md"],
   "exports": {
     ".": {

@@ -426,9 +426,7 @@ impl Condition {
                     let item = ctx.operand(item)?;
                     Ok(values.iter().any(|v| v.loosely_eq(&item)))
                 }
-                _ => Err(ConditionError::TypeMismatch(
-                    "in: o conjunto precisa ser lista".to_string(),
-                )),
+                _ => Err(ConditionError::TypeMismatch("in: the set must be a list".to_string())),
             },
             Condition::StartsWith { left, right } => ctx.text("starts_with", left, right, |t, p| t.starts_with(p)),
             Condition::EndsWith { left, right } => ctx.text("ends_with", left, right, |t, p| t.ends_with(p)),
@@ -537,7 +535,7 @@ impl Condition {
 #[non_exhaustive]
 pub enum ConditionError {
     /// An attribute is absent; carries its path. Also raised for a time condition without `now`.
-    #[error("atributo ausente: {0}")]
+    #[error("missing attribute: {0}")]
     MissingAttribute(String),
     /// An attribute path has no `.` or a root other than `subject`, `resource`, `env` or `tuple`.
     #[error("invalid attribute path: {0}")]

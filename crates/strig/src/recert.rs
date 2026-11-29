@@ -95,7 +95,7 @@ const DELEGATE: &str = "recert_delegate";
 #[non_exhaustive]
 pub enum RecertError {
     /// The rules, the invariants or the audit refused. The campaign stays as it was.
-    #[error("recusado: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
+    #[error("refused: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     Refused(Vec<Violation>),
     /// A campaign with this id is already stored.
     #[error("campaign {0} already exists")]
@@ -115,7 +115,7 @@ pub enum RecertError {
     #[error("campaign {0} was already closed")]
     Closed(String),
     /// Another writer changed the campaign since it was read.
-    #[error("a campanha {0} mudou desde a leitura")]
+    #[error("campaign {0} changed since it was read")]
     Stale(String),
     /// The store itself failed; the text says why.
     #[error("campaign store failure: {0}")]

@@ -246,7 +246,7 @@ fn show_operand(ctx: &EvalContext<'_>, operand: &Operand) -> String {
         Operand::Lit(value) => show_value(value),
         Operand::Attr { attr } => match ctx.resolve(attr) {
             Ok(Some(value)) => format!("{attr} ({})", show_value(&value)),
-            Ok(None) => format!("{attr} (ausente)"),
+            Ok(None) => format!("{attr} (missing)"),
             Err(_) => format!("{attr} (invalid path)"),
         },
     }

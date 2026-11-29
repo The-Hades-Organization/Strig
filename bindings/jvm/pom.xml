@@ -5,7 +5,7 @@
 
   <groupId>io.github.the-hades-organization</groupId>
   <artifactId>strig</artifactId>
-  <version>1.0.1</version>
+  <version>1.0.2</version>
   <packaging>jar</packaging>
   <name>Strig</name>
   <description>Authorization library for the JVM: RBAC, ABAC and ReBAC in one decision engine, compiled to WebAssembly and run on Chicory (pure JVM, no native code).</description>

@@ -288,7 +288,7 @@ pub enum CatalogError {
         field: String,
     },
     /// A [`CatalogRule`] rejected the permission `key`.
-    #[error("'{key}' viola a regra {rule}: {message}")]
+    #[error("'{key}' breaks rule {rule}: {message}")]
     Rule {
         /// [`CatalogRule::name`] of the rule that failed.
         rule: String,
@@ -308,7 +308,7 @@ pub enum CatalogError {
     #[error("set '{0}' needs at least two distinct members")]
     SetTooSmall(String),
     /// A [`MutualExclusion`] lists the same member twice.
-    #[error("o conjunto '{set}' repete o membro '{member}'")]
+    #[error("set '{set}' repeats member '{member}'")]
     DuplicateSetMember {
         /// Name of the set.
         set: String,

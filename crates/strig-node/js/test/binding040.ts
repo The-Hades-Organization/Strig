@@ -101,6 +101,28 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(engine.check(denied, view), true, 'an expired deny stops denying');
   });
 
+  await test(tag('validity: a role window in camelCase (the .d.ts names) and in snake_case is honored'), () => {
+    const engine = new Engine(SPEC);
+    const view = (roles: unknown[]) => ask({ kind: 'user', id: 'ana', roles } as Subject, 'project.view', p1);
+    const ctx = new Context({ grants: [allow('r', role('member'), 'project.view')] });
+    const windows: Array<[string, Record<string, number>, Record<string, number>]> = [
+      ['camelCase', { validFrom: NOW - HOUR, validUntil: NOW }, { validFrom: NOW + HOUR }],
+      ['snake_case', { valid_from: NOW - HOUR, valid_until: NOW }, { valid_from: NOW + HOUR }],
+    ];
+    for (const [name, spent, future] of windows) {
+      ctx.setNow(NOW - 1);
+      assert.equal(engine.check(ctx, view([{ role: 'member', ...spent }])), true, `${name}: inside the window it allows`);
+      ctx.setNow(NOW);
+      assert.equal(engine.check(ctx, view([{ role: 'member', ...spent }])), false, `${name}: validUntil is exclusive, an expired role denies`);
+      assert.equal(engine.check(ctx, view([{ role: 'member', ...future }])), false, `${name}: a role that has not started denies`);
+      ctx.setNow(NOW + HOUR);
+      assert.equal(engine.check(ctx, view([{ role: 'member', ...future }])), true, `${name}: validFrom is inclusive`);
+    }
+    // Without now a windowed role never opens access.
+    const noNow = new Context({ grants: [allow('r', role('member'), 'project.view')] });
+    assert.equal(engine.check(noNow, view([{ role: 'member', validUntil: NOW + HOUR }])), false, 'a role window with no now denies');
+  });
+
   await test(tag('validity: without now it fails closed, and an invalid now is refused'), () => {
     const engine = new Engine(SPEC);
     const view = ask(user('ana'), 'project.view', p1);

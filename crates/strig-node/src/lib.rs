@@ -1595,7 +1595,7 @@ impl EngineHandle {
         let stored = |store: &MemoryPendingStore| id.as_deref().and_then(|id| store.get(id).ok().flatten());
         let who = |by: Option<&Subject>| {
             by.cloned()
-                .ok_or_else(|| BindingError::invalid_argument("by", "falta quem age"))
+                .ok_or_else(|| BindingError::invalid_argument("by", "the actor is missing"))
         };
         let reason = input.reason.as_deref().unwrap_or_default();
         Ok(match input.op.as_str() {
@@ -1713,14 +1713,14 @@ impl EngineHandle {
         }
         let who = |by: Option<&Subject>| {
             by.cloned()
-                .ok_or_else(|| BindingError::invalid_argument("by", "falta quem age"))
+                .ok_or_else(|| BindingError::invalid_argument("by", "the actor is missing"))
         };
         Ok(match input.op.as_str() {
             "open" => {
                 let spec = input
                     .campaign_spec
                     .take()
-                    .ok_or_else(|| BindingError::invalid_argument("campaignSpec", "falta a campanha"))?;
+                    .ok_or_else(|| BindingError::invalid_argument("campaignSpec", "the campaign is missing"))?;
                 match flow.open(&review, &who(input.by.as_ref())?, spec, &input.subjects) {
                     Ok(campaign) => flow_reply(&capture, true, serde_json::json!({"campaign": to_value(&campaign)})),
                     Err(error) => recert_refused(&capture, error)?,
@@ -1730,7 +1730,7 @@ impl EngineHandle {
                 let item = input
                     .item
                     .as_deref()
-                    .ok_or_else(|| BindingError::invalid_argument("item", "falta o item"))?;
+                    .ok_or_else(|| BindingError::invalid_argument("item", "the item is missing"))?;
                 let decision = input
                     .decision
                     .take()
@@ -2173,7 +2173,7 @@ mod tests {
             })
         };
         let before = engine.apply(input(json!(T0 - 1)), Ok(T0 + 5_000)).unwrap();
-        assert_eq!(before["ok"], true, "o grant do ator ainda vale");
+        assert_eq!(before["ok"], true, "the actor's grant still holds");
         assert_eq!(before["audit"]["at"], T0 - 1, "the audit uses the instant of the input");
         let after = engine.apply(input(json!(T0)), Ok(T0 + 5_000)).unwrap();
         assert_eq!(after["ok"], false, "the actor's grant expired: cannot pass it on");

@@ -240,7 +240,7 @@ fn the_approver_sees_the_impact_recomputed_over_the_grants_as_they_are_now() {
     ));
     let leaked_later: &'static [Grant] = Box::leak(later.into_boxed_slice());
     let seen = flow.review_impact(&review(leaked_later, 20), "r1").unwrap();
-    assert!(seen.changed, "o estado mudou desde a proposta");
+    assert!(seen.changed, "the state changed since the proposal");
     assert_eq!(seen.proposed, Some(proposed.clone()));
     assert!(
         seen.current.as_ref().unwrap().gained.is_empty(),

@@ -19,7 +19,7 @@ pub enum TransportError {
     #[error("invalid message: {0}")]
     Decode(String),
     /// The transport was shut down.
-    #[error("transporte fechado")]
+    #[error("transport closed")]
     Closed,
 }
 
