@@ -202,7 +202,10 @@ mod tests {
         )
         .with_param("tier", 2)
         .expires_at(9_000);
-        let back = Change::from_json(&Change::for_tuple(&tuple).to_json()).unwrap().tuple().unwrap();
+        let back = Change::from_json(&Change::for_tuple(&tuple).to_json())
+            .unwrap()
+            .tuple()
+            .unwrap();
         assert_eq!(back, tuple);
         assert_eq!(back.caveat.expires_at, Some(9_000));
         // a notice written before tuples had a caveat names the bare fact

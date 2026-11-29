@@ -68,8 +68,8 @@ fn a_tuple_without_a_caveat_holds_as_before() {
 #[test]
 fn an_expiry_ends_the_tuple_exactly_at_the_instant() {
     let tuple = viewer().expires_at(100);
-    assert!(allowed(&[tuple.clone()], "viewer", Some(99)));
-    assert!(!allowed(&[tuple.clone()], "viewer", Some(100)));
+    assert!(allowed(std::slice::from_ref(&tuple), "viewer", Some(99)));
+    assert!(!allowed(std::slice::from_ref(&tuple), "viewer", Some(100)));
     assert!(!allowed(&[tuple], "viewer", Some(500)));
 }
 

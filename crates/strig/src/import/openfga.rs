@@ -7,8 +7,13 @@
 //! `check(user, "<type>.<relation>", object)` here ([`OpenFgaImport::request`]). The tuples go to
 //! `Policy::tuples`.
 //!
-//! OpenFGA conditions (CEL) are not translated: a relation that accepts `user with condition` and a
-//! tuple that carries a condition are errors, not tuples read as unconditional.
+//! OpenFGA conditions are translated from a subset of CEL (`==`, `!=`, `<`, `<=`, `>`, `>=`, `in`
+//! over a list, `&&`, `||`, `!`, parentheses, and integer, float, string and boolean literals).
+//! A tuple that carries a condition gets a [`TupleCaveat`](crate::TupleCaveat): a parameter the
+//! tuple's `context` sets is read as `tuple.<name>` (stored with the tuple), any other parameter as
+//! `env.<name>` (the request's context). Anything else in CEL (member access, method calls,
+//! arithmetic, timestamps, durations, maps) is an error with its position, never a condition read
+//! as weaker than the model's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,8 +24,8 @@ use super::{ImportError, Report, finish, key_segment, unique_id};
 use crate::dsl::{Location, Policy};
 use crate::rebac::WILDCARD;
 use crate::{
-    CatalogExport, Grant, ObjectRef, PermissionDef, RelationSpec, Resource, Rewrite, Subject, SubjectMatcher,
-    TargetSelector, Tuple, TupleSubject,
+    CatalogExport, Condition, Grant, ObjectRef, Operand, PermissionDef, RelationSpec, Resource, Rewrite, Subject,
+    SubjectMatcher, TargetSelector, Tuple, TupleCaveat, TupleSubject, Value,
 };
 
 /// Names used in positions.
@@ -116,14 +121,36 @@ impl OpenFgaImport {
 /// condition, a module, an operator mix without parentheses), each with its position and reason.
 pub fn import(model: &str, tuples: &str, options: &Options) -> Result<OpenFgaImport, ImportError> {
     let mut report = Report::default();
+    let mut conditions = Conditions::new();
     let parsed = if model.trim_start().starts_with('{') {
-        json_model(model, options, &mut report)
+        json_model(model, options, &mut report, &mut conditions)
     } else {
-        dsl_model(model, options, &mut report)
+        dsl_model(model, options, &mut report, &mut conditions)
     };
     let Some(types) = parsed else {
         return Err(ImportError { report });
     };
+    for ty in &types {
+        for relation in &ty.relations {
+            for direct in relation.direct.iter().flatten() {
+                if let Some(condition) = direct.condition.as_deref()
+                    && !conditions.contains_key(condition)
+                {
+                    report.refuse(
+                        relation.at.clone(),
+                        format!(
+                            "`{}#{}` accepts a type `with {condition}`, a condition the model does not declare",
+                            ty.name, relation.name
+                        ),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+    if report.failed() {
+        return Err(ImportError { report });
+    }
     let mut policy = Policy::default();
     let mut keys: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut taken: BTreeMap<String, (String, String)> = BTreeMap::new();
@@ -187,7 +214,8 @@ pub fn import(model: &str, tuples: &str, options: &Options) -> Result<OpenFgaImp
                 .map(|r| ((ty.name.clone(), r.name.clone()), r.direct.clone()))
         })
         .collect();
-    policy.tuples = read_tuples(tuples, options, &defined, &mut report);
+    policy.tuples = read_tuples(tuples, options, &defined, &conditions, &mut report);
+    report.converted(conditions.len(), "conditions (CEL, one per tuple that carries one)");
     report.converted(policy.tuples.len(), "tuples");
     if report.failed() {
         return Err(ImportError { report });
@@ -224,16 +252,22 @@ struct Direct {
     relation: Option<String>,
     /// `user:*`.
     wildcard: bool,
+    /// `user with condition`: the condition a tuple for this entry must carry.
+    condition: Option<String>,
 }
 
 impl Direct {
     fn parse(entry: &str) -> Option<Self> {
-        let entry = entry.split(" with ").next().unwrap_or_default().trim();
+        let (entry, condition) = match entry.split_once(" with ") {
+            Some((entry, condition)) => (entry.trim(), Some(condition.trim().to_string())),
+            None => (entry.trim(), None),
+        };
         if let Some(kind) = entry.strip_suffix(":*") {
             return (!kind.is_empty()).then(|| Self {
                 kind: kind.to_string(),
                 relation: None,
                 wildcard: true,
+                condition,
             });
         }
         let (kind, relation) = match entry.split_once('#') {
@@ -244,11 +278,16 @@ impl Direct {
             kind: kind.to_string(),
             relation,
             wildcard: false,
+            condition,
         })
     }
 
-    /// Does the tuple user `user` (`type:id`, `type:*` or `type:id#relation`) fit this entry?
-    fn admits(&self, user: &TupleSubject) -> bool {
+    /// Does the tuple user `user` (`type:id`, `type:*` or `type:id#relation`), carrying the condition
+    /// `condition`, fit this entry?
+    fn admits(&self, user: &TupleSubject, condition: Option<&str>) -> bool {
+        if self.condition.as_deref() != condition {
+            return false;
+        }
         match user {
             TupleSubject::Object(o) if o.id == WILDCARD => {
                 self.wildcard && self.relation.is_none() && o.kind == self.kind
@@ -284,21 +323,16 @@ impl Expr {
     }
 }
 
-struct Parser<'a> {
+struct Parser {
     chars: Vec<char>,
     at: usize,
-    line: u32,
     base: usize,
-    file: &'a str,
-    owner: String,
-    relation: String,
-    conditions: Vec<(String, u32)>,
     direct: Vec<Direct>,
 }
 
 type Failure = (u32, String);
 
-impl Parser<'_> {
+impl Parser {
     fn col(&self) -> u32 {
         column(self.at + self.base)
     }
@@ -406,9 +440,6 @@ impl Parser<'_> {
                 self.at += 1;
                 for entry in inside.split(',') {
                     let entry = entry.trim();
-                    if let Some((_, condition)) = entry.split_once(" with ") {
-                        self.conditions.push((condition.trim().to_string(), open));
-                    }
                     self.direct.extend(Direct::parse(entry));
                 }
                 Ok(Expr::This)
@@ -445,12 +476,22 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-fn dsl_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<TypeDef>> {
+type Conditions = BTreeMap<String, ConditionDef>;
+
+/// A `condition` block being read: its text so far, the brace depth and where it started.
+struct OpenCondition {
+    text: String,
+    depth: usize,
+    opened: bool,
+    at: Location,
+}
+
+fn dsl_model(text: &str, options: &Options, report: &mut Report, conditions: &mut Conditions) -> Option<Vec<TypeDef>> {
     let file = options.model_file.as_str();
     let mut types: Vec<TypeDef> = Vec::new();
     let mut seen_types = BTreeSet::new();
     let mut in_relations = false;
-    let mut skipping_condition = 0_usize;
+    let mut open_condition: Option<OpenCondition> = None;
     let mut found_any = false;
     for (index, raw) in text.lines().enumerate() {
         let line = line_number(index);
@@ -461,10 +502,15 @@ fn dsl_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<T
         }
         let lead = body.chars().take_while(|c| c.is_whitespace()).count();
         let here = |col: usize| Location::new(file, line, column(col), 1);
-        if skipping_condition > 0 {
-            skipping_condition = skipping_condition
-                .saturating_add(trimmed.matches('{').count())
-                .saturating_sub(trimmed.matches('}').count());
+        if let Some(open) = open_condition.as_mut() {
+            open.text.push('\n');
+            open.text.push_str(trimmed);
+            open.opened |= trimmed.contains('{');
+            open.depth = (open.depth + trimmed.matches('{').count()).saturating_sub(trimmed.matches('}').count());
+            if open.opened && open.depth == 0 {
+                let done = open_condition.take().expect("a condition is open");
+                add_dsl_condition(&done, conditions, report);
+            }
             continue;
         }
         let mut words = trimmed.split_whitespace();
@@ -485,15 +531,20 @@ fn dsl_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<T
                 Some("flatten the model into one file first (`fga model transform`)"),
             ),
             Some("condition") => {
-                report.refuse(
-                    Some(here(lead)),
-                    "OpenFGA conditions (CEL) are not translated",
-                    Some("replace the condition with a relation, or write the condition as a Strig grant condition by hand"),
-                );
-                skipping_condition = trimmed
-                    .matches('{')
-                    .count()
-                    .saturating_sub(trimmed.matches('}').count());
+                let open = OpenCondition {
+                    text: trimmed.to_string(),
+                    depth: trimmed
+                        .matches('{')
+                        .count()
+                        .saturating_sub(trimmed.matches('}').count()),
+                    opened: trimmed.contains('{'),
+                    at: here(lead),
+                };
+                if open.opened && open.depth == 0 {
+                    add_dsl_condition(&open, conditions, report);
+                } else {
+                    open_condition = Some(open);
+                }
             }
             Some("type") => {
                 let Some(name) = words.next() else {
@@ -525,12 +576,7 @@ fn dsl_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<T
                 let mut parser = Parser {
                     chars: body.chars().skip(rest_start).collect(),
                     at: 0,
-                    line,
                     base: rest_start,
-                    file,
-                    owner: types.last().map(|t| t.name.clone()).unwrap_or_default(),
-                    relation: name.clone(),
-                    conditions: Vec::new(),
                     direct: Vec::new(),
                 };
                 let outcome = parser.expr().and_then(|expr| {
@@ -541,21 +587,6 @@ fn dsl_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<T
                         Ok(expr)
                     }
                 });
-                for (condition, col) in &parser.conditions {
-                    report.refuse(
-                        Some(Location::new(
-                            parser.file,
-                            parser.line,
-                            column(parser.base) + col - 1,
-                            1,
-                        )),
-                        format!(
-                            "`{}#{}` accepts a type `with {condition}`: OpenFGA conditions (CEL) are not translated",
-                            parser.owner, parser.relation
-                        ),
-                        Some("an unconditional reading would allow more than the model does"),
-                    );
-                }
                 match outcome {
                     Ok(expr) => {
                         let ty = types.last_mut().expect("a type is open");
@@ -588,6 +619,9 @@ fn dsl_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<T
             ),
             None => {}
         }
+    }
+    if let Some(open) = open_condition {
+        report.refuse(Some(open.at), "the condition block is never closed", None);
     }
     if !found_any && !report.failed() {
         report.refuse(
@@ -665,7 +699,7 @@ fn json_expr(value: &Json, path: &str, report: &mut Report, file: &str) -> Optio
     }
 }
 
-fn json_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<TypeDef>> {
+fn json_model(text: &str, options: &Options, report: &mut Report, conditions: &mut Conditions) -> Option<Vec<TypeDef>> {
     let file = options.model_file.as_str();
     let at = |line: u32, col: u32| Some(Location::new(file, line, col, 1));
     let document: Json = match serde_json::from_str(text) {
@@ -686,6 +720,25 @@ fn json_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<
         && version != "1.1"
     {
         report.refuse(at(1, 1), "only the schema 1.1 is read", None);
+    }
+    if let Some(declared) = document.get("conditions").and_then(Json::as_object) {
+        for (name, body) in declared {
+            let expression = body.get("expression").and_then(Json::as_str);
+            let params: Vec<String> = body
+                .get("parameters")
+                .and_then(Json::as_object)
+                .map(|p| p.keys().cloned().collect())
+                .unwrap_or_default();
+            match expression {
+                Some(expression) => match ConditionDef::parse(params, expression) {
+                    Ok(def) => {
+                        conditions.insert(name.clone(), def);
+                    }
+                    Err(message) => report.refuse(at(1, 1), format!("the condition `{name}`: {message}"), None),
+                },
+                None => report.refuse(at(1, 1), format!("the condition `{name}` has no `expression`"), None),
+            }
+        }
     }
     let Some(definitions) = pick(&document, &["type_definitions", "typeDefinitions"]).and_then(Json::as_array) else {
         report.refuse(at(1, 1), "the model has no `type_definitions`", None);
@@ -715,21 +768,15 @@ fn json_model(text: &str, options: &Options, report: &mut Report) -> Option<Vec<
                                 kind: kind.to_string(),
                                 relation: entry.get("relation").and_then(Json::as_str).map(str::to_string),
                                 wildcard: entry.get("wildcard").is_some(),
+                                condition: entry
+                                    .get("condition")
+                                    .and_then(Json::as_str)
+                                    .filter(|c| !c.is_empty())
+                                    .map(str::to_string),
                             });
                         }
                     }
                     direct = Some(listed);
-                    for entry in entries {
-                        if let Some(condition) = entry.get("condition").and_then(Json::as_str) {
-                            report.refuse(
-                                at(1, 1),
-                                format!(
-                                    "{path}: accepts a type with the condition `{condition}`: OpenFGA conditions (CEL) are not translated"
-                                ),
-                                Some("an unconditional reading would allow more than the model does"),
-                            );
-                        }
-                    }
                 }
                 if let Some(rewrite) = json_expr(userset, &path, report, file) {
                     relations.push(RelationDef {
@@ -754,32 +801,30 @@ struct RawTuple {
     user: String,
     relation: String,
     object: String,
-    condition: bool,
+    condition: Option<RawCondition>,
     at: Location,
+}
+
+/// The condition a tuple carries: its name and the values it stores for the parameters.
+#[derive(Debug)]
+struct RawCondition {
+    name: String,
+    context: serde_json::Map<String, Json>,
 }
 
 fn read_tuples(
     text: &str,
     options: &Options,
     defined: &BTreeMap<(String, String), Option<Vec<Direct>>>,
+    conditions: &Conditions,
     report: &mut Report,
 ) -> Vec<Tuple> {
     let file = options.tuples_file.as_str();
     let raw = raw_tuples(text, file, report);
     let mut out: Vec<Tuple> = Vec::new();
-    let mut seen: std::collections::HashSet<Tuple> = std::collections::HashSet::new();
+    // A tuple is its object, relation and subject: the last one written replaces the caveat.
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for item in raw {
-        if item.condition {
-            report.refuse(
-                Some(item.at.clone()),
-                format!(
-                    "the tuple `{}#{}@{}` has a condition: OpenFGA conditions (CEL) are not translated",
-                    item.object, item.relation, item.user
-                ),
-                Some("an unconditional reading would allow more than the tuple does"),
-            );
-            continue;
-        }
         let Some(object) = object_ref(&item.object) else {
             report.refuse(
                 Some(item.at.clone()),
@@ -814,15 +859,46 @@ fn read_tuples(
             );
             continue;
         };
+        let caveat = match &item.condition {
+            None => TupleCaveat::default(),
+            Some(condition) => {
+                let Some(def) = conditions.get(&condition.name) else {
+                    report.refuse(
+                        Some(item.at.clone()),
+                        format!(
+                            "the tuple `{}#{}@{}` carries the condition `{}`, which the model does not declare",
+                            item.object, item.relation, item.user, condition.name
+                        ),
+                        None,
+                    );
+                    continue;
+                };
+                match def.caveat(&condition.context) {
+                    Ok(caveat) => caveat,
+                    Err(message) => {
+                        report.refuse(
+                            Some(item.at.clone()),
+                            format!(
+                                "the tuple `{}#{}@{}`, condition `{}`: {message}",
+                                item.object, item.relation, item.user, condition.name
+                            ),
+                            None,
+                        );
+                        continue;
+                    }
+                }
+            }
+        };
+        let condition_name = item.condition.as_ref().map(|c| c.name.as_str());
         let tuple = Tuple {
             object,
             relation: item.relation,
             subject,
-            caveat: Default::default(),
+            caveat,
         };
         // OpenFGA ignores a tuple whose user the relation's list of types does not admit.
         if let Some(admitted) = admitted
-            && !admitted.iter().any(|d| d.admits(&tuple.subject))
+            && !admitted.iter().any(|d| d.admits(&tuple.subject, condition_name))
         {
             report.note(
                 Some(item.at),
@@ -830,10 +906,18 @@ fn read_tuples(
             );
             continue;
         }
-        if seen.insert(tuple.clone()) {
-            out.push(tuple);
-        } else {
-            report.note(Some(item.at), format!("the tuple `{tuple}` is repeated; kept once"));
+        match seen.get(&tuple.to_string()) {
+            None => {
+                seen.insert(tuple.to_string(), out.len());
+                out.push(tuple);
+            }
+            Some(&at) => {
+                report.note(
+                    Some(item.at),
+                    format!("the tuple `{tuple}` is repeated; the last one written is kept"),
+                );
+                out[at] = tuple;
+            }
         }
     }
     out
@@ -891,7 +975,13 @@ fn raw_tuples(text: &str, file: &str, report: &mut Report) -> Vec<RawTuple> {
                     user,
                     relation,
                     object,
-                    condition: entry.get("condition").is_some_and(|c| !c.is_null()),
+                    condition: match json_condition(entry.get("condition")) {
+                        Ok(found) => found,
+                        Err(message) => {
+                            report.refuse(Some(position), format!("tuple {}: {message}", index + 1), None);
+                            continue;
+                        }
+                    },
                     at: position,
                 }),
                 _ => report.refuse(
@@ -936,7 +1026,7 @@ fn line_tuples(text: &str, file: &str, report: &mut Report) -> Vec<RawTuple> {
                 user,
                 relation,
                 object,
-                condition: false,
+                condition: None,
                 at,
             }),
             None => report.refuse(Some(at), "expected `object#relation@user`", None),
@@ -956,7 +1046,13 @@ fn yaml_tuples(text: &str, file: &str, report: &mut Report) -> Vec<RawTuple> {
                     user: user.clone(),
                     relation: relation.clone(),
                     object: object.clone(),
-                    condition: map.contains_key("condition"),
+                    condition: match yaml_condition(&map) {
+                        Ok(found) => found,
+                        Err(message) => {
+                            report.refuse(Some(at), message, None);
+                            return;
+                        }
+                    },
                     at,
                 }),
                 _ => report.refuse(Some(at), "a tuple needs `user`, `relation` and `object`", None),
@@ -1023,6 +1119,7 @@ fn csv_tuples(text: &str, file: &str, report: &mut Report) -> Vec<RawTuple> {
     };
     let user_relation = index("user_relation");
     let condition = index("condition_name");
+    let context = index("condition_context");
     let mut out = Vec::new();
     for row in rows {
         let at = Location::new(file, row.line, 1, 1);
@@ -1035,9 +1132,473 @@ fn csv_tuples(text: &str, file: &str, report: &mut Report) -> Vec<RawTuple> {
             user,
             relation: get(relation),
             object: format!("{}:{}", get(object_type), get(object_id)),
-            condition: condition.is_some_and(|i| !get(i).is_empty()),
+            condition: {
+                let name = condition.map(get).unwrap_or_default();
+                let raw = context.map(get).unwrap_or_default();
+                match csv_condition(&name, &raw) {
+                    Ok(found) => found,
+                    Err(message) => {
+                        report.refuse(Some(at), message, None);
+                        continue;
+                    }
+                }
+            },
             at,
         });
     }
     out
+}
+
+/// `condition` of a tuple in JSON: `{"name": "c", "context": {"p": 1}}`, or `null`/absent.
+fn json_condition(value: Option<&Json>) -> Result<Option<RawCondition>, String> {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let name = value
+        .get("name")
+        .and_then(Json::as_str)
+        .filter(|n| !n.is_empty())
+        .ok_or("the condition has no `name`")?;
+    let context = match value.get("context") {
+        None | Some(Json::Null) => serde_json::Map::new(),
+        Some(Json::Object(map)) => map.clone(),
+        Some(_) => return Err("the condition's `context` is not an object".to_string()),
+    };
+    Ok(Some(RawCondition {
+        name: name.to_string(),
+        context,
+    }))
+}
+
+/// A tuple in a YAML list: `condition`/`condition_name` and `name` carry the name, `context` (or
+/// `condition_context`) a one-line JSON object.
+fn yaml_condition(map: &BTreeMap<String, String>) -> Result<Option<RawCondition>, String> {
+    if !map.contains_key("condition") && !map.contains_key("condition_name") {
+        return Ok(None);
+    }
+    let name = ["condition_name", "name", "condition"]
+        .iter()
+        .find_map(|k| map.get(*k).filter(|v| !v.is_empty()))
+        .cloned()
+        .unwrap_or_default();
+    let context = ["condition_context", "context"]
+        .iter()
+        .find_map(|k| map.get(*k))
+        .cloned()
+        .unwrap_or_default();
+    csv_condition(&name, &context)
+}
+
+/// A condition named in a column, with its context as a JSON object in another.
+fn csv_condition(name: &str, context: &str) -> Result<Option<RawCondition>, String> {
+    if name.is_empty() {
+        return if context.trim().is_empty() {
+            Ok(None)
+        } else {
+            Err("the tuple has a condition context but no condition name".to_string())
+        };
+    }
+    let context = if context.trim().is_empty() {
+        serde_json::Map::new()
+    } else {
+        match serde_json::from_str::<Json>(context) {
+            Ok(Json::Object(map)) => map,
+            _ => return Err("the condition context is not a JSON object".to_string()),
+        }
+    };
+    Ok(Some(RawCondition {
+        name: name.to_string(),
+        context,
+    }))
+}
+
+/// A declared condition: its parameters and the CEL body, parsed.
+#[derive(Debug, Clone)]
+struct ConditionDef {
+    params: BTreeSet<String>,
+    body: Cel,
+}
+
+impl ConditionDef {
+    fn parse(params: Vec<String>, expression: &str) -> Result<Self, String> {
+        let body = Cel::parse(expression)?;
+        let params: BTreeSet<String> = params.into_iter().collect();
+        let mut used = BTreeSet::new();
+        body.variables(&mut used);
+        if let Some(unknown) = used.iter().find(|v| !params.contains(*v)) {
+            return Err(format!("`{unknown}` is not a parameter of the condition"));
+        }
+        // Lowering once with every name in the request context checks the shape now, not per tuple.
+        body.lower(&|name| format!("env.{name}"))?;
+        Ok(Self { params, body })
+    }
+
+    /// The caveat of a tuple whose context is `context`: the parameters it sets are stored with the
+    /// tuple (`tuple.<name>`), the others come from the request (`env.<name>`).
+    fn caveat(&self, context: &serde_json::Map<String, Json>) -> Result<TupleCaveat, String> {
+        let mut params = crate::Attributes::new();
+        for (name, value) in context {
+            if !self.params.contains(name) {
+                return Err(format!("`{name}` is not a parameter of the condition"));
+            }
+            let value: Value = serde_json::from_value(value.clone())
+                .map_err(|_| format!("the value of `{name}` is not a string, number, boolean or list"))?;
+            params.insert(name.clone(), value);
+        }
+        let condition = self.body.lower(&|name| {
+            if params.contains_key(name) {
+                format!("tuple.{name}")
+            } else {
+                format!("env.{name}")
+            }
+        })?;
+        Ok(TupleCaveat {
+            condition: Some(condition),
+            params,
+            ..TupleCaveat::default()
+        })
+    }
+}
+
+fn add_dsl_condition(open: &OpenCondition, conditions: &mut Conditions, report: &mut Report) {
+    let at = Some(open.at.clone());
+    let text = open.text.trim();
+    let header = text.strip_prefix("condition").unwrap_or(text).trim_start();
+    let (Some(paren), Some(close)) = (header.find('('), header.find(')')) else {
+        report.refuse(
+            at,
+            "a condition is `condition name(param: type, ...) { expression }`",
+            None,
+        );
+        return;
+    };
+    let name = header[..paren].trim().to_string();
+    let params: Vec<String> = header[paren + 1..close]
+        .split(',')
+        .filter_map(|p| p.split(':').next())
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let (Some(start), Some(end)) = (header[close..].find('{'), header.rfind('}')) else {
+        report.refuse(at, format!("the condition `{name}` has no `{{ expression }}`"), None);
+        return;
+    };
+    let expression = &header[close + start + 1..end];
+    if name.is_empty() || conditions.contains_key(&name) {
+        report.refuse(
+            at,
+            format!("the condition `{name}` has no name or is declared twice"),
+            None,
+        );
+        return;
+    }
+    match ConditionDef::parse(params, expression) {
+        Ok(def) => {
+            conditions.insert(name, def);
+        }
+        Err(message) => report.refuse(at, format!("the condition `{name}`: {message}"), None),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Cmp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+/// The CEL subset that has a faithful translation.
+#[derive(Debug, Clone)]
+enum Cel {
+    Or(Box<Cel>, Box<Cel>),
+    And(Box<Cel>, Box<Cel>),
+    Not(Box<Cel>),
+    Cmp(Cmp, Box<Cel>, Box<Cel>),
+    In(Box<Cel>, Box<Cel>),
+    Var(String),
+    Lit(Value),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Ident(String),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Op(&'static str),
+}
+
+const OUTSIDE: &str =
+    "is outside the translated subset of CEL (comparisons, `in`, `&&`, `||`, `!`, parentheses, literals)";
+
+fn lex(text: &str) -> Result<Vec<Tok>, String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut at = 0;
+    let mut out = Vec::new();
+    while at < chars.len() {
+        let c = chars[at];
+        if c.is_whitespace() {
+            at += 1;
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = at;
+            while at < chars.len() && (chars[at].is_ascii_alphanumeric() || chars[at] == '_') {
+                at += 1;
+            }
+            out.push(Tok::Ident(chars[start..at].iter().collect()));
+        } else if c.is_ascii_digit() {
+            let start = at;
+            let mut float = false;
+            while at < chars.len() && (chars[at].is_ascii_digit() || chars[at] == '.') {
+                float |= chars[at] == '.';
+                at += 1;
+            }
+            let number: String = chars[start..at].iter().collect();
+            if at < chars.len() && (chars[at].is_ascii_alphabetic() || chars[at] == '_') {
+                return Err(format!("`{number}{}` {OUTSIDE}", chars[at]));
+            }
+            out.push(if float {
+                Tok::Float(number.parse().map_err(|_| format!("`{number}` is not a number"))?)
+            } else {
+                Tok::Int(
+                    number
+                        .parse()
+                        .map_err(|_| format!("`{number}` is not an integer in range"))?,
+                )
+            });
+        } else if c == '"' || c == '\'' {
+            let quote = c;
+            at += 1;
+            let mut value = String::new();
+            loop {
+                match chars.get(at) {
+                    None => return Err("a string is never closed".to_string()),
+                    Some(&ch) if ch == quote => {
+                        at += 1;
+                        break;
+                    }
+                    Some('\\') => {
+                        let escaped = match chars.get(at + 1) {
+                            Some('n') => '\n',
+                            Some('t') => '\t',
+                            Some(&other @ ('\\' | '"' | '\'')) => other,
+                            _ => return Err(
+                                "a string escape other than `\\n`, `\\t`, `\\\\`, `\\\"` and `\\'` is not translated"
+                                    .to_string(),
+                            ),
+                        };
+                        value.push(escaped);
+                        at += 2;
+                    }
+                    Some(&ch) => {
+                        value.push(ch);
+                        at += 1;
+                    }
+                }
+            }
+            out.push(Tok::Str(value));
+        } else {
+            let two: String = chars[at..chars.len().min(at + 2)].iter().collect();
+            let op = ["||", "&&", "==", "!=", "<=", ">="].iter().find(|o| **o == two);
+            if let Some(op) = op {
+                out.push(Tok::Op(op));
+                at += 2;
+                continue;
+            }
+            let one = match c {
+                '<' => "<",
+                '>' => ">",
+                '!' => "!",
+                '(' => "(",
+                ')' => ")",
+                '[' => "[",
+                ']' => "]",
+                ',' => ",",
+                '-' => "-",
+                '.' => return Err("member access and method calls (`.`) are not translated".to_string()),
+                other => return Err(format!("`{other}` {OUTSIDE}")),
+            };
+            out.push(Tok::Op(one));
+            at += 1;
+        }
+    }
+    Ok(out)
+}
+
+struct CelParser {
+    toks: Vec<Tok>,
+    at: usize,
+}
+
+impl CelParser {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.at)
+    }
+
+    fn eat(&mut self, op: &str) -> bool {
+        if matches!(self.peek(), Some(Tok::Op(o)) if *o == op) {
+            self.at += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn or(&mut self) -> Result<Cel, String> {
+        let mut left = self.and()?;
+        while self.eat("||") {
+            left = Cel::Or(Box::new(left), Box::new(self.and()?));
+        }
+        Ok(left)
+    }
+
+    fn and(&mut self) -> Result<Cel, String> {
+        let mut left = self.relation()?;
+        while self.eat("&&") {
+            left = Cel::And(Box::new(left), Box::new(self.relation()?));
+        }
+        Ok(left)
+    }
+
+    fn relation(&mut self) -> Result<Cel, String> {
+        let left = self.unary()?;
+        let cmp = match self.peek() {
+            Some(Tok::Op("==")) => Some(Cmp::Eq),
+            Some(Tok::Op("!=")) => Some(Cmp::Ne),
+            Some(Tok::Op("<")) => Some(Cmp::Lt),
+            Some(Tok::Op("<=")) => Some(Cmp::Le),
+            Some(Tok::Op(">")) => Some(Cmp::Gt),
+            Some(Tok::Op(">=")) => Some(Cmp::Ge),
+            _ => None,
+        };
+        if let Some(cmp) = cmp {
+            self.at += 1;
+            return Ok(Cel::Cmp(cmp, Box::new(left), Box::new(self.unary()?)));
+        }
+        if matches!(self.peek(), Some(Tok::Ident(w)) if w == "in") {
+            self.at += 1;
+            return Ok(Cel::In(Box::new(left), Box::new(self.unary()?)));
+        }
+        Ok(left)
+    }
+
+    fn unary(&mut self) -> Result<Cel, String> {
+        if self.eat("!") {
+            return Ok(Cel::Not(Box::new(self.unary()?)));
+        }
+        self.primary()
+    }
+
+    fn primary(&mut self) -> Result<Cel, String> {
+        let negative = self.eat("-");
+        let Some(tok) = self.peek().cloned() else {
+            return Err("the expression ends where an operand was expected".to_string());
+        };
+        self.at += 1;
+        match tok {
+            Tok::Int(n) => Ok(Cel::Lit(Value::Int(if negative { -n } else { n }))),
+            Tok::Float(n) => Ok(Cel::Lit(Value::Float(if negative { -n } else { n }))),
+            _ if negative => Err(
+                "`-` before something other than a number literal is arithmetic, which is not translated".to_string(),
+            ),
+            Tok::Str(text) => Ok(Cel::Lit(Value::Str(text))),
+            Tok::Ident(word) => match word.as_str() {
+                "true" => Ok(Cel::Lit(Value::Bool(true))),
+                "false" => Ok(Cel::Lit(Value::Bool(false))),
+                "in" | "null" => Err(format!("`{word}` is not translated here")),
+                _ if matches!(self.peek(), Some(Tok::Op("("))) => {
+                    Err(format!("function calls (`{word}(...)`) are not translated"))
+                }
+                _ => Ok(Cel::Var(word)),
+            },
+            Tok::Op("(") => {
+                let inner = self.or()?;
+                if self.eat(")") {
+                    Ok(inner)
+                } else {
+                    Err("expected `)`".to_string())
+                }
+            }
+            Tok::Op("[") => {
+                let mut items = Vec::new();
+                if !self.eat("]") {
+                    loop {
+                        match self.primary()? {
+                            Cel::Lit(value) => items.push(value),
+                            _ => return Err("a list holds literals only".to_string()),
+                        }
+                        if self.eat("]") {
+                            break;
+                        }
+                        if !self.eat(",") {
+                            return Err("expected `,` or `]` in a list".to_string());
+                        }
+                    }
+                }
+                Ok(Cel::Lit(Value::List(items)))
+            }
+            Tok::Op(other) => Err(format!("`{other}` where an operand was expected")),
+        }
+    }
+}
+
+impl Cel {
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut parser = CelParser {
+            toks: lex(text)?,
+            at: 0,
+        };
+        let parsed = parser.or()?;
+        match parser.peek() {
+            None => Ok(parsed),
+            Some(extra) => Err(format!("unexpected {extra:?} after the expression")),
+        }
+    }
+
+    fn variables(&self, into: &mut BTreeSet<String>) {
+        match self {
+            Cel::Or(a, b) | Cel::And(a, b) | Cel::Cmp(_, a, b) | Cel::In(a, b) => {
+                a.variables(into);
+                b.variables(into);
+            }
+            Cel::Not(a) => a.variables(into),
+            Cel::Var(name) => {
+                into.insert(name.clone());
+            }
+            Cel::Lit(_) => {}
+        }
+    }
+
+    fn operand(&self, path: &dyn Fn(&str) -> String) -> Result<Operand, String> {
+        match self {
+            Cel::Var(name) => Ok(Operand::attr(path(name))),
+            Cel::Lit(value) => Ok(Operand::lit(value.clone())),
+            _ => Err("a comparison compares a parameter or a literal".to_string()),
+        }
+    }
+
+    fn lower(&self, path: &dyn Fn(&str) -> String) -> Result<Condition, String> {
+        match self {
+            Cel::Or(a, b) => Ok(Condition::any([a.lower(path)?, b.lower(path)?])),
+            Cel::And(a, b) => Ok(Condition::all([a.lower(path)?, b.lower(path)?])),
+            Cel::Not(a) => Ok(Condition::not(a.lower(path)?)),
+            Cel::Cmp(cmp, a, b) => {
+                let (a, b) = (a.operand(path)?, b.operand(path)?);
+                Ok(match cmp {
+                    Cmp::Eq => Condition::eq(a, b),
+                    Cmp::Ne => Condition::ne(a, b),
+                    Cmp::Lt => Condition::lt(a, b),
+                    Cmp::Le => Condition::le(a, b),
+                    Cmp::Gt => Condition::gt(a, b),
+                    Cmp::Ge => Condition::ge(a, b),
+                })
+            }
+            Cel::In(item, set) => Ok(Condition::is_in(item.operand(path)?, set.operand(path)?)),
+            // A bare boolean parameter or literal.
+            Cel::Var(_) | Cel::Lit(Value::Bool(_)) => Ok(Condition::eq(self.operand(path)?, Operand::lit(true))),
+            Cel::Lit(_) => Err("a condition is a boolean expression".to_string()),
+        }
+    }
 }
