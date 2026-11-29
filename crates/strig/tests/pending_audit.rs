@@ -1,4 +1,4 @@
-//! Trilha de auditoria do fluxo de pedido pendente (feature `audit`).
+//! Audit trail of the pending request flow (feature `audit`).
 
 mod support;
 
@@ -62,7 +62,7 @@ impl Scene {
 fn violations_of(error: ApprovalError) -> Vec<String> {
     match error {
         ApprovalError::Refused(violations) => violations.into_iter().map(|v| v.invariant).collect(),
-        other => panic!("esperava recusa, veio {other:?}"),
+        other => panic!("expected a refusal, got {other:?}"),
     }
 }
 
@@ -144,7 +144,7 @@ fn a_refused_proposal_is_in_the_trail_and_nothing_is_stored() {
 #[test]
 fn a_sink_that_fails_in_closed_mode_refuses_the_step() {
     let scene = Scene::new();
-    let sink = |_: &strig::AuditRecord| Err(strig::AuditError::Sink("fora do ar".into()));
+    let sink = |_: &strig::AuditRecord| Err(strig::AuditError::Sink("unavailable".into()));
     let auditor = Auditor::new(AuditLevel::Standard, Arc::new(sink)).with_fail_mode(FailMode::Closed);
     let gov = governance().audited(Arc::new(auditor));
     let (policy, store) = (policy(), MemoryPendingStore::new());

@@ -457,7 +457,7 @@ mod tests {
     async fn next(stream: &mut SessionStream) -> ServerMessage {
         tokio::time::timeout(Duration::from_secs(1), stream.next())
             .await
-            .expect("mensagem")
+            .expect("message")
             .expect("stream aberto")
     }
 

@@ -1,4 +1,4 @@
-//! Elevação temporária e break-glass (feature `audit`).
+//! Temporary elevation and break-glass (feature `audit`).
 
 mod support;
 
@@ -74,7 +74,7 @@ impl Scene {
 fn violations_of(error: ApprovalError) -> Vec<String> {
     match error {
         ApprovalError::Refused(violations) => violations.into_iter().map(|v| v.invariant).collect(),
-        other => panic!("esperava recusa, veio {other:?}"),
+        other => panic!("expected a refusal, got {other:?}"),
     }
 }
 
@@ -95,7 +95,7 @@ fn ask(id: &str, duration: u64) -> ElevationRequest {
 fn pending(elevated: Elevated) -> strig::PendingRequest {
     match elevated {
         Elevated::Pending(request) => request,
-        other => panic!("esperava pedido pendente, veio {other:?}"),
+        other => panic!("expected a pending request, got {other:?}"),
     }
 }
 
@@ -114,7 +114,7 @@ fn an_approved_elevation_opens_a_window_from_the_approval() {
         .grants
         .iter()
         .find(|g| g.id == "elevation:e1")
-        .expect("grant da elevação");
+        .expect("elevation grant");
     assert_eq!(grant.valid_from, Some(T0 + 500));
     assert_eq!(grant.valid_until, Some(T0 + 500 + 2 * HOUR));
     assert!(matches!(approved.request.status, PendingStatus::Approved { .. }));
@@ -148,7 +148,7 @@ fn a_role_elevation_becomes_a_role_assignment_with_a_window() {
             assert_eq!(role.valid_from, Some(T0 + 10));
             assert_eq!(role.valid_until, Some(T0 + 10 + HOUR));
         }
-        ref other => panic!("esperava AssignRole, veio {other:?}"),
+        ref other => panic!("expected AssignRole, got {other:?}"),
     }
 }
 
@@ -199,7 +199,7 @@ fn a_target_the_policy_does_not_list_is_refused_and_audited() {
 #[test]
 fn a_failing_sink_on_a_not_in_policy_refusal_still_refuses() {
     let scene = Scene::new();
-    let sink = |_: &strig::AuditRecord| Err(strig::AuditError::Sink("fora do ar".into()));
+    let sink = |_: &strig::AuditRecord| Err(strig::AuditError::Sink("unavailable".into()));
     let auditor = Auditor::new(AuditLevel::Standard, Arc::new(sink)).with_fail_mode(FailMode::Closed);
     let gov = governance().audited(Arc::new(auditor));
     let (policy, store) = (ElevationPolicy::new(), MemoryPendingStore::new());
@@ -220,7 +220,7 @@ fn the_author_never_approves_their_own_request() {
     let request = ElevationRequest::new("e1", author.clone(), edit(), HOUR).justified("preciso");
     pending(flow.request(&scene.review(T0), &request, None).unwrap());
     let error = flow.approve(&scene.review(T0 + 1), &author, "e1").unwrap_err();
-    assert!(matches!(error, ApprovalError::Refused(_)), "veio {error:?}");
+    assert!(matches!(error, ApprovalError::Refused(_)), "got {error:?}");
     assert!(store.get("e1").unwrap().unwrap().is_pending());
 }
 
@@ -239,7 +239,7 @@ fn an_approver_without_the_permission_is_refused() {
             "e1",
         )
         .unwrap_err();
-    assert!(matches!(error, ApprovalError::Refused(_)), "veio {error:?}");
+    assert!(matches!(error, ApprovalError::Refused(_)), "got {error:?}");
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn rejecting_closes_the_request_without_a_grant() {
 
     pending(flow.request(&scene.review(T0), &ask("e1", HOUR), None).unwrap());
     let closed = flow
-        .reject(&scene.review(T0 + 1), &admin("bia"), "e1", "sem motivo")
+        .reject(&scene.review(T0 + 1), &admin("bia"), "e1", "no reason")
         .unwrap();
     assert!(matches!(closed.status, PendingStatus::Rejected { .. }));
     assert!(flow.active(T0 + 2).unwrap().is_empty());
@@ -307,7 +307,7 @@ fn an_approver_revokes_but_a_stranger_does_not() {
 
     let stranger = Subject::user("caio").with_role_in("member", org());
     let error = flow.revoke(&scene.review(T0 + 5), &stranger, "e1", None).unwrap_err();
-    assert!(matches!(error, ApprovalError::Refused(_)), "veio {error:?}");
+    assert!(matches!(error, ApprovalError::Refused(_)), "got {error:?}");
     assert_eq!(flow.active(T0 + 6).unwrap().len(), 1);
 
     flow.revoke(&scene.review(T0 + 10), &admin("bia"), "e1", None).unwrap();
@@ -336,13 +336,13 @@ fn break_glass_applies_at_once_marked_and_with_a_pending_review() {
 
     let request = ask("e1", HOUR).break_glass();
     let Elevated::Active(approved) = flow.request(&scene.review(T0), &request, None).unwrap() else {
-        panic!("break-glass deveria aplicar na hora")
+        panic!("break-glass should apply at once")
     };
     let grant = approved
         .grants
         .iter()
         .find(|g| g.id == "elevation:e1")
-        .expect("grant da elevação");
+        .expect("elevation grant");
     assert_eq!(grant.valid_until, Some(T0 + HOUR));
     let info = approved.request.elevation.as_ref().unwrap();
     assert!(info.break_glass);
@@ -357,7 +357,7 @@ fn break_glass_applies_at_once_marked_and_with_a_pending_review() {
     assert!(records.iter().any(|r| r.meta.contains_key("break_glass")));
 
     let closed = flow
-        .close_review(&scene.review(T0 + 60), &admin("bia"), "e1", "uso legítimo")
+        .close_review(&scene.review(T0 + 60), &admin("bia"), "e1", "legitimate use")
         .unwrap();
     assert!(matches!(
         closed.elevation.unwrap().review,
@@ -434,7 +434,7 @@ fn break_glass_needs_a_justification() {
 #[test]
 fn a_failing_sink_denies_break_glass_whatever_the_fail_mode() {
     let scene = Scene::new();
-    let sink = |_: &strig::AuditRecord| Err(strig::AuditError::Sink("fora do ar".into()));
+    let sink = |_: &strig::AuditRecord| Err(strig::AuditError::Sink("unavailable".into()));
     let auditor = Auditor::new(AuditLevel::Forensic, Arc::new(sink)).with_fail_mode(FailMode::Open);
     let gov = governance().audited(Arc::new(auditor));
     let (policy, store) = (break_glass_policy(), MemoryPendingStore::new());
@@ -552,7 +552,7 @@ fn a_break_glass_role_elevation_is_revoked_without_a_source() {
         .justified("incidente")
         .break_glass();
     let Elevated::Active(_) = flow.request(&scene.review(T0), &request, None).unwrap() else {
-        panic!("break-glass deveria aplicar na hora")
+        panic!("break-glass should apply at once")
     };
     assert_eq!(flow.active(T0 + 1).unwrap().len(), 1);
     let revoked = flow
@@ -616,7 +616,7 @@ fn a_break_glass_is_not_renewed_while_the_previous_one_waits_for_its_review() {
         .unwrap_err();
     assert_eq!(violations_of(again), ["break_glass"]);
 
-    flow.close_review(&scene.review(T0 + 2 * HOUR), &admin("bia"), "e1", "uso legítimo")
+    flow.close_review(&scene.review(T0 + 2 * HOUR), &admin("bia"), "e1", "legitimate use")
         .unwrap();
     flow.request(&scene.review(T0 + 2 * HOUR + 1), &ask("e2", HOUR).break_glass(), None)
         .unwrap();

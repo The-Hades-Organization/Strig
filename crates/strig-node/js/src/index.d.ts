@@ -1262,11 +1262,11 @@ export declare class Context {
  * engine fails closed on windows.
  */
 export declare class Engine<P extends string = string> {
-  /** `EngineSpec` da Strig: catálogo, papéis, relações, estratégia, overrides. */
+  /** Strig's `EngineSpec`: catalog, roles, relations, strategy, overrides. */
   constructor(spec: unknown, hooks?: EngineHooks);
   decide(context: Context, request: DecisionRequest<P>, now?: number | bigint): Decision;
   check(context: Context, request: DecisionRequest<P>, now?: number | bigint): boolean;
-  /** A decisão com o rastro: overrides, destino de cada grant e árvore das condições. */
+  /** The decision with the trace: overrides, outcome of each grant and tree of conditions. */
   explain(context: Context, request: DecisionRequest<P>, now?: number | bigint): Explanation;
   /**
    * The fields of the request's resource the subject may use for its permission. The `field` of the

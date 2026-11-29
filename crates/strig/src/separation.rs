@@ -52,11 +52,11 @@ impl Clash {
         (&self.set, &self.first, &self.second, self.scope.as_deref())
     }
 
-    /// `conjunto 'x' (escopo): 'a' e 'b' não podem ser acumulados por who`.
+    /// `set 'x' (scope): 'a' and 'b' cannot be held together by who`.
     pub fn describe(&self, who: &str) -> String {
         let scope = self.scope.as_deref().unwrap_or("global");
         format!(
-            "conjunto '{}' ({scope}): '{}' e '{}' não podem ser acumulados por {who}",
+            "set '{}' ({scope}): '{}' and '{}' cannot be held together by {who}",
             self.set, self.first, self.second
         )
     }
@@ -274,10 +274,10 @@ impl SeparationOfDuties {
             let bare = Subject::user(id.clone());
             return match source.current(&bare) {
                 Ok(now) if now.id == bare.id => Ok(Some(now)),
-                Ok(_) => Err(Violation::new(self.name(), "a fonte devolveu outro sujeito")),
+                Ok(_) => Err(Violation::new(self.name(), "the source returned another subject")),
                 Err(e) => Err(Violation::new(
                     self.name(),
-                    format!("não foi possível ler {id} para julgar o grant: {e}"),
+                    format!("could not read {id} to judge the grant: {e}"),
                 )),
             };
         }
@@ -291,7 +291,7 @@ impl SeparationOfDuties {
         if self.strict && in_a_set {
             return Err(Violation::new(
                 self.name(),
-                format!("não há como ler os papéis de {id} para julgar o grant"),
+                format!("there is no way to read the roles of {id} to judge the grant"),
             ));
         }
         Ok(None)
@@ -305,7 +305,7 @@ impl SeparationOfDuties {
         after: &Subject,
     ) -> Option<(Clash, String)> {
         let was = clashes_of(engine, before, proposal.before, proposal.now);
-        let who = after.id.clone().unwrap_or_else(|| "o sujeito".to_string());
+        let who = after.id.clone().unwrap_or_else(|| "the subject".to_string());
         clashes_of(engine, after, proposal.after, proposal.now)
             .into_iter()
             .find(|c| !was.iter().any(|w| w.key() == c.key()))
@@ -316,10 +316,10 @@ impl SeparationOfDuties {
 fn matcher_label(matcher: &SubjectMatcher) -> String {
     match matcher {
         SubjectMatcher::User { id } => id.clone(),
-        SubjectMatcher::Role { id } => format!("o papel {id}"),
-        SubjectMatcher::Principal { name } => format!("o principal {name}"),
-        SubjectMatcher::Any => "qualquer sujeito".to_string(),
-        SubjectMatcher::Relation { .. } => "quem tem a relação".to_string(),
+        SubjectMatcher::Role { id } => format!("the role {id}"),
+        SubjectMatcher::Principal { name } => format!("the principal {name}"),
+        SubjectMatcher::Any => "any subject".to_string(),
+        SubjectMatcher::Relation { .. } => "whoever holds the relation".to_string(),
     }
 }
 

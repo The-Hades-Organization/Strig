@@ -1,5 +1,5 @@
-//! Permissão por campo: o que um grant com campos dá e tira, como combina com as estratégias, com
-//! `implied_by` e `depends_on`, e que uma política sem campos decide como sempre decidiu.
+//! Per-field permission: what a grant with fields gives and takes, how it combines with the strategies, with
+//! `implied_by` and `depends_on`, and that a policy without fields decides as it always did.
 
 use strig::{
     Catalog, Condition, Context, Effect, Engine, FieldSet, Grant, GrantError, Operand, PermissionDef, Reason, Request,
@@ -22,7 +22,7 @@ fn catalog(declare: bool) -> Catalog {
         })
         .permission(PermissionDef::new("document.manage").targets(["document", "project"]))
         .build()
-        .expect("catálogo")
+        .expect("catalog")
 }
 
 fn engine(declare: bool) -> Engine {

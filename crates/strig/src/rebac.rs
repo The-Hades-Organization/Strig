@@ -655,19 +655,19 @@ static THIS: Rewrite = Rewrite::This;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RebacError {
-    #[error("profundidade máxima de relação ({0}) excedida")]
+    #[error("maximum relation depth ({0}) exceeded")]
     DepthExceeded(usize),
-    #[error("orçamento de nós de relação ({0}) excedido")]
+    #[error("relation node budget ({0}) exceeded")]
     BudgetExceeded(usize),
     /// The relation being exclusion-subtracted is derived from itself, so its answer is undefined.
-    #[error("ciclo de relação sob uma exclusão")]
+    #[error("relation cycle under an exclusion")]
     Cycle,
     /// The tuple store could not answer ([`TupleStore::try_visit`]); the check is undecided.
-    #[error("repositório de tuplas indisponível: {0}")]
+    #[error("tuple store unavailable: {0}")]
     Unavailable(String),
     /// A tuple that subtracts (`but not`) has a condition or expiry that cannot be evaluated, so
     /// what it removes is unknown. It never reads as "removes nothing".
-    #[error("tupla com condição ou expiração indecidível sob uma exclusão: {0}")]
+    #[error("tuple with an undecidable condition or expiry under an exclusion: {0}")]
     Undecided(String),
 }
 

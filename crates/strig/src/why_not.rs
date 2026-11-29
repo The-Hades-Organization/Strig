@@ -576,10 +576,10 @@ fn failing_leaves(node: &ConditionTrace, failed: &mut Vec<String>, unresolved: &
             _ => failed.push(node.label.clone()),
         },
         _ => {
-            let negated = node.label == "não";
+            let negated = node.label == "not";
             if negated {
                 let inner: Vec<&str> = node.children.iter().map(|c| c.label.as_str()).collect();
-                failed.push(format!("não ({})", inner.join(", ")));
+                failed.push(format!("not ({})", inner.join(", ")));
                 return;
             }
             for child in &node.children {

@@ -1,4 +1,4 @@
-//! Precedência da estratégia padrão, overrides e pré-carga de capacidades.
+//! Precedence of the default strategy, overrides and capability preloading.
 
 mod support;
 

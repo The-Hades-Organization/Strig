@@ -1,4 +1,4 @@
-//! Fluxo de pedido pendente: propor, aprovar ou recusar por outro ator, expirar e auditar.
+//! Pending request flow: propose, approve or reject by another actor, expire and audit.
 
 mod support;
 
@@ -60,14 +60,14 @@ impl Scene {
 fn pending_of(proposed: Proposed) -> strig::PendingRequest {
     match proposed {
         Proposed::Pending(request) => request,
-        other => panic!("esperava um pedido pendente, veio {other:?}"),
+        other => panic!("expected a pending request, got {other:?}"),
     }
 }
 
 fn violations_of(error: ApprovalError) -> Vec<String> {
     match error {
         ApprovalError::Refused(violations) => violations.into_iter().map(|v| v.invariant).collect(),
-        other => panic!("esperava recusa, veio {other:?}"),
+        other => panic!("expected a refusal, got {other:?}"),
     }
 }
 
@@ -101,7 +101,7 @@ fn a_change_the_policy_does_not_cover_applies_at_once() {
         .propose(&scene.review(T0), &admin("ana"), &remove, "r1", None)
         .unwrap()
     else {
-        panic!("sem regra para remove, aplica na hora");
+        panic!("no rule for remove, applies at once");
     };
     assert_eq!(grants.len(), 1);
     assert!(store.list().unwrap().is_empty());
@@ -247,14 +247,14 @@ fn a_refusal_carries_its_reason_and_closes_the_request() {
     let empty = flow.reject(&scene.review(T0), &admin("caio"), "r1", "  ").unwrap_err();
     assert_eq!(violations_of(empty), ["mutation"]);
     let request = flow
-        .reject(&scene.review(T0 + 5), &admin("caio"), "r1", "fora da janela de mudança")
+        .reject(&scene.review(T0 + 5), &admin("caio"), "r1", "outside the change window")
         .unwrap();
     assert_eq!(
         request.status,
         PendingStatus::Rejected {
             by: "caio".into(),
             at: T0 + 5,
-            reason: "fora da janela de mudança".into()
+            reason: "outside the change window".into()
         }
     );
     let again = flow.approve(&scene.review(T0 + 6), &admin("caio"), "r1").unwrap_err();

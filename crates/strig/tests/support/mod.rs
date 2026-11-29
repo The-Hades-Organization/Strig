@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-//! Domínio de exemplo dos testes: organização → projeto → tipo de documento → documento.
+//! Example domain of the tests: organization -> project -> document kind -> document.
 
 use strig::{
     Anchor, Catalog, Engine, Grant, PermissionDef, PermissionHolder, RequireMeta, Resource, ResourceOwner,
@@ -64,10 +64,10 @@ pub fn catalog() -> Catalog {
                     .implied_by(["document.export"]),
             );
     }
-    builder.build().expect("catálogo de exemplo")
+    builder.build().expect("example catalog")
 }
 
-/// Dono do recurso e quem tem `org.manage` passam direto.
+/// The resource owner and whoever holds `org.manage` pass straight through.
 pub fn engine() -> Engine {
     Engine::builder(catalog())
         .override_with(ResourceOwner::new("owner"))
@@ -91,7 +91,7 @@ pub fn document(id: &str, ty: &str) -> Resource {
         .within("org", ORG)
 }
 
-/// Grant de papel restrito à organização.
+/// Role grant restricted to the organization.
 pub fn role_grant(id: &str, role: &str, key: &str, allow: bool, target: TargetSelector) -> Grant {
     let grant = if allow {
         Grant::allow(id, SubjectMatcher::role(role), key, target)

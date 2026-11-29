@@ -1,7 +1,7 @@
-//! Janela gpui: avaliação com rastro, matriz de acesso com simulação e leitura da auditoria.
+//! gpui window: evaluation with trace, access matrix with simulation and audit reading.
 //!
-//! Os arquivos são relidos sozinhos quando mudam no disco, então dá para editar o cenário no
-//! editor de sempre e ver a decisão mudar.
+//! The files are reloaded on their own when they change on disk, so you can edit the scenario in
+//! your usual editor and watch the decision change.
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ use crate::trail::{ChainStatus, Replay, Trail};
 
 const SANS: &str = "Noto Sans";
 const MONO: &str = "JetBrains Mono";
-/// Cinzel Medium (OFL): tipografia do logotipo da marca, só para o nome do produto no cabeçalho.
+/// Cinzel Medium (OFL): typeface of the brand logotype, only for the product name in the header.
 const WORDMARK: &str = "Cinzel";
 const KEY_CONTEXT: &str = "StrigInspect";
 
@@ -48,7 +48,7 @@ actions!(
     ]
 );
 
-/// O que a janela mostra ao abrir: seleção, grants desligados e aba.
+/// What the window shows on open: selection, disabled grants and tab.
 #[derive(Default)]
 pub struct Start {
     pub subject: Option<String>,
@@ -109,7 +109,7 @@ fn load_fonts(cx: &mut App) {
     }
 }
 
-/// A janela segue a aparência do sistema e troca quando ela muda.
+/// The window follows the system appearance and switches when it changes.
 fn is_dark(window: &Window) -> bool {
     matches!(
         window.appearance(),
@@ -117,7 +117,7 @@ fn is_dark(window: &Window) -> bool {
     )
 }
 
-/// Barras finas na cor da borda, como as do playground.
+/// Thin bars in the border color, like the playground's.
 fn style_scrollbars(cx: &mut App, t: Tokens) {
     let theme = gpui_component::Theme::global_mut(cx);
     theme.scrollbar = gpui::transparent_black();
@@ -147,7 +147,7 @@ fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// O modificador dos atalhos como a plataforma escreve: ⌘ no macOS, Ctrl+ no resto.
+/// The shortcut modifier as the platform writes it: ⌘ on macOS, Ctrl+ elsewhere.
 fn shortcut(key: &str) -> String {
     if cfg!(target_os = "macos") {
         format!("⌘{key}")
@@ -156,7 +156,7 @@ fn shortcut(key: &str) -> String {
     }
 }
 
-/// Ícones desenhados para o app, embutidos no binário.
+/// Icons drawn for the app, embedded in the binary.
 struct Assets;
 
 impl AssetSource for Assets {
@@ -190,11 +190,11 @@ impl AssetSource for Assets {
     }
 }
 
-/// Paleta da marca Strig (`brand/` do site de docs), nos dois temas.
+/// Strig brand palette (`brand/` of the docs site), in both themes.
 ///
-/// Vinho da marca (`brand`) para o símbolo e para o veredito `deny`; verde para `allow`; rosa-cinza de apoio (`accent`) para
-/// estrutura, seleção e foco; `caution_ink` para quem, onde e números; `ornament` só como ornamento,
-/// nunca como texto; violeta (`err`) para defeito de texto, que não divide matiz com nenhum efeito.
+/// Brand wine (`brand`) for the symbol and the `deny` verdict; green for `allow`; supporting gray-pink (`accent`) for
+/// structure, selection and focus; `caution_ink` for who, where and numbers; `ornament` only as ornament,
+/// never as text; violet (`err`) for text defects, which shares no hue with any effect.
 #[derive(Clone, Copy)]
 struct Tokens {
     bg: Hsla,
@@ -227,13 +227,13 @@ struct Tokens {
 
 type Tone = (Hsla, Hsla, Hsla);
 
-/// Raios da identidade: 4 (código em linha), 8 (controles), 14 (cartões); a pílula é `rounded_full`.
+/// Identity radii: 4 (inline code), 8 (controls), 14 (cards); the pill is `rounded_full`.
 const R1: f32 = 4.0;
 const R2: f32 = 8.0;
 const R3: f32 = 14.0;
 
-/// Um tema: `[bg, panel, sunk, line, line-strong, ink, mute, comment, accent, accent-bg, ornament,
-/// caution-ink, caution-bg, deny, deny-bg, err, allow, allow-bg]`, na ordem da tabela de `DESIGN.md`.
+/// A theme: `[bg, panel, sunk, line, line-strong, ink, mute, comment, accent, accent-bg, ornament,
+/// caution-ink, caution-bg, deny, deny-bg, err, allow, allow-bg]`, in the order of the `DESIGN.md` table.
 const LIGHT: [u32; 18] = [
     0xFFFFFF, 0xF8F6F6, 0xF1EEEE, 0xE4DEDE, 0xCFC5C5, 0x111111, 0x5C4A4A, 0x665252, 0x7D4A4A, 0xF3E6E6, 0x996C6C,
     0x6F5200, 0xF5EBCB, 0xB01030, 0xFBE4E8, 0x7A35B5, 0x1B6B3A, 0xDDF1E4,
@@ -247,7 +247,7 @@ fn hex(color: u32) -> Hsla {
     rgb(color).into()
 }
 
-/// Mistura `fg` com `bg`: `weight` é a parte de `fg`. Dá a borda de um tom a partir da cor e do fundo.
+/// Mixes `fg` with `bg`: `weight` is the share of `fg`. Gives a tone's border from the color and the background.
 fn mix(fg: u32, bg: u32, weight: f32) -> Hsla {
     let channel = |shift: u32| {
         let a = ((fg >> shift) & 0xFF) as f32;
@@ -325,7 +325,7 @@ impl Tokens {
         (self.caution_ink, self.caution_bg, self.caution_line)
     }
 
-    /// Defeito de texto ou de leitura: nunca divide forma nem cor com o deny.
+    /// Text or read defect: never shares shape or color with deny.
     fn error(&self) -> Tone {
         (self.err, self.err_bg, self.err_line)
     }
@@ -342,7 +342,7 @@ pub enum Tab {
     Audit,
 }
 
-/// A lista que recebe as setas do teclado na aba Avaliação.
+/// The list that receives the keyboard arrows on the Evaluation tab.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Subject,
@@ -370,8 +370,8 @@ impl Field {
     }
 }
 
-/// Rótulo em capitais espaçadas. O gpui não tem espaçamento entre letras, então cada letra
-/// recebe um espaço fino depois (aproxima os 0.16 em do playground).
+/// Label in spaced capitals. gpui has no letter spacing, so each letter
+/// gets a thin space after it (approximates the playground's 0.16 em).
 fn caps(s: &str) -> SharedString {
     let mut out = String::new();
     let mut letters = s.chars().peekable();
@@ -388,8 +388,8 @@ fn caps(s: &str) -> SharedString {
     out.into()
 }
 
-/// JSON com as cores de realce do playground: chaves em `accent`, textos em `mute`, números e booleanos
-/// em `caution_ink`, e `allow`/`deny` na cor do efeito.
+/// JSON with the playground's highlight colors: keys in `accent`, strings in `mute`, numbers and booleans
+/// in `caution_ink`, and `allow`/`deny` in the effect's color.
 fn json_text(t: Tokens, json: String) -> StyledText {
     let paint = |color: Hsla, bold: bool| HighlightStyle {
         color: Some(color),
@@ -448,7 +448,7 @@ fn mono(s: impl Into<SharedString>) -> Div {
     div().font_family(MONO).text_size(px(12.5)).child(s.into())
 }
 
-/// Mensagem de erro de leitura que sempre começa pelo nome do arquivo e diz o que fazer.
+/// Read error message that always starts with the file name and says what to do.
 fn failure(path: &std::path::Path, error: &str, hint: &str) -> String {
     let name = path
         .file_name()
@@ -471,7 +471,7 @@ fn effect_text(effect: Effect) -> &'static str {
     }
 }
 
-/// Selo em pílula: ícone + rótulo, com borda e fundo do estado.
+/// Pill badge: icon + label, with the state's border and background.
 fn label(icon_name: Option<&str>, caption: impl Into<SharedString>, tone: Tone) -> Div {
     let (fg, bg, line) = tone;
     div()
@@ -492,8 +492,8 @@ fn label(icon_name: Option<&str>, caption: impl Into<SharedString>, tone: Tone) 
         .child(caption.into())
 }
 
-/// O selo da decisão: o disco inteiro no allow, o disco mordido pela marca (as presas) no deny, e o
-/// ícone do efeito no centro. A palavra do veredito vai ao lado, então a forma nunca depende só da cor.
+/// The decision badge: the whole disc for allow, the disc bitten by the brand (the fangs) for deny, and the
+/// effect icon in the center. The verdict word goes beside it, so the shape never depends on color alone.
 fn seal(t: Tokens, effect: Effect, size: f32) -> Div {
     let (fg, fg_bg, _) = t.effect(effect);
     let (disc, glyph) = match effect {
@@ -520,7 +520,7 @@ fn effect_label(t: Tokens, effect: Effect) -> Div {
     }
 }
 
-/// Caixa com cabeçalho cinza.
+/// Box with a gray header.
 fn boxed(t: Tokens, header: impl IntoElement, body: impl IntoElement) -> Div {
     div()
         .flex()
@@ -585,7 +585,7 @@ fn button(t: Tokens, id: &'static str, icon_name: &str, caption: &'static str, t
         .child(caption)
 }
 
-/// Dica de atalho de teclado.
+/// Keyboard shortcut hint.
 fn kbd(t: Tokens, keys: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
@@ -600,7 +600,7 @@ fn kbd(t: Tokens, keys: impl Into<SharedString>) -> Div {
         .child(keys.into())
 }
 
-/// Por que a decisão saiu assim, quando um grant que teria permitido foi descartado.
+/// Why the decision came out this way, when a grant that would have allowed was discarded.
 struct Insight {
     lead: String,
     expression: Option<String>,
@@ -673,7 +673,7 @@ fn target_text(grant: &Grant) -> String {
     }
 }
 
-/// Data UTC de um instante em milissegundos desde 1970.
+/// UTC date of an instant in milliseconds since 1970.
 fn timestamp(ms: u64) -> String {
     let secs = ms / 1000;
     let (days, rem) = (secs / 86_400, secs % 86_400);
@@ -694,7 +694,7 @@ fn timestamp(ms: u64) -> String {
     )
 }
 
-/// O estado da cadeia, com o nível como identificador.
+/// The chain state, with the level as identifier.
 fn chain_text(chain: &ChainStatus) -> Div {
     let level = || mono("forensic").whitespace_nowrap();
     match chain {
@@ -753,7 +753,7 @@ fn outcome_label(t: Tokens, outcome: &AuditOutcome) -> Div {
     }
 }
 
-/// O que a simulação mudou, para mostrar os grants desligados no lugar deles.
+/// What the simulation changed, to show the disabled grants in their place.
 struct Sim<'a> {
     baseline: &'a Explanation,
     grants: &'a [Grant],
@@ -913,7 +913,7 @@ impl InspectView {
         }
     }
 
-    // Teclado
+    // Keyboard
 
     fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
         self.keyboard = true;
@@ -990,7 +990,7 @@ impl InspectView {
         cx.notify();
     }
 
-    /// Anel de foco na linha ativa da lista que recebe as setas.
+    /// Focus ring on the active row of the list that receives the arrows.
     fn ring(&self, t: Tokens, on: bool) -> Hsla {
         if self.ring && on {
             t.accent
@@ -999,7 +999,7 @@ impl InspectView {
         }
     }
 
-    // Cabeçalho
+    // Header
 
     fn header(&self, t: Tokens, cx: &mut Context<Self>) -> Div {
         let tab = |id: &'static str, glyph: &'static str, caption: &'static str, tab: Tab, cx: &mut Context<Self>| {
@@ -1121,7 +1121,7 @@ impl InspectView {
             )
     }
 
-    // Barra lateral
+    // Sidebar
 
     fn picker(&self, t: Tokens, field: Field, items: &[String], cx: &mut Context<Self>) -> Div {
         let selected = self.selected(field);
@@ -1229,7 +1229,7 @@ impl InspectView {
             .children(added)
     }
 
-    /// O vazio de uma aba sem cenário: arquivo passado e ilegível aponta a faixa de erro; nenhum arquivo ensina a flag.
+    /// The empty state of a tab without a scenario: a file that was passed but is unreadable points to the error banner; no file teaches the flag.
     fn no_scenario(&self, purpose: &str) -> String {
         match &self.scenario_path {
             Some(_) => "The scenario could not be read: see the error above.".to_string(),
@@ -1472,7 +1472,7 @@ impl InspectView {
     }
 }
 
-/// Os atalhos de teclado, no rodapé da barra lateral.
+/// The keyboard shortcuts, in the sidebar footer.
 fn shortcuts(t: Tokens) -> Div {
     let row = |keys: Vec<String>, what: &'static str| {
         div()
@@ -1551,7 +1551,7 @@ fn section_heading(t: Tokens, title: &str, sub: Option<&str>) -> Div {
         })
 }
 
-/// Aviso em faixa: ícone + texto, no tom do estado.
+/// Banner notice: icon + text, in the state's tone.
 fn note(t: Tokens, icon_name: &str, body: impl IntoElement, tone: Tone) -> Div {
     let (fg, bg, line) = tone;
     div()
@@ -1589,7 +1589,7 @@ fn fact(t: Tokens, name: impl Into<SharedString>, value: impl IntoElement) -> Di
         .child(div().font_weight(FontWeight::MEDIUM).text_color(t.ink).child(value))
 }
 
-/// O rastro de uma decisão: veredito, caminho do recurso e a linha do tempo dos grants.
+/// The trace of a decision: verdict, resource path and the grants timeline.
 fn explanation_panel(t: Tokens, e: &Explanation, sim: Option<Sim>) -> Div {
     let effect = e.decision.effect;
     let decisive = e.decisive();
@@ -1852,7 +1852,7 @@ fn explanation_panel(t: Tokens, e: &Explanation, sim: Option<Sim>) -> Div {
         })
 }
 
-/// Identidade e alvo de um grant numa linha que quebra recuada sob o nome.
+/// Identity and target of a grant on a line that wraps, indented under the name.
 fn grant_identity(t: Tokens, grant: &Grant, rank: Option<usize>, hot: bool) -> Div {
     div()
         .flex()
@@ -1924,7 +1924,7 @@ fn badge(t: Tokens, glyph: &str, fg: Hsla, bg: Hsla) -> Div {
         .child(icon(glyph, 16.0, fg))
 }
 
-/// Um grant na linha do tempo: ícone do destino, identidade, alvo e, quando há, a árvore da condição.
+/// A grant on the timeline: target icon, identity, target and, when present, the condition tree.
 fn timeline_item(t: Tokens, n: String, trace: &GrantTrace, outcome: Effect, decisive: Option<&GrantTrace>) -> Div {
     let is_decisive = decisive.is_some_and(|d| std::ptr::eq(d, trace));
     let explains = matches!(
@@ -1991,7 +1991,7 @@ fn timeline_item(t: Tokens, n: String, trace: &GrantTrace, outcome: Effect, deci
         })
 }
 
-/// Um grant desligado na simulação, no lugar e com o número originais.
+/// A grant disabled in the simulation, in its original place and with its original number.
 fn disabled_item(t: Tokens, n: String, grant: &Grant) -> Div {
     div().py(px(6.0)).opacity(0.6).child(timeline_row(
         t,

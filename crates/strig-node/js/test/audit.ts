@@ -1,5 +1,5 @@
-// Modo de falha, sink em JavaScript, fila de retentativa, redação e âncora da cadeia de auditoria.
-// Roda nos dois alvos (N-API e wasm); `run.js` importa este arquivo.
+// Failure mode, JavaScript sink, retry queue, redaction and anchor of the audit chain.
+// Runs in both targets (N-API and wasm); `run.js` imports this file.
 import assert from 'node:assert/strict';
 import { load } from '../dist/node.js';
 import type { ApplyInput, EngineHooks, Grant, Subject } from '../dist/index.js';
@@ -39,7 +39,7 @@ const input = (id: string, audit: ApplyInput['audit'] = { level: 'forensic' }, e
   ({ actor, current: [], mutation: { add: grant(id) }, audit, now: T0, ...extra }) as ApplyInput;
 
 for (const backend of ['native', 'wasm'] as const) {
-  await test(`${backend}: sem sink o audit só é devolvido, e fica written`, async () => {
+  await test(`${backend}: without a sink the audit is only returned, and stays written`, async () => {
     const { Engine } = await load({ backend });
     const out = new Engine(SPEC).apply(input('g1'));
     assert.equal(out.ok, true);
@@ -47,7 +47,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(typeof out.audit?.hash, 'string');
   });
 
-  await test(`${backend}: sink que lança recusa em closed, e a mudança segue em open`, async () => {
+  await test(`${backend}: a throwing sink refuses in closed, and the change goes on in open`, async () => {
     const { Engine } = await load({ backend });
     let down = true;
     const taken: Array<Record<string, unknown>> = [];
@@ -66,9 +66,9 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(engine.auditStats().pending, 0);
 
     const open = engine.apply(input('g1', { level: 'forensic', failMode: 'open' }));
-    assert.equal(open.ok, true, 'open: a mudança segue');
+    assert.equal(open.ok, true, 'open: the change goes on');
     assert.equal(open.auditStatus, 'pending');
-    assert.equal(typeof open.audit?.hash, 'string', 'o registro pendente é devolvido');
+    assert.equal(typeof open.audit?.hash, 'string', 'the pending record is returned');
     assert.equal(engine.auditStats().pending, 1);
     assert.equal(taken.length, 0);
 
@@ -82,15 +82,15 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(
       taken.map((r) => r.object),
       ['g1', 'g2'],
-      'a fila esvazia na ordem',
+      'the queue drains in order',
     );
-    assert.equal(taken[1]?.prev_hash, taken[0]?.hash, 'a cadeia chega ao sink em ordem');
+    assert.equal(taken[1]?.prev_hash, taken[0]?.hash, 'the chain reaches the sink in order');
     const check = engine.apply(input('g3', { level: 'forensic', prevHash: second.audit?.hash as string }));
     assert.equal(check.auditStatus, 'written');
     assert.equal(taken.length, 3);
   });
 
-  await test(`${backend}: precedência do modo: chamada, permissão, padrão`, async () => {
+  await test(`${backend}: mode precedence: call, permission, default`, async () => {
     const { Engine } = await load({ backend });
     const engine = new Engine(SPEC, {
       auditSink: () => {
@@ -100,13 +100,13 @@ for (const backend of ['native', 'wasm'] as const) {
     });
     const run = (permission: string, failMode?: 'open' | 'closed') =>
       engine.apply({ ...input('g', { level: 'standard', failMode }), mutation: { add: grant('g', permission) } } as never);
-    assert.equal(run('project.view').ok, false, 'padrão closed');
-    assert.equal(run('project.edit').ok, true, 'a permissão abre');
-    assert.equal(run('project.edit', 'closed').ok, false, 'a chamada vence a permissão');
-    assert.equal(run('project.view', 'open').ok, true, 'a chamada abre');
+    assert.equal(run('project.view').ok, false, 'default closed');
+    assert.equal(run('project.edit').ok, true, 'the permission opens');
+    assert.equal(run('project.edit', 'closed').ok, false, 'the call beats the permission');
+    assert.equal(run('project.view', 'open').ok, true, 'the call opens');
   });
 
-  await test(`${backend}: fila cheia descarta, avisa e a cadeia dos gravados segue verificável`, async () => {
+  await test(`${backend}: a full queue drops, warns and the chain of the written ones stays verifiable`, async () => {
     const { Engine, verifyAuditChain } = await load({ backend });
     let down = true;
     const taken: Array<Record<string, unknown>> = [];
@@ -135,7 +135,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(verifyAuditChain(taken), { ok: true, head: taken[0]?.hash });
   });
 
-  await test(`${backend}: redação mascara antes de gravar e de calcular o hash`, async () => {
+  await test(`${backend}: redaction masks before writing and before computing the hash`, async () => {
     const { Engine, verifyAuditChain } = await load({ backend });
     const taken: Array<Record<string, unknown>> = [];
     const engine = new Engine(SPEC, {
@@ -154,20 +154,20 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(record.meta.reason, 'x');
     assert.equal(record.actor_detail.attrs.email, '***');
     assert.doesNotMatch(JSON.stringify(taken), /203\.0\.113\.42|root@example\.com/);
-    assert.equal(verifyAuditChain(taken).ok, true, 'o hash cobre a versão redigida');
+    assert.equal(verifyAuditChain(taken).ok, true, 'the hash covers the redacted version');
 
     const broken = new Engine(SPEC, {
       auditSink: () => undefined,
       auditRedact: () => {
-        throw new Error('sem acesso ao cofre');
+        throw new Error('no access to the vault');
       },
       auditPolicy: { failMode: 'open' },
     }).apply(input('g1'));
-    assert.equal(broken.ok, false, 'redação que falha recusa mesmo em open');
-    assert.match(broken.violations?.[0]?.message ?? '', /sem acesso ao cofre/);
+    assert.equal(broken.ok, false, 'a redaction that fails refuses even in open');
+    assert.match(broken.violations?.[0]?.message ?? '', /no access to the vault/);
   });
 
-  await test(`${backend}: verifyAuditChain com âncora`, async () => {
+  await test(`${backend}: verifyAuditChain with an anchor`, async () => {
     const { Engine, verifyAuditChain } = await load({ backend });
     const records: Array<Record<string, unknown>> = [];
     const engine = new Engine(SPEC, { auditSink: (r) => void records.push(r) });
@@ -189,7 +189,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(tampered.ok === false && tampered.index, 1);
   });
 
-  await test(`${backend}: sink não reentra no motor`, async () => {
+  await test(`${backend}: a sink does not re-enter the engine`, async () => {
     const { Engine } = await load({ backend });
     let code: string | undefined;
     const engine: InstanceType<typeof Engine> = new Engine(SPEC, {
@@ -206,4 +206,4 @@ for (const backend of ['native', 'wasm'] as const) {
   });
 }
 
-if (failures) console.log(`# audit: ${failures} falha(s)`);
+if (failures) console.log(`# audit: ${failures} failure(s)`);

@@ -1,6 +1,6 @@
-//! Os tipos de consulta da Strig em JSON. Os que o núcleo não serializa (`Expr`,
-//! `FilterShape`, `SubjectRef`, ...) ganham aqui uma forma estável: `op` marca o nó de uma
-//! expressão e `type` marca o formato de uma forma, de uma parte ou de um caminho.
+//! Strig query types as JSON. Those the core does not serialize (`Expr`,
+//! `FilterShape`, `SubjectRef`, ...) get a stable shape here: `op` marks the node of an
+//! expression and `type` marks the format of a shape, a party or a path.
 
 use serde_json::{Value, json};
 use strig::{AccessVia, Expr, FilterResidual, FilterShape, ObjectRef, SubjectRef};
@@ -20,7 +20,7 @@ pub fn expr_json(expr: &Expr) -> Value {
         Expr::Not(inner) => json!({"op": "not", "expr": expr_json(inner)}),
         Expr::And(items) => json!({"op": "and", "exprs": items.iter().map(expr_json).collect::<Vec<_>>()}),
         Expr::Or(items) => json!({"op": "or", "exprs": items.iter().map(expr_json).collect::<Vec<_>>()}),
-        // Um nó que este binding não conhece nunca vira permissão: é resíduo, a checar linha a linha.
+        // A node this binding does not know never becomes a permission: it is a residual, to be checked row by row.
         _ => json!({"op": "unknown"}),
     }
 }
@@ -61,7 +61,7 @@ pub fn subject_ref_json(subject: &SubjectRef) -> Value {
     }
 }
 
-/// Lê um `SubjectRef` na mesma forma que `subject_ref_json` escreve.
+/// Reads a `SubjectRef` in the same shape that `subject_ref_json` writes.
 pub fn parse_subject_ref(value: Value) -> BindingResult<SubjectRef> {
     let field = |name: &str| -> BindingResult<String> {
         value
@@ -86,7 +86,7 @@ pub fn parse_subject_ref(value: Value) -> BindingResult<SubjectRef> {
         Some("anyone") => Ok(SubjectRef::Anyone),
         other => Err(BindingError::invalid_input(
             "subject ref",
-            format!("`type` desconhecido: {other:?}"),
+            format!("unknown `type`: {other:?}"),
         )),
     }
 }

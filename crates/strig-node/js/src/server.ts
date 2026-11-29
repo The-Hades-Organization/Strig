@@ -1,6 +1,6 @@
-// Lado servidor em Node e Bun: hub de mudanças, sessões SSE/WebSocket e transportes Redis/Postgres.
-// Fala o mesmo protocolo do crate strig-sync, então instâncias em Rust e em JS trocam mudanças
-// pelo mesmo canal.
+// Server side in Node and Bun: change hub, SSE/WebSocket sessions and Redis/Postgres transports.
+// Speaks the same protocol as the strig-sync crate, so Rust and JS instances exchange changes
+// over the same channel.
 import type { ServerResponse } from 'node:http';
 import type { CapabilitySet, Context as ContextClass, Engine, Grant, Subject } from './index.js';
 import { changeAffects, encodeSse, PROTOCOL_VERSION, revisionReached, sameAnchor } from './protocol.js';
@@ -8,7 +8,7 @@ import type { Anchor, Change, ChangeKind, ClientMessage, Resource, ServerMessage
 
 export interface Transport {
   publish(change: Change): Promise<void>;
-  /** Devolve a função que cancela a assinatura. `onReset` avisa que mudanças podem ter se perdido. */
+  /** Returns the function that cancels the subscription. `onReset` warns that changes may have been lost. */
   subscribe(onChange: (change: Change) => void, onReset?: () => void): Promise<() => Promise<unknown> | unknown>;
 }
 
@@ -85,7 +85,7 @@ export class Hub {
       try {
         listener(item);
       } catch {
-        // um assinante com defeito não derruba os outros
+        // a faulty subscriber does not bring down the others
       }
     }
   }
@@ -97,7 +97,7 @@ export class Hub {
     return stamped;
   }
 
-  /** Traz as mudanças das outras instâncias. Reconexão do transporte vira `resync`. */
+  /** Brings in the changes from the other instances. A transport reconnection becomes `resync`. */
   async startRelay(): Promise<void> {
     if (!this.transport || this.stopRelay) return;
     this.stopRelay = await this.transport.subscribe(
@@ -118,8 +118,8 @@ const sameScope = (a: Resource, b: Resource): boolean =>
   a.path.length === b.path.length && a.path.every((x, i) => sameAnchor(x, b.path[i]!));
 
 /**
- * Sessão de um cliente. `send` recebe cada mensagem do servidor (objeto). Para WebSocket, repasse
- * o texto recebido em `handle`.
+ * A client session. `send` receives each server message (object). For WebSocket, pass
+ * the received text to `handle`.
  */
 export function openSession({
   hub,
@@ -258,7 +258,7 @@ const SSE_HEADERS = {
   connection: 'keep-alive',
 };
 
-/** `Response` de SSE (Bun.serve, Deno, Hono, qualquer runtime com Fetch API). */
+/** SSE `Response` (Bun.serve, Deno, Hono, any runtime with the Fetch API). */
 export function sseResponse(options: SessionOptions): Response {
   const encoder = new TextEncoder();
   let session: Session | undefined;
@@ -282,7 +282,7 @@ export function sseResponse(options: SessionOptions): Response {
   return new Response(body, { headers: SSE_HEADERS });
 }
 
-/** SSE sobre `http.ServerResponse` do Node. */
+/** SSE over Node's `http.ServerResponse`. */
 export function pipeSse(res: ServerResponse, options: SessionOptions): Session {
   res.writeHead(200, SSE_HEADERS);
   const session = openSession({ ...options, send: (message) => res.write(encodeSse(message)) });
@@ -290,7 +290,7 @@ export function pipeSse(res: ServerResponse, options: SessionOptions): Session {
   return session;
 }
 
-/** Provider padrão: carrega os grants e filtra com `engine.capabilities`, como o `EngineProvider` do Rust. */
+/** Default provider: loads the grants and filters with `engine.capabilities`, like Rust's `EngineProvider`. */
 export function engineProvider({
   engine,
   Context,
@@ -306,7 +306,7 @@ export function engineProvider({
   };
 }
 
-/** Transporte em memória: hubs que recebem o mesmo objeto trocam mudanças. */
+/** In-memory transport: hubs that receive the same object exchange changes. */
 export function memoryTransport(): Transport {
   const subscribers = new Set<(change: Change) => void>();
   return {
@@ -328,7 +328,7 @@ const parse = (text: string): Change | undefined => {
   }
 };
 
-/** `redis` (node-redis v4+) e `RedisClient` do Bun: `publish(canal, texto)` e `subscribe(canal, (texto) => ...)`. */
+/** `redis` (node-redis v4+) and Bun's `RedisClient`: `publish(channel, text)` and `subscribe(channel, (text) => ...)`. */
 export interface RedisPublisher {
   publish(channel: string, message: string): unknown;
 }
@@ -341,9 +341,9 @@ export interface RedisSubscriber {
 }
 
 /**
- * Redis pub/sub. Serve para o `redis` (node-redis v4+) e para o `RedisClient` nativo do Bun, que
- * têm a mesma assinatura: `publish(canal, texto)` e `subscribe(canal, (texto) => ...)`. O assinante
- * precisa de uma conexão só dele.
+ * Redis pub/sub. Works with `redis` (node-redis v4+) and with Bun's native `RedisClient`, which
+ * have the same signature: `publish(channel, text)` and `subscribe(channel, (text) => ...)`. The subscriber
+ * needs a connection of its own.
  */
 export function redisTransport({
   publisher,
@@ -391,7 +391,7 @@ export interface IoredisSubscriber {
   off(event: 'reconnecting', listener: () => void): unknown;
 }
 
-/** ioredis: `subscribe(canal)` e evento `message`. */
+/** ioredis: `subscribe(channel)` and the `message` event. */
 export function ioredisTransport({
   publisher,
   subscriber,
@@ -424,7 +424,7 @@ export function ioredisTransport({
   };
 }
 
-/** O que `notify` precisa: `Pool`, `Client` ou a transação do `pg`. */
+/** What `notify` needs: a `Pool`, `Client` or the `pg` transaction. */
 export interface Queryable {
   query(sql: string, params?: unknown[]): Promise<unknown>;
 }
@@ -437,9 +437,9 @@ export interface PgListener extends Queryable {
 }
 
 /**
- * Postgres LISTEN/NOTIFY com o pacote `pg`. `client` publica (Pool ou Client); `listener` é um
- * `Client` conectado e dedicado. Para avisar dentro da transação que grava o grant, chame
- * `notify(tx, canal, mudança)` antes do COMMIT: o aviso só sai se a transação gravar.
+ * Postgres LISTEN/NOTIFY with the `pg` package. `client` publishes (Pool or Client); `listener` is a
+ * connected, dedicated `Client`. To notify inside the transaction that writes the grant, call
+ * `notify(tx, channel, change)` before COMMIT: the notice only goes out if the transaction commits.
  */
 export function pgTransport({
   client,

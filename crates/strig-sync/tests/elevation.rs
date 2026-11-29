@@ -66,9 +66,9 @@ async fn an_approval_is_a_change_and_its_end_an_expiry_notice() {
     assert_eq!(rx.recv().await.unwrap().id.as_deref(), Some("e1"));
 
     tokio::time::sleep(Duration::from_millis(999)).await;
-    assert!(rx.try_recv().is_err(), "nada antes do prazo");
+    assert!(rx.try_recv().is_err(), "nothing before the deadline");
     tokio::time::sleep(Duration::from_millis(2)).await;
-    let expiry = rx.try_recv().expect("aviso de expiração no instante");
+    let expiry = rx.try_recv().expect("expiry notice at the instant");
     assert_eq!(expiry.subject.as_deref(), Some("ana"));
     assert_eq!(expiry.kind, ChangeKind::Grants);
     assert!(store.get("e1").unwrap().is_some());
