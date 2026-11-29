@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Resolver inside the JavaScript engine, on the native and Wasm backends, optional and additive. `hooks.resolver` registers `resourcePath` (resource to full path) and `subjectRoles` (subject to roles), sync or async, and `check`, `checkMany`, `decide`, `explain`, `list` and the new `checkAsync`, `decideAsync`, `explainAsync`, `checkManyAsync` and `listAsync` use them when the request leaves the data out; a request that carries it is judged as before. A resolver that throws, answers with the wrong shape or times out (`timeoutMs`) denies, and the calls that cannot say no throw the new `RESOLVER_FAILED`. A resource kind, role or permission missing from the catalog is a warning (`onWarning`), or the new `UNKNOWN_CATALOG_ENTRY` error with `unknown: 'error'`. See "Resolving the resource path and the subject roles in the engine" in the README.
+
 - `strig lint` rule `L010` (`shadowed-deny`): under `strategy most_specific`, a `deny` that a narrower `allow` overrides is reported with a hint to switch to `deny_overrides`.
 
 - Guide for AI coding tools: `AGENTS.md` (working in the repository, and using Strig with a minimal example per language, each one run by the existing CI jobs), `.github/copilot-instructions.md` and `.cursor/rules/strig.mdc`, and a "For AI agents" page on the docs site.
