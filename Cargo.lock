@@ -7374,6 +7374,9 @@ dependencies = [
  "jsonwebtoken",
  "metrics",
  "metrics-exporter-prometheus",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
  "reqwest 0.12.28",
  "rustls",
  "rustls-native-certs",
@@ -7394,6 +7397,7 @@ dependencies = [
  "toml 0.8.23",
  "tower",
  "tracing",
+ "tracing-opentelemetry",
  "tracing-subscriber",
 ]
 

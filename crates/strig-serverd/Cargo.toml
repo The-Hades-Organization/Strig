@@ -22,6 +22,8 @@ path = "src/main.rs"
 default = ["envoy"]
 ## Envoy External Authorization (gRPC) on its own listener.
 envoy = ["strig-server/envoy"]
+## Export spans over OTLP/HTTP (`[otel] endpoint`). Without it, setting an endpoint is an error.
+otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
 
 [dependencies]
 strig = { workspace = true, features = ["dsl", "dsl-fs"] }
@@ -53,7 +55,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 toml = "0.8"
 tower = { version = "0.5", features = ["util"] }
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "registry"] }
+opentelemetry = { version = "0.33", optional = true }
+opentelemetry_sdk = { version = "0.33", optional = true, features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", optional = true, default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
+tracing-opentelemetry = { version = "0.34", optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync"] }

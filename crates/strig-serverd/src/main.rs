@@ -6,6 +6,7 @@
 mod app;
 mod auth;
 mod config;
+mod otel;
 mod policy;
 mod reload;
 mod remote;
@@ -120,13 +121,23 @@ fn overlay(mut config: Config, cli: &Cli) -> Result<Config, String> {
     Ok(config)
 }
 
-fn init_logging(config: &Config) {
+fn init_logging(config: &Config) -> Result<otel::Guard, String> {
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let (export, guard) = otel::layer(&config.otel)?;
     let filter = EnvFilter::try_new(&config.log.level).unwrap_or_else(|_| EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
-    match config.log.format {
-        LogFormat::Json => builder.json().init(),
-        LogFormat::Text => builder.init(),
-    }
+    let format = match config.log.format {
+        LogFormat::Json => tracing_subscriber::fmt::layer().json().boxed(),
+        LogFormat::Text => tracing_subscriber::fmt::layer().boxed(),
+    };
+    tracing_subscriber::registry()
+        .with(export)
+        .with(format.with_filter(filter))
+        .try_init()
+        .map_err(|e| e.to_string())?;
+    Ok(guard)
 }
 
 fn server_config(config: &Config) -> ServerConfig {
@@ -203,7 +214,13 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    init_logging(&config);
+    let _otel = match init_logging(&config) {
+        Ok(guard) => guard,
+        Err(message) => {
+            eprintln!("strig-server: {message}");
+            return ExitCode::from(2);
+        }
+    };
     match run(config, cli.check).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {

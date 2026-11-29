@@ -562,3 +562,22 @@ async fn racing_writes_over_redis_cannot_both_pass() {
     )
     .await;
 }
+
+#[cfg(not(feature = "otel"))]
+#[test]
+fn an_otel_endpoint_without_the_feature_is_refused_at_start() {
+    let mut server = start("otel-off", "[otel]\nendpoint = \"http://127.0.0.1:4318\"\n", &[]);
+    let mut status = None;
+    for _ in 0..50 {
+        if let Some(done) = server.child.try_wait().unwrap() {
+            status = Some(done);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        status.and_then(|s| s.code()),
+        Some(2),
+        "the server must refuse to run without export"
+    );
+}
