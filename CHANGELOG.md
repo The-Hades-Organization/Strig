@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - CI: `release-mcp.yml` publishes `@the-hades-organization/strig-mcp` to npm when a tag `mcp-v<version>` is pushed, with the same guard as the release (commit on `main`, CI passed, tag equal to the package version).
+- Docs: every public item of the published Rust crates is documented (at least 90% per crate on docs.rs), with `# Examples`, `# Errors` and `# Panics` where they apply. `missing_docs`, `clippy::missing_errors_doc` and `clippy::missing_panics_doc` are warnings in the workspace, so CI fails on an undocumented item, and a new `rustdoc` job builds the docs with `-D warnings`.
 - Docs: the READMEs note that Strig was previously named Themis and describe it as an authorization library and policy engine.
 
 ## [1.0.1] - 2026-11-29

@@ -36,3 +36,6 @@ tracing = { workspace = true, optional = true }
 [dev-dependencies]
 strig = { workspace = true, features = ["conformance"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

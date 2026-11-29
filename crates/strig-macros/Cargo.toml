@@ -25,3 +25,6 @@ syn = { version = "2", default-features = false, features = ["parsing", "proc-ma
 
 [dev-dependencies]
 trybuild = "=1.0.125"
+
+[lints]
+workspace = true
