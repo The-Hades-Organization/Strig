@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use crate::field::{FieldExplanation, FieldSet, FieldVerdict};
 use crate::grant::{Effect, Grant, GrantIndex, GrantSource, SubjectMatcher};
 use crate::overrides::Override;
 use crate::rbac::RoleGraph;
-use crate::rebac::{RelationSchema, TupleStore};
+use crate::rebac::{CaveatContext, RelationSchema, TupleStore};
 use crate::resource::{Anchor, Resource};
 use crate::separation::SeparationRule;
 use crate::strategy::{Candidate, DenyOverrides, Strategy};
@@ -685,6 +686,7 @@ impl Engine {
             subject: request.subject,
             resource: request.resource,
             env: ctx.env,
+            tuple: None,
         };
         let tracing = recorder.is_some();
         let mut out = Vec::new();
@@ -763,9 +765,17 @@ impl Engine {
         };
         let fail_safe = grant.effect == Effect::Deny;
         let mut problem = None;
-        match self.subject_matches(ctx, request.subject, roles, &grant.subject, anchor) {
+        let lapsed = RefCell::new(Vec::new());
+        match self.subject_matches(ctx, request, roles, &grant.subject, anchor, &lapsed) {
             Ok(true) => {}
             Ok(false) => {
+                // A tuple that was in the way and was not in force is part of the answer.
+                warnings.extend(
+                    lapsed
+                        .into_inner()
+                        .into_iter()
+                        .map(|note| format!("grant {}: {note}", grant.id)),
+                );
                 judged.verdict = Verdict::SubjectMismatch;
                 return judged;
             }
@@ -809,11 +819,13 @@ impl Engine {
     fn subject_matches(
         &self,
         ctx: &Context<'_>,
-        subject: &Subject,
+        request: &Request<'_>,
         roles: &BTreeSet<String>,
         matcher: &SubjectMatcher,
         anchor: &Anchor,
+        lapsed: &RefCell<Vec<String>>,
     ) -> Result<bool, String> {
+        let subject = request.subject;
         match matcher {
             SubjectMatcher::User { id } => Ok(subject.id.as_deref() == Some(id.as_str())),
             SubjectMatcher::Role { id } => Ok(roles.contains(id)),
@@ -825,14 +837,21 @@ impl Engine {
                 let (Some(object), Some(who)) = (anchor.object_ref(), subject.object_ref()) else {
                     return Ok(false);
                 };
+                let caveats = CaveatContext::new(&self.conditions)
+                    .with_subject(request.subject)
+                    .with_resource(request.resource)
+                    .with_env(ctx.env)
+                    .with_notes(lapsed)
+                    .at(ctx.now);
                 schema
-                    .check_bounded(
+                    .check_with(
                         store,
                         &object,
                         relation,
                         &who,
                         self.max_relation_depth,
                         self.max_relation_nodes,
+                        &caveats,
                     )
                     .map_err(|e| e.to_string())
             }

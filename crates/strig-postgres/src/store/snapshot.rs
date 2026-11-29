@@ -13,7 +13,7 @@ use std::time::Duration;
 use strig::{
     Grant, GrantIndex, GrantSource, ObjectRef, Reached, Resource, Revision, Subject, SubjectMatcher, TupleIndex,
 };
-use strig::{TupleStore, TupleSubject};
+use strig::{TupleCaveat, TupleStore, TupleStoreError, TupleSubject};
 use strig_sync::{Change, ChangeKind};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::task::JoinHandle;
@@ -202,10 +202,15 @@ impl PgStore {
                 Ok(Applied::Delta)
             }
             (Reload::Tuples, ChangeKind::Tuples) if change.tuple().is_some() => {
-                let tuple = change.tuple().expect("checked above");
+                let named = change.tuple().expect("checked above");
                 let _gate = self.shared.gate.lock().await;
-                let present = self.tables.has_tuple(client, &tuple).await?;
-                let next = read(&self.shared.tuples).with_presence(&tuple, present);
+                // The notice names the tuple by its identity; its condition and expiry come from the
+                // table, or the tuple would land in the snapshot without them.
+                let stored = self.tables.stored_tuple(client, &named).await?;
+                let next = match &stored {
+                    Some(tuple) => read(&self.shared.tuples).with_presence(tuple, true),
+                    None => read(&self.shared.tuples).with_presence(&named, false),
+                };
                 replace(&self.shared.tuples, Arc::new(next));
                 Ok(Applied::Delta)
             }
@@ -396,8 +401,23 @@ impl TupleStore for PgTuples {
     fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject)) {
         let snapshot = read(&self.shared.tuples);
         if let Some(subjects) = snapshot.subjects(object, relation) {
-            subjects.iter().for_each(visitor);
+            subjects.iter().for_each(|(subject, _)| visitor(subject));
         }
+    }
+
+    fn try_visit_guarded(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject, Option<&TupleCaveat>),
+    ) -> Result<(), TupleStoreError> {
+        let snapshot = read(&self.shared.tuples);
+        if let Some(subjects) = snapshot.subjects(object, relation) {
+            for (subject, caveat) in subjects {
+                visitor(subject, (!caveat.is_empty()).then_some(caveat));
+            }
+        }
+        Ok(())
     }
 }
 

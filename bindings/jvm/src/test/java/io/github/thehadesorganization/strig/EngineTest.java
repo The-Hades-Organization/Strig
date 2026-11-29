@@ -189,4 +189,33 @@ class EngineTest {
       pool.shutdown();
     }
   }
+
+  @Test
+  void tupleExpiryEndsTheTupleAndNoInstantNeverGrants() {
+    Map<String, Object> spec = new HashMap<>(SPEC);
+    spec.put("relations", List.of());
+    Map<String, Object> viewer =
+        Map.of(
+            "id", "g",
+            "subject", Map.of("kind", "relation", "relation", "viewer"),
+            "permission", "project.view",
+            "target", Map.of("kind", "project", "id", "p1"),
+            "effect", "allow");
+    long now = 1_704_110_400_000L;
+    Map<String, Object> tuple =
+        Map.of(
+            "object", Map.of("kind", "project", "id", "p1"),
+            "relation", "viewer",
+            "subject", Map.of("object", Map.of("kind", "user", "id", "ana")),
+            "expiresAt", now + 1000);
+    try (Engine engine = new Engine(spec);
+        Context open = engine.newContext(Map.of("grants", List.of(viewer), "tuples", List.of(tuple), "now", now));
+        Context noClock = engine.newContext(Map.of("grants", List.of(viewer), "tuples", List.of(tuple)));
+        Context late =
+            engine.newContext(Map.of("grants", List.of(viewer), "tuples", List.of(tuple), "now", now + 1000))) {
+      assertTrue(engine.check(open, request("project.view", "p1")));
+      assertFalse(engine.check(noClock, request("project.view", "p1")));
+      assertFalse(engine.check(late, request("project.view", "p1")));
+    }
+  }
 }

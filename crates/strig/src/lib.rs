@@ -124,7 +124,8 @@ pub use query::{
 };
 pub use rbac::{RbacError, RoleGraph};
 pub use rebac::{
-    InMemoryTuples, RebacError, RelationSchema, Rewrite, Tuple, TupleIndex, TupleStore, TupleStoreError, TupleSubject,
+    CaveatContext, InMemoryTuples, RebacError, RelationSchema, Rewrite, Standing, Tuple, TupleCaveat, TupleIndex,
+    TupleStore, TupleStoreError, TupleSubject,
 };
 pub use recert::{
     Campaign, CampaignReport, CampaignSpec, CampaignStatus, Closed, Decided, DefaultAction, Delegation, ItemState,
