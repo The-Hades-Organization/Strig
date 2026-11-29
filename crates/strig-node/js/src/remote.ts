@@ -26,35 +26,54 @@ export type ErrorCode =
   | 'revision_mismatch'
   | 'internal';
 
+/**
+ * Why a call did not produce a decision: `circuit_open` (refused locally), `timeout`, `unreachable` (network error),
+ * `server` (5xx), `rejected` (4xx), `invalid_request` (payload cannot be serialized), `invalid_response` (a 200 with an
+ * unusable body) or `unexpected_status` (any other non-200).
+ */
 export type FailureReason = 'circuit_open' | 'timeout' | 'unreachable' | 'server' | 'rejected' | 'invalid_request' | 'invalid_response' | 'unexpected_status';
 
+/** Why a remote call failed. Every failure denies. */
 export interface Failure {
+  /** Which kind of failure it was. */
   reason: FailureReason;
+  /** HTTP status, when the server answered. */
   status?: number;
+  /** The server's error code, when its body had one. */
   code?: ErrorCode | { unknown: string };
   /** Fixed text of ours for a known code; the server's own text is never carried. */
   message?: string;
 }
 
+/** One question for the decision server. */
 export interface CheckInput {
+  /** The caller, as the server should see it. */
   subject: Subject;
+  /** Permission key, for example `project.edit`. */
   permission: string;
+  /** What the permission is checked on. */
   resource: Resource;
+  /** Attributes of the environment, read by conditions. */
   env?: Record<string, unknown>;
   /** Answer only from data at this revision (`scope@value`) or later; overrides `RemoteOptions.minRevision` for this check. */
   minRevision?: string;
 }
 
+/** Answer to one check. Read `allowed`; on `false`, `failure` tells a service problem from a plain deny. */
 export interface RemoteResult {
   /** `true` only for a `200` whose `decision.effect` is `allow`. */
   allowed: boolean;
+  /** The server's full decision, with its reason. Absent when the call failed. */
   decision?: Decision;
+  /** Instant the server decided, in milliseconds UTC. */
   evaluatedAt?: number;
   /** The revision of the data the decision was made from, when the server tracks one. */
   revision?: string;
+  /** Set when the call failed. A result without `failure` and with `allowed: false` is a deny the server decided. */
   failure?: Failure;
 }
 
+/** Tuning of the circuit breaker that guards the calls. */
 export interface BreakerOptions {
   /** Consecutive failures that open the circuit (default 5). */
   failureThreshold?: number;
@@ -64,12 +83,17 @@ export interface BreakerOptions {
   clock?: () => number;
 }
 
+/** Options of `RemoteClient`. */
 export interface RemoteOptions {
+  /** Base URL of the decision server. Trailing slashes are removed. */
   url: string;
   /** Per call, also sent as `x-strig-timeout-ms` (default 2000, at most 2_000_000_000). */
   timeoutMs?: number;
+  /** `fetch` to use. Default `globalThis.fetch`; required where there is none. */
   fetch?: typeof fetch;
+  /** Headers sent on every call, for example the server's credentials. */
   headers?: Record<string, string>;
+  /** Circuit breaker settings. */
   breaker?: BreakerOptions;
   /** Read-your-writes for every call: the server answers only from data at this revision or later, else the call is denied. */
   minRevision?: string;
@@ -109,6 +133,7 @@ export const ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   internal: 'the decision could not be computed; access is denied',
 });
 
+/** The fixed text for an error code. An unknown code gets the generic text; it always says access is denied. */
 export function messageFor(code: string): string {
   return Object.hasOwn(ERROR_MESSAGES, code) ? ERROR_MESSAGES[code]! : 'the decision could not be computed; access is denied';
 }
@@ -128,15 +153,21 @@ const monotonic = (): number => performance.now();
 
 /** Circuit breaker: closed, open for `waitMs`, then half-open with one probe. Each permit belongs to one generation. */
 export class CircuitBreaker {
+  /** Consecutive failures that open the circuit. */
   readonly failureThreshold: number;
+  /** How long an open circuit refuses calls, in milliseconds. */
   readonly waitMs: number;
+  /** Monotonic clock in milliseconds. */
   readonly clock: () => number;
+  /** Current state. */
   state: BreakerState = 'closed';
+  /** Counts state changes; a permit from an earlier generation is ignored. */
   generation = 0;
   private failures = 0;
   private openedAt = 0;
   private probing = false;
 
+  /** Throws `TypeError` when `failureThreshold` or `waitMs` is not a positive number. */
   constructor(options: BreakerOptions = {}) {
     this.failureThreshold = positive(options.failureThreshold ?? 5, 'failureThreshold');
     this.waitMs = positive(options.waitMs ?? 30_000, 'waitMs');
@@ -170,6 +201,7 @@ export class CircuitBreaker {
     if (this.state === 'half-open') this.probing = false;
   }
 
+  /** The call failed. Opens the circuit at the threshold, or at once when the failed call was the half-open probe. */
   failure(permit: { generation: number }): void {
     if (permit.generation !== this.generation) return;
     if (this.state === 'half-open') return this.#open();
@@ -211,15 +243,37 @@ interface WireDecision {
 
 type ErrorBody = { error?: { code?: unknown } } | undefined;
 
-/** Never throws on a decision: every failure is `allowed: false` with a `failure`. */
+/**
+ * Client for the Strig decision server. Never throws on a decision: a network error, a timeout, any status other
+ * than 200, an unreadable body or an open circuit gives `allowed: false` with a `failure`. The constructor and
+ * `checkBatch` throw `TypeError` on bad arguments, which is a programming error and not a decision.
+ *
+ * @example
+ * ```ts
+ * import { RemoteClient } from '@the-hades-organization/strig/remote';
+ * import { scopeFromString } from '@the-hades-organization/strig/protocol';
+ *
+ * const remote = new RemoteClient({ url: 'http://strig:8080', timeoutMs: 500 });
+ * const answer = await remote.check({
+ *   subject: { kind: 'user', id: 'ana' },
+ *   permission: 'project.edit',
+ *   resource: scopeFromString('project:p1/org:acme'),
+ * });
+ * if (!answer.allowed) {
+ *   // answer.failure is set when the service failed; otherwise the server denied.
+ * }
+ * ```
+ */
 export class RemoteClient {
   private readonly base: string;
   private readonly timeoutMs: number;
   private readonly fetch: typeof fetch;
   private readonly headers: Record<string, string>;
   private readonly minRevision?: string;
+  /** The circuit breaker guarding every call. */
   readonly breaker: CircuitBreaker;
 
+  /** Throws `TypeError` when `url` is missing, a number option is not positive, or no `fetch` is available. */
   constructor(options: RemoteOptions) {
     if (typeof options?.url !== 'string' || options.url === '') throw new TypeError('url is required');
     this.base = options.url.replace(/\/+$/, '');
@@ -233,7 +287,8 @@ export class RemoteClient {
   }
 
   /**
-   * One decision. `request` is `{ subject, permission, resource, env? }`.
+   * Asks for one decision. `request` is `{ subject, permission, resource, env?, minRevision? }`. `allowed` is `true`
+   * only for a 200 that says allow, and, when a revision is required, only if the answer proves it was reached.
    */
   async check(request: CheckInput): Promise<RemoteResult> {
     const { minRevision, ...rest } = request;

@@ -9,7 +9,15 @@ from .errors import DslError, StrigError
 
 
 def scope_from_string(text: str) -> Dict[str, Any]:
-    """A resource from `"project:p1/org:o1"` (narrowest first); a segment without `:` has no id."""
+    """Build a resource from `"project:p1/org:o1"`, its steps from the most specific to the broadest.
+
+    A segment without `:` is a step without an id, and empty segments are skipped. The result is the
+    `{"path": [...]}` that requests, `capabilities` and the reverse queries take as `resource`.
+
+    Example:
+        >>> scope_from_string("project:p1/org:acme")
+        {'path': [{'kind': 'project', 'id': 'p1'}, {'kind': 'org', 'id': 'acme'}]}
+    """
     path: List[Dict[str, str]] = []
     for segment in filter(None, text.split("/")):
         kind, sep, ident = segment.partition(":")

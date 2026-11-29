@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: every public item of the JavaScript/TypeScript, Python, Go and Java bindings is documented (TSDoc, docstrings in the `.pyi` stubs and the native module, Go doc comments, Javadoc), with examples on the entry points: `Engine`, `Context`, `check`, `load`, the framework adapters, the Prisma, Drizzle and Kysely filters, `/server`, and four testable Go examples. CI fails below 90% in each binding (`scripts/doc-coverage.py` for Python, Go and Java; `crates/strig-node/js/scripts/doc-coverage.mjs` for TypeScript). No code or API changes; the `.d.ts` and `.pyi` snapshots change only in their comments.
+
 ## [1.0.2] - 2026-11-29
 
 ### Fixed

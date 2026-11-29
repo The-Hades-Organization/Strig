@@ -1,10 +1,14 @@
 /** The slice of a catalog export (`CatalogExport`, JSON) the generator reads. */
 export interface CatalogInput {
+  /** The catalog's permissions. */
   permissions: Array<{
     key: string;
+    /** Default display name; the key is used when absent. */
     label?: string;
     description?: string;
+    /** Display names by locale. */
     labels?: Record<string, string>;
+    /** Descriptions by locale. */
     descriptions?: Record<string, string>;
   }>;
 }

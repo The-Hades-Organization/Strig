@@ -16,6 +16,7 @@ export type PrismaWhere = { [key: string]: unknown };
  * condition, which is the cautious side (a deny drops it), never an allow.
  */
 export interface PrismaMapping extends OrmMapping<string> {
+  /** Relation names that can be absent (an optional foreign key), as they appear in the dotted column paths. */
   optionalRelations?: readonly string[];
 }
 
@@ -68,4 +69,26 @@ export function toWhere<P extends string>(filter: ListFilter<P>, mapping: Prisma
   return compileFilter(filter, mapping, emitter(new Set(mapping.optionalRelations ?? [])));
 }
 
+/**
+ * The Prisma adapter: turns the result of `engine.list(...)` into the `where` of a Prisma Client query.
+ *
+ * `where` holds for every allowed row and also for the rows `residual` leaves open. With a residue, `settled` holds
+ * only for rows that are allowed whatever the residue says; check the remaining rows with the engine. The filter and
+ * the mapping must name the same `kind`; a kind or attribute with no mapped column throws `OrmFilterError`, never
+ * an unfiltered query.
+ *
+ * @example
+ * ```ts
+ * import { prisma } from '@the-hades-organization/strig/prisma';
+ *
+ * const listing = engine.list(ctx, subject, 'document.view', 'document', { layout: ['document', 'project', 'org'] });
+ * const { where } = prisma.toWhere(listing, {
+ *   kind: 'document',
+ *   id: 'id',
+ *   paths: { project: 'projectId', org: 'project.orgId' },
+ *   attrs: { owner: 'ownerId' },
+ * });
+ * const documents = await client.document.findMany({ where });
+ * ```
+ */
 export const prisma: OrmAdapter<PrismaWhere, string> = { toWhere: (filter, mapping) => toWhere(filter, mapping) };

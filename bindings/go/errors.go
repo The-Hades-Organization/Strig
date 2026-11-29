@@ -8,11 +8,16 @@ import (
 // Error is a failure reported by the engine. Code is the stable errorCode of the JavaScript
 // binding (INVALID_INPUT, UNKNOWN_SUBJECT, DSL_PARSE, ...); Message is for people.
 type Error struct {
-	Code        string
-	Message     string
+	// Code is the stable machine-readable errorCode. Match on it, not on Message.
+	Code string
+	// Message describes the failure for people and can change between versions.
+	Message string
+	// Diagnostics holds the syntax and validation diagnostics of a policy-language failure
+	// (DSL_PARSE, DSL_VALIDATE); it is nil otherwise.
 	Diagnostics []any
 }
 
+// Error returns the code and the message, as "CODE: message".
 func (e *Error) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
 
 // Is lets errors.Is match two *Error by Code.

@@ -9,15 +9,32 @@ import type { PermissionArg } from './index.js';
 import type { Resource } from './protocol.js';
 import * as i0 from "@angular/core";
 export type { StrigStatus } from './client-bridge.js';
+/** Options of `provideStrig`. */
 export interface StrigOptions {
     /** Open the stream while the injector lives. Default `true`; never connects on the server. */
     connect?: boolean;
 }
+/** Injection token holding the `PermissionClient` given to `provideStrig`. */
 export declare const STRIG_CLIENT: InjectionToken<PermissionClient<any>>;
+/** Injection token holding the `StrigOptions` given to `provideStrig`. */
 export declare const STRIG_OPTIONS: InjectionToken<StrigOptions>;
 type Reactive<T> = T | Signal<T>;
-/** Registers the client and `StrigService`: `provideStrig(client)` in `bootstrapApplication` or in a route's `providers`. */
+/**
+ * Registers the client and `StrigService`, in `bootstrapApplication` or in a route's `providers`. The service
+ * connects the client while its injector lives, except on the server.
+ *
+ * @example
+ * ```ts
+ * import { bootstrapApplication } from '@angular/platform-browser';
+ * import { provideStrig } from '@the-hades-organization/strig/angular';
+ *
+ * bootstrapApplication(AppComponent, { providers: [provideStrig(client)] });
+ * ```
+ *
+ * In a template, `<button *strigCan="'project.edit'; resource: project">Edit</button>` shows the button on an allow.
+ */
 export declare function provideStrig<P extends string>(client: PermissionClient<P>, options?: StrigOptions): EnvironmentProviders;
+/** Signals and checks over the client given to `provideStrig`. Every answer denies on the server. */
 export declare class StrigService<P extends string = string> {
     private readonly bridge;
     private readonly server;
@@ -25,6 +42,7 @@ export declare class StrigService<P extends string = string> {
     private readonly state;
     /** Connection state: `connected`, `resyncing`, `behind` (a required revision not reached yet) and the last `error`. */
     readonly status: Signal<StrigStatus>;
+    /** Subscribes to the client and, unless `connect` is `false` or this is the server, connects it. Released on destroy. */
     constructor();
     /**
      * `true` only with an open stream, received capabilities and an allow. Updates when capabilities change.
@@ -52,10 +70,12 @@ export declare class StrigCanDirective<P extends string = string> {
     set strigCan(value: PermissionArg<P> | null | undefined);
     set strigCanResource(value: Resource | null | undefined);
     set strigCanElse(value: TemplateRef<unknown> | null | undefined);
+    /** Reads `StrigService` and shows or hides the template as decisions change. */
     constructor();
     static ɵfac: i0.ɵɵFactoryDeclaration<StrigCanDirective<any>, never>;
     static ɵdir: i0.ɵɵDirectiveDeclaration<StrigCanDirective<any>, "[strigCan]", never, { "strigCan": { "alias": "strigCan"; "required": true; }; "strigCanResource": { "alias": "strigCanResource"; "required": false; }; "strigCanElse": { "alias": "strigCanElse"; "required": false; }; }, {}, never, never, true, never>;
 }
+/** Options of `strigCanActivate`. */
 export interface StrigGuardOptions {
     /** How long to wait for capabilities before denying. Default 5000 ms. */
     waitMs?: number;
@@ -70,15 +90,28 @@ export declare function strigCanActivate<P extends string = string>(permission: 
 
 // ===== approvals.d.ts =====
 import type { ApplyInput, ApprovalRule, ElevateInput, ElevateResult, ElevationRequest, ElevationRule, ExpireInput, ExpireResult, Campaign, CampaignReport, CampaignSpec, Grant, ImpactOptions, InvariantSpec, PendingRequest, ProposeInput, RecertDecision, RecertifyInput, RecertifyResult, ProposeResult, ResolveInput, ResolveResult, ReviewImpactInput, ReviewImpactResult, Subject } from './index.js';
+/**
+ * Why a `PendingStore` refused a call.
+ *
+ * - `PENDING_DUPLICATE`: `put` with an id that is already taken.
+ * - `PENDING_UNKNOWN`: no request has that id.
+ * - `PENDING_NOT_PENDING`: `update` on a request that was already decided or has expired.
+ */
 export type PendingStoreErrorCode = 'PENDING_DUPLICATE' | 'PENDING_UNKNOWN' | 'PENDING_NOT_PENDING';
+/** Thrown by a `PendingStore`, and by the flows that read one, when a request is missing, duplicated or already decided. */
 export declare class PendingStoreError extends Error {
+    /** The reason; match on it, not on the message. */
     readonly code: PendingStoreErrorCode;
+    /** Builds the error with `code` and a message that names the request. */
     constructor(code: PendingStoreErrorCode, message: string);
 }
 /** Where the requests are kept. `put` refuses a taken id; `update` refuses a request that is no longer pending. */
 export interface PendingStore {
+    /** The request with this id, or `undefined`. */
     get(id: string): Promise<PendingRequest | undefined> | PendingRequest | undefined;
+    /** Stores a new request. Throws `PENDING_DUPLICATE` when the id is taken. */
     put(request: PendingRequest): Promise<void> | void;
+    /** Replaces a request that is still pending with its decided form. Throws `PENDING_UNKNOWN` or `PENDING_NOT_PENDING`. */
     update(request: PendingRequest): Promise<void> | void;
     /** Every request, whatever its status, oldest first. */
     list(): Promise<PendingRequest[]> | PendingRequest[];
@@ -90,23 +123,34 @@ export interface PendingStore {
 }
 /** The three calls of the engine the flow needs. `Engine` has them. */
 export interface ApprovalEngine {
+    /** Applies a change at once, or turns it into a pending request, according to the approval rules. */
     propose(input: ProposeInput): ProposeResult;
+    /** Approves or rejects a pending request. */
     resolve(input: ResolveInput): ResolveResult;
+    /** Marks the pending requests whose expiry has come as expired. */
     expire(input: ExpireInput): ExpireResult;
     /** Needed by `Approvals.reviewImpact`. `Engine` has it. */
     reviewImpact?(input: ReviewImpactInput): ReviewImpactResult;
 }
+/** A `PendingStore` that keeps the requests in memory, for tests and single-process use. It copies what it stores and returns. */
 export declare class MemoryPendingStore implements PendingStore {
     private readonly requests;
+    /** A copy of the request with this id, or `undefined`. */
     get(id: string): PendingRequest | undefined;
+    /** Stores a copy of the request. Throws `PENDING_DUPLICATE` when the id is taken. */
     put(request: PendingRequest): void;
+    /** Replaces a pending request. Throws `PENDING_UNKNOWN`, or `PENDING_NOT_PENDING` when the stored one is already decided. */
     update(request: PendingRequest): void;
+    /** Replaces a request whatever its status, provided the state is the same as the stored one; otherwise `PENDING_NOT_PENDING`. */
     annotate(request: PendingRequest): void;
+    /** Copies of every request, oldest `requestedAt` first and by id on a tie. */
     list(): PendingRequest[];
 }
+/** Configuration of {@link Approvals}. */
 export interface ApprovalsOptions {
     /** Which kinds of change wait for approval, and who approves them. Without a rule for a kind, it applies at once. */
     approval: ApprovalRule[];
+    /** Rules checked when a change is proposed and again when it is approved; a violation refuses the step. */
     invariants?: InvariantSpec[];
     /** The audit of every step. `prevHash` starts the chain; the flow carries the head from one call to the next. */
     audit?: ApplyInput['audit'];
@@ -117,9 +161,13 @@ export interface ApprovalsOptions {
     /** The instant of a step, in ms UTC, when the call gives none. Default: the engine's clock. */
     now?: () => number;
 }
+/** Options every call of the flows accepts. */
 export interface CallOptions {
+    /** The instant of the step, in milliseconds UTC. Without it the flow's `now` option applies, then the engine's clock. */
     now?: number;
+    /** Extra fields recorded in the audit of the step. */
     meta?: Record<string, unknown>;
+    /** Relation tuples that hold for this call only, for invariants that read relations. */
     tuples?: unknown[];
     /**
      * The subjects as the host stores them now, with their current roles. An approval of a role change reads the
@@ -127,21 +175,53 @@ export interface CallOptions {
      */
     subjects?: Subject[];
 }
+/** Options of {@link Approvals.propose}. */
 export interface ProposeOptions extends CallOptions {
+    /** The id of the request. Default: `newId()` of the options, then `crypto.randomUUID()`. A taken id throws `PENDING_DUPLICATE`. */
     id?: string;
+    /** From this instant (ms UTC) on nobody can decide the request. */
     expiresAt?: number;
 }
+/** Options of {@link Approvals.approve} and {@link Approvals.reject}. */
 export interface DecideOptions extends CallOptions {
     /** Runs after the engine accepts an approval and before the request is marked approved: persist the grants (and the roles) here. A throw leaves the request pending. */
     persist?: (result: Extract<ResolveResult, {
         ok: true;
     }>) => Promise<void> | void;
 }
+/**
+ * Approval flow for changes to the grants. A change the policy covers waits as a pending request; another actor
+ * approves or rejects it, and the author never approves their own.
+ *
+ * The engine judges every step and the invariants run again at approval over the grants passed then. A request
+ * left undecided past its `expiresAt` cannot be decided. When `options.audit` is set, each step is audited and the
+ * hash chain carries from one call to the next.
+ *
+ * @example
+ * ```ts
+ * import { Approvals, MemoryPendingStore } from '@the-hades-organization/strig/approvals';
+ *
+ * const flow = new Approvals(engine, new MemoryPendingStore(), {
+ *   approval: [{ kind: 'add', permission: 'grants.manage', resource: project }],
+ *   invariants: [{ kind: 'no_self_management' }],
+ * });
+ * const proposed = await flow.propose(ana, { add: grant }, currentGrants, { id: 'r1' });
+ * if (proposed.ok && !proposed.applied) {
+ *   // waits for someone else
+ *   const done = await flow.approve('r1', caio, currentGrants, { persist: (r) => saveGrants(r.grants) });
+ *   if (!done.ok) console.log(done.code); // 'REFUSED', 'EXPIRED' or 'NOT_PENDING'
+ * }
+ * ```
+ */
 export declare class Approvals {
     private readonly engine;
     readonly store: PendingStore;
     private readonly options;
     private head;
+    /**
+     * Builds the flow over an engine, a store for the requests and the rules. The audit chain starts at
+     * `options.audit.prevHash`; the flow keeps the head of the chain in memory, so use one instance per chain.
+     */
     constructor(engine: ApprovalEngine, store: PendingStore, options: ApprovalsOptions);
     /** Applies the change at once when its kind needs no approval; otherwise stores a pending request. */
     propose(actor: Subject, mutation: ApplyInput['mutation'], current: Grant[], options?: ProposeOptions): Promise<ProposeResult>;
@@ -163,17 +243,23 @@ export declare class Approvals {
 }
 /** The one call of the engine the elevation flow needs. `Engine` has it. */
 export interface ElevationEngine {
+    /** Runs one step of the elevation flow (`request`, `approve`, `reject`, `revoke`, `close_review`). */
     elevate(input: ElevateInput): ElevateResult;
 }
+/** Configuration of {@link Elevations}. */
 export interface ElevationsOptions {
     /** What can be elevated and how: maximum duration, approver permission, justification and break-glass. Without a rule, the request is refused. */
     elevation: ElevationRule[];
+    /** Rules checked on every step that changes grants or roles; a violation refuses the step. */
     invariants?: InvariantSpec[];
     /** The audit of every step. Break-glass needs `level: 'forensic'`; its record is written in `closed` mode whatever `failMode` says. */
     audit?: ApplyInput['audit'];
+    /** Computes the impact of every change, as in `ApprovalsOptions.impact`. */
     impact?: ImpactOptions;
+    /** The instant of a step, in ms UTC, when the call gives none. Default: the engine's clock. */
     now?: () => number;
 }
+/** Options of the {@link Elevations} calls that can change grants or roles. */
 export interface ElevationPersistOptions extends CallOptions {
     /** Runs after the engine accepts the step and before the store keeps it: persist the grants (and the roles) here. A throw leaves the store as it was. */
     persist?: (result: Extract<ElevateResult, {
@@ -190,6 +276,7 @@ export declare class Elevations {
     readonly store: PendingStore;
     private readonly options;
     private head;
+    /** Builds the flow over an engine, a store that has `annotate` and the rules. One instance keeps one audit chain. */
     constructor(engine: ElevationEngine, store: PendingStore, options: ElevationsOptions);
     /** Asks for an elevation. A break-glass request that is accepted is already in force: `result.applied` is `true` and `persist` runs. */
     request(request: ElevationRequest, current: Grant[], options?: ElevationPersistOptions & {
@@ -197,6 +284,7 @@ export declare class Elevations {
     }): Promise<ElevateResult>;
     /** Approves `id`: the window opens now. The invariants judge the change again over `current`. */
     approve(id: string, approver: Subject, current: Grant[], options?: ElevationPersistOptions): Promise<ElevateResult>;
+    /** Refuses the pending elevation `id` with a reason. Nothing is persisted besides the new status. */
     reject(id: string, approver: Subject, reason: string, current: Grant[], options?: CallOptions): Promise<ElevateResult>;
     /** Takes an approved elevation back before its time: by the actor or by someone who holds the approver permission. `persist` removes the grant or the role. */
     revoke(id: string, by: Subject, current: Grant[], options?: ElevationPersistOptions & {
@@ -214,9 +302,20 @@ export declare class Elevations {
     private annotate;
     private clock;
 }
+/**
+ * Why a `RecertStore` refused a call.
+ *
+ * - `RECERT_DUPLICATE`: `put` with an id that is already taken.
+ * - `RECERT_UNKNOWN`: no campaign has that id.
+ * - `RECERT_CLOSED`: `update` on a campaign that is closed.
+ * - `RECERT_STALE`: `update` with a `revision` that is not the stored one plus one.
+ */
 export type RecertStoreErrorCode = 'RECERT_DUPLICATE' | 'RECERT_UNKNOWN' | 'RECERT_CLOSED' | 'RECERT_STALE';
+/** Thrown by a `RecertStore`, and by `Recertifications`, when a campaign is missing, duplicated, closed or stale. */
 export declare class RecertStoreError extends Error {
+    /** The reason; match on it, not on the message. */
     readonly code: RecertStoreErrorCode;
+    /** Builds the error with `code` and a message that names the campaign. */
     constructor(code: RecertStoreErrorCode, message: string);
 }
 /**
@@ -224,32 +323,46 @@ export declare class RecertStoreError extends Error {
  * one: a stale write is `RECERT_STALE` and a write to a closed campaign is `RECERT_CLOSED`.
  */
 export interface RecertStore {
+    /** The campaign with this id, or `undefined`. */
     get(id: string): Promise<Campaign | undefined> | Campaign | undefined;
+    /** Stores a new campaign. Throws `RECERT_DUPLICATE` when the id is taken. */
     put(campaign: Campaign): Promise<void> | void;
+    /** Replaces an open campaign with its next revision. Throws `RECERT_UNKNOWN`, `RECERT_CLOSED` or `RECERT_STALE`. */
     update(campaign: Campaign): Promise<void> | void;
+    /** Every campaign, whatever its status. */
     list(): Promise<Campaign[]> | Campaign[];
 }
 /** Checks the rules of `RecertStore.update` against the stored campaign; the stores share it. */
 export declare function checkRecertUpdate(stored: Campaign | undefined, next: Campaign): void;
+/** A `RecertStore` that keeps the campaigns in memory, for tests and single-process use. It copies what it stores and returns. */
 export declare class MemoryRecertStore implements RecertStore {
     private readonly campaigns;
+    /** A copy of the campaign with this id, or `undefined`. */
     get(id: string): Campaign | undefined;
+    /** Stores a copy of the campaign. Throws `RECERT_DUPLICATE` when the id is taken. */
     put(campaign: Campaign): void;
+    /** Replaces an open campaign with its next revision; the refusals are those of {@link checkRecertUpdate}. */
     update(campaign: Campaign): void;
+    /** Copies of every campaign, oldest `openedAt` first and by id on a tie. */
     list(): Campaign[];
 }
 /** The one call of the engine the recertification flow needs. `Engine` has it. */
 export interface RecertEngine {
+    /** Runs one step of the recertification flow (`open`, `decide`, `close`, `report`). */
     recertify(input: RecertifyInput): RecertifyResult;
 }
+/** Configuration of {@link Recertifications}. */
 export interface RecertificationsOptions {
+    /** Rules checked when a revocation goes through the governance; a violation refuses the decision. */
     invariants?: InvariantSpec[];
     /** The audit of every step: opening, each decision and the closing. */
     audit?: ApplyInput['audit'];
     /** Computes the impact of revoking every item when the campaign opens. */
     impact?: ImpactOptions;
+    /** The instant of a step, in ms UTC, when the call gives none. Default: the engine's clock. */
     now?: () => number;
 }
+/** Options of the {@link Recertifications} calls that can revoke grants or roles. */
 export interface RecertPersistOptions extends CallOptions {
     /** Runs after the engine accepts the step and before the store keeps it: persist the grants (and the roles) here. A throw leaves the store as it was. */
     persist?: (result: Extract<RecertifyResult, {
@@ -267,6 +380,7 @@ export declare class Recertifications {
     readonly store: RecertStore;
     private readonly options;
     private head;
+    /** Builds the flow over an engine and a store. One instance keeps one audit chain. */
     constructor(engine: RecertEngine, store: RecertStore, options?: RecertificationsOptions);
     /** Opens the campaign: an item per grant of `current` and per role of `subjects` inside the scope. */
     open(spec: CampaignSpec, opener: Subject, subjects: Subject[], current: Grant[], options?: CallOptions): Promise<RecertifyResult>;
@@ -322,7 +436,13 @@ export interface StrigStatus {
     /** The revision the required scope's capabilities were computed from, when known. */
     readonly required: string | undefined;
 }
+/** Status before any connection: not connected, nothing required. */
 export declare const DISCONNECTED: StrigStatus;
+/**
+ * Connection status and reference-counted connect/close around one `PermissionClient`, with a snapshot and a
+ * subscription that fit `useSyncExternalStore` and Angular signals. `can` denies unless the stream is open and
+ * capabilities have arrived.
+ */
 export declare class ClientBridge<P extends string = string> {
     readonly client: PermissionClient<P>;
     private status;
@@ -332,6 +452,7 @@ export declare class ClientBridge<P extends string = string> {
     private readonly listeners;
     private holders;
     private closing?;
+    /** Listens to `client`'s events; it does not connect. Prefer `bridgeFor`, which shares one bridge per client. */
     constructor(client: PermissionClient<P>);
     private drop;
     private update;
@@ -339,6 +460,7 @@ export declare class ClientBridge<P extends string = string> {
     getStatus(): StrigStatus;
     /** Counter that moves whenever a decision may have changed. */
     getVersion(): number;
+    /** Calls `listener` after every change of status or decisions and returns the function that stops it. */
     subscribe: (listener: () => void) => (() => void);
     /** Asks for capabilities at `revision` or later (the revision of a write just made). Denies until they arrive. */
     requireRevision(revision: string): void;
@@ -355,19 +477,27 @@ export declare function bridgeFor<P extends string>(client: PermissionClient<P>)
 // ===== client.d.ts =====
 import type { CapabilitySet, Decision, Engine, FieldSet, PermissionArg, Strig } from './index.js';
 import type { Change, Resource, ServerMessage } from './protocol.js';
+/** Options of `PermissionClient`. */
 export interface PermissionClientOptions {
-    /** SSE or WebSocket endpoint */
+    /** SSE or WebSocket endpoint. A relative URL is resolved against `location` in the browser. */
     url: string | URL;
+    /** Default `'sse'`. */
     transport?: 'sse' | 'websocket';
+    /** Scopes to watch from the first connection. More can be added with `watch`. */
     scopes?: Resource[];
-    /** result of `load()` */
+    /** The result of `load()`; only its `Context` class is used. */
     strig: Pick<Strig, 'Context'>;
-    /** engine built with the same spec as the server */
+    /** Engine built with the same spec as the server. */
     engine: Engine<string>;
+    /** Extra headers for the SSE request. WebSocket connections cannot send headers. */
     headers?: Record<string, string>;
+    /** `fetch` for SSE. Default `globalThis.fetch`. */
     fetch?: typeof fetch;
+    /** WebSocket class. Default `globalThis.WebSocket`. */
     WebSocket?: typeof WebSocket;
+    /** First wait before reconnecting, in milliseconds. It doubles after each failure. Default 500. */
     reconnectMinMs?: number;
+    /** Longest wait before reconnecting, in milliseconds. Default 10000. */
     reconnectMaxMs?: number;
     /**
      * Read-your-writes: decide only from capabilities computed at this revision (`scope@value`) or
@@ -387,16 +517,51 @@ type HelloMessage = Extract<ServerMessage, {
 type CapabilitiesMessage = Extract<ServerMessage, {
     type: 'capabilities';
 }>;
+/**
+ * Receives capabilities from the server and decides locally with the same engine.
+ *
+ * Every decision fails closed: with no capabilities for a scope that contains the resource, while a required
+ * revision is not reached, and after a dropped connection, the answer is deny. The client reconnects on its own with
+ * a doubling delay.
+ *
+ * @example
+ * ```ts
+ * import { load, scopeFromString } from '@the-hades-organization/strig';
+ * import { PermissionClient } from '@the-hades-organization/strig/client';
+ *
+ * const strig = await load();
+ * const client = new PermissionClient({
+ *   url: '/strig/events',
+ *   strig,
+ *   engine: new strig.Engine(spec), // the same spec the server uses
+ *   scopes: [scopeFromString('org:acme')],
+ * }).connect();
+ *
+ * client.on('capabilities', () => {
+ *   client.can('project.edit', scopeFromString('project:p1/org:acme')); // true or false, decided locally
+ * });
+ * ```
+ */
 export declare class PermissionClient<P extends string = string> {
+    /** Endpoint given in the options. */
     readonly url: string | URL;
+    /** Transport in use. */
     readonly transport: 'sse' | 'websocket';
+    /** Scopes being watched. Use `watch` and `unwatch` to change them. */
     scopes: Resource[];
+    /** The `load()` result given in the options. */
     readonly strig: Pick<Strig, 'Context'>;
+    /** Engine that makes the local decisions. */
     readonly engine: Engine<string>;
+    /** Extra headers sent with the SSE request. */
     readonly headers: Record<string, string>;
+    /** `fetch` used for SSE. */
     readonly fetch: typeof fetch;
+    /** WebSocket class used for the websocket transport. */
     readonly WebSocket: typeof WebSocket;
+    /** First reconnect delay, in milliseconds. */
     readonly minDelay: number;
+    /** Longest reconnect delay, in milliseconds. */
     readonly maxDelay: number;
     private entries;
     private listeners;
@@ -409,18 +574,35 @@ export declare class PermissionClient<P extends string = string> {
     private dropSocket?;
     /** Set when this client ends the connection itself (to watch another scope), so the entries stay. */
     private restarting;
+    /** Builds the client without opening a connection; call `connect` for that. */
     constructor(options: PermissionClientOptions);
     private touch;
     private restartSse;
+    /**
+     * Listens for an event and returns the function that removes the listener.
+     *
+     * `open` carries the server's `hello`; `capabilities` each set received; `change` each change that affects a
+     * watched scope; `resync` the server asking to drop everything; `revision` a new required revision;
+     * `error` a transport or server error; `disconnect` the end of one connection (the client then reconnects);
+     * `close` the end of the client after `close()`.
+     */
     on(type: 'open', listener: (message: HelloMessage) => void): () => void;
+    /** Listens for each capability set the server sends. */
     on(type: 'capabilities', listener: (message: CapabilitiesMessage) => void): () => void;
+    /** Listens for each change the server reports for a watched scope. */
     on(type: 'change', listener: (change: Change) => void): () => void;
+    /** Listens for a resync request, a new required revision, the end of a connection or the end of the client. */
     on(type: 'resync' | 'revision' | 'disconnect' | 'close', listener: () => void): () => void;
+    /** Listens for transport and server errors. They never throw out of the client. */
     on(type: 'error', listener: (error: Error) => void): () => void;
     private emit;
+    /** Opens the connection and keeps it open, reconnecting after failures. Does nothing when already connected. */
     connect(): this;
+    /** Ends the connection and stops reconnecting. Capabilities already received are kept, so `can` keeps answering from them. */
     close(): void;
+    /** Starts watching more scopes. Scopes already watched are ignored. Takes effect on the open connection. */
     watch(scopes: Resource[]): void;
+    /** Stops watching scopes and drops their capabilities, so decisions under them deny. */
     unwatch(scopes: Resource[]): void;
     private resubscribe;
     /** The revision decisions must reach, when one is required. */
@@ -434,9 +616,11 @@ export declare class PermissionClient<P extends string = string> {
     revision(scope: Resource): string | undefined;
     /** `true` while a required revision is set and the capabilities that cover `resource` have not reached it. */
     behind(resource?: Resource): boolean;
+    /** The capability set received for exactly this scope, or `undefined` when none has arrived. */
     capabilities(scope: Resource): CapabilitySet | undefined;
     /** Local decision. Without capabilities of a scope that contains the resource, it denies. With `field`, it decides only that field. */
     decide(permission: PermissionArg<P>, resource: Resource, field?: string): Decision;
+    /** `true` only when `decide` allows. A missing capability set, a revision not reached or a deny all give `false`. */
     can(permission: PermissionArg<P>, resource: Resource, field?: string): boolean;
     /**
      * The fields the subject can use, decided locally with the capabilities received (which
@@ -463,6 +647,27 @@ export type DrizzleMapping = OrmMapping<AnyColumn>;
  * a kind or attribute the filter reads, or the filter has a node with no query form.
  */
 export declare function toWhere<P extends string>(filter: ListFilter<P>, mapping: DrizzleMapping): OrmFilter<SQL, P>;
+/**
+ * The Drizzle adapter: turns the result of `engine.list(...)` into a drizzle-orm `SQL` condition.
+ *
+ * `where` holds for every allowed row and also for the rows `residual` leaves open. With a residue, `settled` holds
+ * only for rows that are allowed whatever the residue says. `drizzle-orm` is a peer dependency, loaded on the first
+ * translation. A kind or attribute with no mapped column throws `OrmFilterError`, never an unfiltered query.
+ *
+ * @example
+ * ```ts
+ * import { drizzle } from '@the-hades-organization/strig/drizzle';
+ *
+ * const listing = engine.list(ctx, subject, 'document.view', 'document', { layout: ['document', 'project', 'org'] });
+ * const { where } = drizzle.toWhere(listing, {
+ *   kind: 'document',
+ *   id: documents.id,
+ *   paths: { project: documents.projectId, org: documents.orgId },
+ *   attrs: { owner: documents.ownerId },
+ * });
+ * const rows = await db.select().from(documents).where(where);
+ * ```
+ */
 export declare const drizzle: OrmAdapter<SQL, AnyColumn>;
 
 // ===== dsl.d.ts =====
@@ -511,6 +716,25 @@ type Handler<Req> = (req: Req, res: ExpressResponse, next: Next) => Promise<void
 /**
  * Middleware that calls `next()` only on an allow. A deny answers 403 (configurable), an unreachable or failing
  * decision service answers 503, an unidentified caller 401 and an extractor error 500. It never lets a request pass otherwise.
+ *
+ * @example
+ * ```ts
+ * import express from 'express';
+ * import { scopeFromString } from '@the-hades-organization/strig';
+ * import { authorize } from '@the-hades-organization/strig/express';
+ *
+ * const app = express();
+ * app.put(
+ *   '/projects/:id',
+ *   authorize({
+ *     subject: (req) => req.user, // set by your authentication middleware
+ *     permission: 'project.edit',
+ *     resource: (req) => scopeFromString(`project:${req.params.id}/org:acme`),
+ *     local: { engine, context },
+ *   }),
+ *   (req, res) => res.sendStatus(204),
+ * );
+ * ```
  */
 export declare function authorize<Req = any>(options: AuthorizerOptions<Req>): Handler<Req>;
 /** `can(permission, resource?)` builds one middleware per route from shared options (`permission` and `resource` are replaced). */
@@ -520,7 +744,7 @@ export declare function createCan<Req = any>(options: AuthorizerOptions<Req>): (
  * before the routers. A request no rule covers answers 403 (also for URLs that have no route: 404 becomes 403), a
  * `public: true` rule passes without reading the subject, any other rule runs the usual decision. It matches
  * `req.originalUrl` and also what the router will see (`baseUrl` + `url`): a request an earlier middleware rewrote and that
- * lands on another rule is refused. Mount it before any rewriting or `method-override` middleware, and ignores case in literals like Express does (`caseSensitive: true` if you turned its `case sensitive routing` on). Answer CORS preflights (`OPTIONS`) before it
+ * lands on another rule is refused. Mount it before any rewriting or `method-override` middleware. Literals are compared ignoring case, as Express does by default (set `caseSensitive: true` if you turned on its `case sensitive routing`). Answer CORS preflights (`OPTIONS`) before it
  * or give them a public rule. Per-route `can()` still works and runs after it, so it only narrows.
  */
 export declare function authorizeRoutes<Req = any>(options: RouteTableOptions<Req>): Handler<Req>;
@@ -551,6 +775,27 @@ interface FastifyInstanceLike {
 /**
  * `preHandler` that lets the request continue only on an allow. A deny answers 403 (configurable), an unreachable or
  * failing decision service answers 503, an unidentified caller 401 and an extractor error 500.
+ *
+ * @example
+ * ```ts
+ * import Fastify from 'fastify';
+ * import { scopeFromString } from '@the-hades-organization/strig';
+ * import { authorize } from '@the-hades-organization/strig/fastify';
+ *
+ * const app = Fastify();
+ * app.put(
+ *   '/projects/:id',
+ *   {
+ *     preHandler: authorize({
+ *       subject: (req) => req.user, // set by your authentication hook
+ *       permission: 'project.edit',
+ *       resource: (req) => scopeFromString(`project:${(req.params as { id: string }).id}/org:acme`),
+ *       local: { engine, context },
+ *     }),
+ *   },
+ *   async () => ({ ok: true }),
+ * );
+ * ```
  */
 export declare function authorize<Req = any>(options: AuthorizerOptions<Req>): PreHandler<Req>;
 /** `can(permission, resource?)` builds one `preHandler` per route from shared options. */
@@ -581,6 +826,9 @@ import type { Resource } from './protocol.js';
 
 export * from './protocol.js';
 
+/**
+ * How much an audit record carries, from `minimal` to `forensic`. `verifyAuditChain` checks `forensic` records. `Strig.auditEstimate` estimates the size of a level.
+ */
 export type AuditLevel = 'minimal' | 'standard' | 'detailed' | 'forensic';
 
 /**
@@ -596,15 +844,25 @@ export type AuditDelivery = 'written' | 'pending' | 'dropped';
 
 /** Attributes whose value is replaced by `mask` (default `[redacted]`) before the record is hashed and written. */
 export interface AuditRedaction {
+  /** Attribute names whose values are masked. */
   keys: string[];
+  /** Replacement text; `[redacted]` when absent. */
   mask?: string;
 }
 
+/** Who asks: the party a request is decided for. The engine takes it as already authenticated. */
 export interface Subject {
+  /** Kind of party, such as `user` or `service`. */
   kind: string;
+  /** Identifier within the kind. Absent for an anonymous subject, which `Exclusive` refuses. */
   id?: string;
+  /** Roles the subject holds, each optionally scoped to a step of the path and bounded in time. */
   roles?: RoleAssignment[];
+  /**
+   * Names of the principals the subject counts as (for example `authenticated`), matched by `{ kind: 'principal' }` grants.
+   */
   principals?: string[];
+  /** Attributes that conditions read as `subject.<name>`. */
   attrs?: Record<string, unknown>;
 }
 
@@ -617,7 +875,9 @@ export type SubjectMatcher =
 
 /** A reference to an object, by kind and id. */
 export interface ObjectRef {
+  /** Kind of the object, such as `document`. */
   kind: string;
+  /** Identifier of the object within its kind. */
   id: string;
 }
 
@@ -660,12 +920,14 @@ export type ErrorCode =
 
 /** What the binding throws: an `Error` with a stable `code`. */
 export interface BindingError extends Error {
+  /** The stable code to match on; never match on `message`. */
   code: ErrorCode;
 }
 
 /** One side of a comparison: an attribute read at decision time (`subject.*`, `resource.*`, `env.*`) or a literal. */
 export type ConditionOperand = { attr: string } | string | number | boolean | null | unknown[] | { [key: string]: unknown };
 
+/** Day of the week, in the three-letter lowercase form `weekday_in` takes. */
 export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
 
 /**
@@ -700,13 +962,31 @@ export type Condition =
   | { op: 'not'; cond: Condition }
   | { op: 'call'; func: string; args?: ConditionOperand[] };
 
+/**
+ * A statement that a party may (`allow`) or may not (`deny`) hold a permission on a target.
+ *
+ * The engine collects the grants that apply to a request and the strategy of the spec picks the deciding one. A grant whose `condition` or `subject` cannot be evaluated never allows.
+ */
 export interface Grant {
+  /** Unique identifier. `Context.addGrant` replaces the grant with the same `id`. */
   id: string;
+  /** Who the grant names: a user, a role, a principal, a relation or anyone. */
   subject: SubjectMatcher;
+  /**
+   * Catalog key of the permission, such as `project.edit`. A request is also met by a grant of any permission that implies it (the `impliedBy` list of the catalog entry).
+   */
   permission: string;
+  /** What the grant covers: every resource of `kind`, or only the one with that `id`, anywhere on the path. */
   target: { kind: string; id?: string };
+  /** `allow` or `deny`. */
   effect: 'allow' | 'deny';
+  /**
+   * Restricts the grant to resources inside this step of the path (an organization, a project). Absent: it applies wherever the target is found.
+   */
   scope?: { kind: string; id?: string };
+  /**
+   * Predicate over `subject.*`, `resource.*` and `env.*` attributes and the decision instant. When it is false or cannot be evaluated, an `allow` does not apply and a `deny` still does.
+   */
   condition?: Condition;
   /** Milliseconds since the Unix epoch. The grant counts from this instant (inclusive). */
   validFrom?: number;
@@ -719,6 +999,9 @@ export interface Grant {
   fields?: string[];
 }
 
+/**
+ * Why a decision came out as it did, by `kind`: an `override`, a deciding `grant`, `no_applicable_grant` (the default deny), an `unknown_permission` or a `missing_prerequisite`.
+ */
 export type Reason =
   | { kind: 'override'; name: string }
   | { kind: 'grant'; grantId: string; permission: string; rank: number; strategy: string }
@@ -727,6 +1010,9 @@ export type Reason =
   /** The permission would be allowed, but a `depends_on` prerequisite is not allowed on the same resource. */
   | { kind: 'missing_prerequisite'; permission: string; prerequisite: string };
 
+/**
+ * What became of one grant in an `explain` trace, by `kind`. Only `candidate` grants reach the strategy; the others say why the grant was set aside.
+ */
 export type Verdict =
   | { kind: 'candidate' }
   | { kind: 'candidate_fail_safe'; problem: string }
@@ -745,10 +1031,21 @@ export type Verdict =
   | { kind: 'field_not_covered' }
   | { kind: 'not_reached' };
 
+/**
+ * The answer to a request: the `effect` and the `reason` for it.
+ *
+ * A denial is an ordinary result, not an error. Without an applicable grant the effect is `deny` with `reason.kind` equal to `no_applicable_grant`.
+ */
 export interface Decision {
+  /** `allow` or `deny`. */
   effect: 'allow' | 'deny';
+  /** What decided: an override, a grant or the absence of one. */
   reason: Reason;
+  /** Ids of all the grants that applied, in the order the context holds them. */
   matched?: string[];
+  /**
+   * Problems that did not prevent the decision, such as a condition with a missing attribute, or `resolver_failed`. A warning never turns a deny into an allow.
+   */
   warnings?: string[];
   /** Hash of the policy the engine decided with; present when the engine was built with `hooks.policyHash`. */
   policyHash?: string;
@@ -756,16 +1053,33 @@ export interface Decision {
   policyVersion?: string;
 }
 
+/**
+ * A decision with its trace: the path, the roles, the overrides consulted and what became of every grant.
+ *
+ * `decision` is the same value `Engine.decide` returns for that request.
+ */
 export interface Explanation {
+  /** The subject of the request. */
   subject: Subject;
+  /** The permission of the request. */
   permission: string;
   /** The field the question was about; absent for the resource as a whole. */
   field?: string;
+  /** The resource of the request. */
   resource: Resource;
+  /** The requested permission and the ones that grant it. Empty when the permission is not in the catalog. */
   effective: string[];
+  /**
+   * Steps of the resource, most specific first, with the implicit global step at the end. The position is the `rank`.
+   */
   path: Array<{ kind: string; id?: string }>;
+  /** Roles of the subject that hold for the resource, inherited ones included. */
   roles: string[];
+  /** The overrides consulted, in order, up to the one that ruled. Empty when the engine has none. */
   overrides: Array<{ name: string; outcome: 'excepted' | 'abstained' | 'allowed' | 'denied' }>;
+  /**
+   * Every grant the context delivered, with its `verdict`, and the `rank`, `anchor` and `condition` trace when the grant got that far.
+   */
   grants: Array<{
     grant: Grant;
     verdict: Verdict;
@@ -775,18 +1089,29 @@ export interface Explanation {
   }>;
   /** Prerequisites (`depends_on`, transitive) consulted for an allowed permission, each with its outcome. */
   prerequisites?: Array<{ permission: string; allowed: boolean }>;
+  /** Name of the strategy that combined the candidates, such as `deny_overrides`. */
   strategy: string;
+  /** The decision the trace explains. */
   decision: Decision;
 }
 
+/** How a condition was evaluated: one node per operator, with its children. */
 export interface ConditionTrace {
+  /** Readable form of the node. */
   label: string;
+  /** `true`, `false`, `skipped` (not reached) or `error` with the reason it could not be evaluated. */
   result: { kind: 'true' | 'false' | 'skipped' } | { kind: 'error'; detail: string };
+  /** Traces of the operands of `all`, `any` and `not`. */
   children?: ConditionTrace[];
 }
 
+/**
+ * The grants that may hold for one subject within a scope, to ship to a client. `PermissionClient` and `Context.loadCapabilities` decide from it without the full grant list.
+ */
 export interface CapabilitySet {
+  /** The subject the grants were collected for. */
   subject: Subject;
+  /** Grants that may apply to the subject within the scope. */
   grants: Grant[];
   /**
    * Present when some grant is field-restricted: the real grants, while `grants` holds the form an
@@ -810,7 +1135,9 @@ export type FieldSet =
 export interface FieldVerdict {
   /** Absent for the rest: every field no grant and no catalog entry names. */
   field?: string;
+  /** Whether the field may be used. */
   allowed: boolean;
+  /** What decided for this field. */
   reason: Reason;
   /** Ids of the `allow` grants that applied to the field. */
   grantedBy?: string[];
@@ -818,11 +1145,17 @@ export interface FieldVerdict {
   deniedBy?: string[];
 }
 
+/** Per-field outcome of a permission on a resource, as `Engine.explainFields` returns it. */
 export interface FieldExplanation {
+  /** The permission asked about. */
   permission: string;
+  /** The fields the subject may use; the same value `Engine.allowedFields` returns. */
   allowed: FieldSet;
   /** The override that decided every field alike; `fields` is empty then. */
   overriddenBy?: string;
+  /**
+   * One verdict per field some grant or the catalog names, plus one for the rest. Empty when an override decided for all fields alike.
+   */
   fields: FieldVerdict[];
 }
 
@@ -850,13 +1183,18 @@ export type WhyNotChange =
 /** A governance rule the remedy runs into, known to the catalog or to the shape of the change. */
 export type WhyNotCaveat = 'override_only' | 'management_only' | 'non_delegable' | 'affects_others';
 
+/**
+ * One change that makes a denied request allowed, with the position of the path step it acts on and the governance rules it runs into.
+ */
 export type Remedy = WhyNotChange & {
   /** Position of the path step the change acts on (0 = most specific). */
   rank?: number;
   caveats?: WhyNotCaveat[];
 };
 
+/** What `Engine.whyNot` returns for a denied request. */
 export interface Remedies {
+  /** What denied the request. */
   cause: WhyNotCause;
   /** Verified, smallest and most specific first. Empty when nothing alone would allow. */
   remedies: Remedy[];
@@ -864,6 +1202,7 @@ export interface Remedies {
   partial?: boolean;
 }
 
+/** Limits of one `Engine.whyNot` call. */
 export interface WhyNotOptions {
   /** Cap on verifications (one decision each); defaults to the `maxDecisions` of the context's limits. */
   maxDecisions?: number;
@@ -874,9 +1213,15 @@ export interface WhyNotOptions {
 /** Strict when `P` is given (a union of ids), any string at the default. */
 export type PermissionArg<P extends string = string> = string extends P ? string : P;
 
+/** A question for the engine: may `subject` use `permission` on `resource`? */
 export interface DecisionRequest<P extends string = string> {
+  /** Who asks. */
   subject: Subject;
+  /** Catalog key of the permission. A key outside the catalog is denied with `unknown_permission`. */
   permission: PermissionArg<P>;
+  /**
+   * What it is asked on: a path of steps from the most specific to the broadest, as `scopeFromString('project:p1/org:acme')` builds it.
+   */
   resource: Resource;
   /** Asks about one field of the resource. Absent: the resource as a whole. */
   field?: string;
@@ -888,8 +1233,11 @@ export interface DecisionRequest<P extends string = string> {
   contextualTuples?: unknown[];
 }
 
+/** A role held by a subject, optionally limited to a step of the path and to a time window. */
 export interface RoleAssignment {
+  /** Name of the role. */
   role: string;
+  /** The step the role is held in (an organization, a project). Absent: held everywhere. */
   scope?: { kind: string; id?: string };
   /** Milliseconds since the Unix epoch, inclusive. */
   validFrom?: number;
@@ -897,8 +1245,11 @@ export interface RoleAssignment {
   validUntil?: number;
 }
 
+/** A permission that exempts its holder from `no_escalation`. */
 export interface Bypass {
+  /** The exempting permission. */
   permission: string;
+  /** The resource the permission must be held on. */
   resource: Resource;
 }
 
@@ -941,6 +1292,7 @@ export type ImpactSource =
 
 /** What the impact of a change is computed over; give it to `apply`, `impact`, `propose` or `resolve`. */
 export interface ImpactOptions {
+  /** The subjects, resources and permissions to ask about. `derived` by default. */
   source?: ImpactSource;
   /** Attributes the questions run with. */
   env?: Record<string, unknown>;
@@ -948,15 +1300,24 @@ export interface ImpactOptions {
   limits?: { maxParties?: number; maxDecisions?: number };
 }
 
+/**
+ * A party's access in one question: `allowed`, `denied` or `indeterminate` (a condition or override could not be evaluated).
+ */
 export type Access = 'allowed' | 'denied' | 'indeterminate';
 
 /** One question whose answer the change moves. `subject` reads `user:alice`, `role:editor`, `anyone`. */
 export interface AccessChange {
+  /** The party whose answer moves. */
   subject: string;
+  /** The permission asked about. */
   permission: string;
+  /** The resource asked about. */
   resource: Resource;
+  /** The field, when the question was about one field. */
   field?: string;
+  /** The answer before the change. */
   before: Access;
+  /** The answer after the change. */
   after: Access;
 }
 
@@ -966,12 +1327,19 @@ export interface AccessChange {
  * counts as a gain. `partial`: a limit cut the answer, so more may gain or lose than is listed.
  */
 export interface Impact {
+  /** Questions denied before and allowed after, both certain. */
   gained: AccessChange[];
+  /** Questions allowed before and denied after, both certain. */
   lost: AccessChange[];
+  /** Questions the change moves toward or away from a decision that could not be settled. */
   indeterminate: AccessChange[];
+  /** The permissions the change touches. */
   permissions: string[];
+  /** How many decisions were made to compute the impact. */
   checked: number;
+  /** A limit cut the answer: more may gain or lose than is listed. */
   partial: boolean;
+  /** Why the answer was cut, and other remarks on how it was computed. */
   notes?: string[];
   /** Separation clashes the change would create, listed whether or not `separation_of_duties` is on. */
   separation?: PotentialClash[];
@@ -979,31 +1347,53 @@ export interface Impact {
 
 /** Two members of a `mutuallyExclusive` set that one subject holds in the same scope. */
 export interface SeparationClash {
+  /** Name of the `mutuallyExclusive` set. */
   set: string;
+  /** Whether the set lists roles or permissions. */
   of: 'roles' | 'permissions';
+  /** One of the two members the subject holds together. */
   first: string;
+  /** The other member. */
   second: string;
   /** `null`/absent for a global set; otherwise the anchor (`org:1`, or `org`). */
   scope?: string;
 }
 
+/** A separation clash the change would create, and for whom. */
 export interface PotentialClash {
   /** `user:alice`, `role:editor`, `principal:authenticated`, `anyone`. */
   subject: string;
+  /** The two members that would be held together. */
   clash: SeparationClash;
 }
 
+/**
+ * A change to the grants and the rules it is judged by, as `Engine.apply` takes it.
+ *
+ * Nothing is stored: the result carries the new grants for the caller to persist.
+ */
 export interface ApplyInput {
+  /** Who makes the change. Invariants such as `no_escalation` judge the actor. */
   actor: Subject;
+  /** The grants as they are now. */
   current: Grant[];
+  /** The change: add or remove a grant, or assign or revoke a role. */
   mutation:
     | { add: Grant }
     | { remove: { id: string } }
     | { assign_role: { subject: Subject; role: RoleAssignment } }
     | { revoke_role: { subject: Subject; role: RoleAssignment } };
+  /**
+   * Rules the change must keep. Without any, the change is accepted as given; with a `custom` one, its name must be in `hooks.invariants`.
+   */
   invariants?: InvariantSpec[];
+  /** Relation tuples the invariants read. */
   tuples?: unknown[];
+  /**
+   * Level of the audit record to produce, the hash it continues (`prevHash`), what to do when the record cannot be written (`failMode`) and the attributes to mask (`redact`). Absent: no record.
+   */
   audit?: { level: AuditLevel; prevHash?: string; failMode?: AuditFailMode; redact?: AuditRedaction };
+  /** Free data copied into the audit record, such as a ticket number. */
   meta?: Record<string, unknown>;
   /** Instant the governance judges the actor's windows at, in ms UTC. Defaults to the system clock; an invalid one (`NaN`, negative, text) throws `INVALID_ARGUMENT`, and a clock before 1970 is an error, never `0`. Never take it from a client: a past instant revives expired windows. */
   now?: number | bigint;
@@ -1011,50 +1401,83 @@ export interface ApplyInput {
   impact?: ImpactOptions;
 }
 
+/** A model grant of a `RoleTemplate`: a grant without a subject, which `materialize` fills in. */
 export interface TemplateGrant {
+  /** Id of the model grant; the materialized id is `<idPrefix>:<id>`. */
   id: string;
+  /** Catalog key of the permission. */
   permission: string;
+  /** What the grant covers. */
   target: { kind: string; id?: string };
+  /** `allow` or `deny`; `allow` when absent. */
   effect?: 'allow' | 'deny';
+  /**
+   * Restricts the grant to a step of the path. A model grant without one takes the `scope` of the `MaterializeInput`; without either it applies wherever its target does.
+   */
   scope?: { kind: string; id?: string };
+  /** Condition the materialized grant carries. */
   condition?: Condition;
 }
 
 /** A versioned set of model grants; materializing it copies them, with no link back to the template. */
 export interface RoleTemplate {
+  /** Identifier of the template, recorded in `Materialized.template`. */
   id: string;
+  /** Version number, recorded in `Materialized.templateVersion`. */
   version: number;
+  /** The model grants. */
   grants: TemplateGrant[];
 }
 
+/** A template and the party and scope to copy it onto. */
 export interface MaterializeInput {
+  /** The template to copy. */
   template: RoleTemplate;
+  /** Who the materialized grants name. */
   subject: SubjectMatcher;
+  /** Scope given to the materialized grants. */
   scope?: { kind: string; id?: string };
   /** Materialized grant ids are `<idPrefix>:<template grant id>`. */
   idPrefix: string;
 }
 
+/** The changes a template produces, as plain data. */
 export interface Materialized {
+  /** Id of the template. */
   template: string;
+  /** Version of the template when it was materialized. */
   templateVersion: number;
+  /** One change per model grant. */
   mutations: ApplyInput['mutation'][];
+  /** Data recorded with each change: the template and its version. */
   meta: Record<string, unknown>;
 }
 
+/** A template to materialize and apply in one step; the fields of `ApplyInput` that make sense for a batch. */
 export interface ApplyTemplateInput extends MaterializeInput {
+  /** Who applies the template. */
   actor: Subject;
+  /** The grants as they are now. */
   current: Grant[];
+  /** Rules every change of the batch must keep. */
   invariants?: InvariantSpec[];
+  /** Relation tuples the invariants read. */
   tuples?: unknown[];
+  /** Audit options, as in `ApplyInput.audit`; one record per change. */
   audit?: { level: AuditLevel; prevHash?: string; failMode?: AuditFailMode; redact?: AuditRedaction };
+  /** Free data copied into the audit records. */
   meta?: Record<string, unknown>;
+  /** Instant, in ms UTC, the governance judges the actor's windows at. Defaults to the system clock. */
   now?: number | bigint;
 }
 
+/** The outcome of `Engine.applyTemplate`. */
 export interface ApplyTemplateResult {
+  /** `true` when every change was accepted. A refusal applies nothing. */
   ok: boolean;
+  /** The grants after the batch, to persist; present when accepted. */
   grants?: Grant[];
+  /** The invariants that refused the batch; present when refused. */
   violations?: Violation[];
   /** One record per change when accepted; only the refusal when not. Nothing is written by the binding. */
   audits: Array<Record<string, unknown>>;
@@ -1062,6 +1485,7 @@ export interface ApplyTemplateResult {
   auditStatus?: AuditDelivery | null;
 }
 
+/** An invariant a change broke: its name, a message and, for some invariants, a compensating `suggestion`. */
 export type Violation = { invariant: string; message: string; suggestion?: Suggestion };
 
 /** How a party reaches a permission. */
@@ -1099,6 +1523,9 @@ export type FilterExpr =
   | { op: 'not'; expr: FilterExpr }
   | { op: 'and' | 'or'; exprs: FilterExpr[] };
 
+/**
+ * The simplest form the filter of `list` has: `nothing`, `unknown`, every resource of the kind except some, a list of `ids`, everything `within` some anchors, or a `compound` expression.
+ */
 export type FilterShape =
   | { type: 'nothing' | 'unknown' }
   | { type: 'kind'; except: unknown[] }
@@ -1114,6 +1541,7 @@ export type FilterResidual =
   | { type: 'outside_layout'; grantIds: string[] }
   | { type: 'unknown' };
 
+/** Options of `Engine.list`. */
 export interface ListOptions {
   /** Path steps from the listed `kind` to the widest (`['document', 'project', 'org']`). */
   layout?: string[];
@@ -1129,43 +1557,73 @@ export interface QueryOptions {
   contextualTuples?: unknown[];
 }
 
+/**
+ * What a subject reaches among the resources of a kind, as a filter a database can run.
+ *
+ * A part the filter cannot settle is in `residual`: it never counts as permission.
+ */
 export interface ListResult {
+  /** The kind of resource listed. */
   kind: string;
+  /** The permission asked about. */
   permission: string;
+  /** `true` when the filter has no residue: the database alone settles it. */
   exact: boolean;
+  /** The simplest description of the filter. */
   shape: FilterShape;
+  /** The filter as an expression. */
   expr: FilterExpr;
+  /** What only the resource, not the filter, decides. */
   residual: FilterResidual[];
+  /**
+   * Problems found while planning (a relation grant with no tuples, a condition that failed for every resource). An allow with a problem is left out, a deny with a problem applies.
+   */
   warnings: string[];
   /** Allowed ids of `options.resources`; `null` without them. */
   ids: string[] | null;
 }
 
+/** Who holds a permission on a resource, as `Engine.whoCanOn` returns it. */
 export interface WhoCanOnResult {
+  /** The permission asked about. */
   permission: string;
+  /** The resource asked about. */
   resource: Resource;
+  /** Each party that holds it and how it reaches it. */
   entries: Array<{ subject: SubjectRef; via: AccessVia }>;
   /** Parties allowed, but denied when they act together with `with`. */
   except: Array<{ allowed: SubjectRef; with: SubjectRef }>;
 }
 
+/** The decision for one named party, as `Engine.checkFor` returns it. */
 export interface CheckForResult {
+  /** The party asked about. */
   subject: SubjectRef;
+  /** Whether the party holds the permission. */
   allowed: boolean;
+  /** The decision behind `allowed`. */
   decision: Decision;
+  /** How the party reaches the permission. */
   via: AccessVia;
+  /** The full trace of the decision. */
   explanation: Explanation;
 }
 
 /** Ceilings of the reverse queries; what is missing keeps the default. Over the ceiling the query throws `QUERY_LIMIT_EXCEEDED`. */
 export interface QueryLimits {
+  /** Most parties a reverse query may examine. */
   maxParties?: number;
+  /** Most decisions a reverse query may make. */
   maxDecisions?: number;
 }
 
+/** Exclusive ownership of a resource by a holder, until `expiresAt`. */
 export interface Lease {
+  /** The resource that is held. */
   resource: ObjectRef;
+  /** Who holds it. */
   holder: ObjectRef;
+  /** Priority the holder claimed with; a later claim preempts only with a strictly higher one. */
   priority: number;
   /** Milliseconds since the Unix epoch. */
   acquiredAt: number;
@@ -1173,12 +1631,16 @@ export interface Lease {
   expiresAt: number;
 }
 
+/**
+ * The outcome of `Exclusive.acquire`: `granted`, `preempted` (the lease was taken from a lower-priority holder) or `busy` (another holder keeps it).
+ */
 export type Acquisition =
   | { outcome: 'granted'; lease: Lease }
   /** `previous` is the lease taken from its holder, to warn them. */
   | { outcome: 'preempted'; lease: Lease; previous: Lease }
   | { outcome: 'busy'; holder: Lease };
 
+/** Settings of an `Exclusive`. */
 export interface ExclusiveOptions {
   /** Ceiling of a lease's duration, in ms. */
   maxTtlMs?: number;
@@ -1194,12 +1656,21 @@ export type Suggestion =
   | { kind: 'assign_role'; subjectId: string; role: RoleAssignment }
   | { kind: 'revoke_role'; subjectId: string; role: RoleAssignment };
 
+/**
+ * The outcome of `Engine.apply`.
+ *
+ * When `ok` is `false`, nothing was applied and `violations` says which invariants refused. When `ok` is `true`, `grants` (or `subject`, on a role change) is the new state for the caller to persist.
+ */
 export interface ApplyResult {
+  /** `true` when every invariant passed. */
   ok: boolean;
+  /** The grants after the change, to persist; present when accepted. */
   grants?: Grant[];
   /** Subject with the role applied, on an accepted role change. */
   subject?: Subject;
+  /** The invariants that refused the change; present when refused. */
   violations?: Violation[];
+  /** The audit record of the outcome, accepted or refused; `null` when `ApplyInput.audit` was not given. */
   audit?: Record<string, unknown> | null;
   /** With `audit`: `pending` means the sink failed in `open` mode and the record waits in the queue. */
   auditStatus?: AuditDelivery | null;
@@ -1212,11 +1683,17 @@ export type ImpactResult = { ok: true; impact: Impact } | { ok: false; violation
 
 /** Who may approve a kind of change: whoever holds `permission` on `resource`. */
 export interface ApprovalRule {
+  /** The kind of change that waits for approval. */
   kind: 'add' | 'remove' | 'assign_role' | 'revoke_role';
+  /** The permission the approver must hold. */
   permission: string;
+  /** The resource the permission must be held on. */
   resource: Resource;
 }
 
+/**
+ * Where a request stands: `pending`, `approved` or `rejected` (by whom, when, why), or `expired`. Times are ms UTC.
+ */
 export type PendingStatus =
   | { state: 'pending' }
   | { state: 'approved'; by: string; at: number }
@@ -1225,11 +1702,17 @@ export type PendingStatus =
 
 /** A change waiting for an approver. `mutation` has the shape of `ApplyInput['mutation']`. */
 export interface PendingRequest {
+  /** Identifier chosen by the caller. */
   id: string;
+  /** Who proposed the change. The author never decides their own request. */
   actor: Subject;
+  /** The change that waits. */
   mutation: ApplyInput['mutation'];
+  /** Instant of the proposal, in ms UTC. */
   requestedAt: number;
+  /** From this instant (ms UTC) on nobody can decide the request. */
   expiresAt?: number;
+  /** Where the request stands. */
   status: PendingStatus;
   /** The impact when the request was proposed, when `ProposeInput.impact` asked for it. */
   impact?: Impact;
@@ -1244,6 +1727,7 @@ export type ElevationTarget =
 
 /** How a role or permission may be elevated. */
 export interface ElevationRule {
+  /** The role or the permission this rule is about. */
   key: { role: string } | { permission: string };
   /** The longest an approved elevation lasts, in milliseconds. */
   maxDurationMs: number;
@@ -1270,29 +1754,40 @@ export interface ElevationLimit {
   scope?: { kind: string; id?: string };
 }
 
+/** A request for a temporary role or permission. */
 export interface ElevationRequest {
+  /** Identifier chosen by the caller. */
   id: string;
   /** Who gets the elevation. Must have an `id`. */
   actor: Subject;
+  /** What is asked for. */
   target: ElevationTarget;
   /** How long it lasts once approved, in milliseconds. The window opens at the approval. */
   durationMs: number;
+  /** Why it is needed; required when the rule says so. */
   justification?: string;
   /** The actor approves it themselves, as an emergency. Needs a policy that allows it and a `forensic` auditor. */
   breakGlass?: boolean;
 }
 
+/** Whether the review of a break-glass elevation is `pending` or `closed` (by whom, when, with what note). */
 export type ReviewState = { state: 'pending' } | { state: 'closed'; by: string; at: number; note: string };
 
+/** What a pending request records when it is an elevation. */
 export interface ElevationInfo {
+  /** What the elevation gives. */
   target: ElevationTarget;
+  /** How long it lasts once approved, in ms. */
   durationMs: number;
+  /** The reason given in the request. */
   justification?: string;
+  /** Whether it was an emergency self-approval. */
   breakGlass: boolean;
   /** The instant (ms, exclusive) the elevation stops applying, once it is approved. */
   validUntil?: number;
   /** The review of a break-glass elevation; closed by someone other than the actor. */
   review?: ReviewState;
+  /** Present when the elevation was revoked early: who, when and why. */
   revoked?: { by: string; at: number; reason?: string };
 }
 
@@ -1301,13 +1796,19 @@ export interface ElevationInfo {
  * operations act on the stored `request` as `by`.
  */
 export interface ElevateInput extends ApprovalFlowInput {
+  /** The step: `request`, `approve`, `reject`, `revoke` or `close_review`. */
   op: 'request' | 'approve' | 'reject' | 'revoke' | 'close_review';
+  /** The rules that say what may be elevated, for how long and who approves. */
   elevation: ElevationRule[];
+  /** The request, for `op: 'request'`. */
   elevationRequest?: ElevationRequest;
+  /** The stored request, for the other operations. */
   request?: PendingRequest;
+  /** Who takes the step, for the operations that act on a stored request. */
   by?: Subject;
   /** The reason of `reject` and `revoke`, or the note of `close_review`. */
   reason?: string;
+  /** From this instant (ms UTC) on nobody can decide a new request. */
   expiresAt?: number | bigint;
 }
 
@@ -1331,16 +1832,23 @@ export type ReviewerRule =
 
 /** Sends the items about one permission or role to a reviewer other than the campaign's default. */
 export interface ReviewerRoute {
+  /** Items about this permission go to `reviewer`. */
   permission?: string;
+  /** Items about this role go to `reviewer`. */
   role?: string;
+  /** Who reviews the routed items. */
   reviewer: ReviewerRule;
 }
 
 /** What a campaign reviews: an empty list means everything on that axis; only `permissions` selects only grants. */
 export interface RecertScope {
+  /** Only access inside this step of the path. */
   anchor?: { kind: string; id?: string };
+  /** Only grants of these permissions. When set, roles are not reviewed. */
   permissions?: string[];
+  /** Only these roles. */
   roles?: string[];
+  /** Only subjects of these kinds. */
   subjectKinds?: string[];
 }
 
@@ -1349,22 +1857,36 @@ export type RecertDefaultAction = 'expire' | 'flag' | 'escalate';
 
 /** A campaign to open. `dueAt` and `keepPeriodMs` are in milliseconds. */
 export interface CampaignSpec {
+  /** Identifier of the campaign. */
   id: string;
+  /** Readable name. */
   name?: string;
+  /** What the campaign reviews; everything when absent. */
   scope?: RecertScope;
+  /** Who reviews the items that no route sends elsewhere. */
   reviewer: ReviewerRule;
+  /** Overrides of the default reviewer by permission or role. */
   routes?: ReviewerRoute[];
   /** The permission every reviewer (and delegate) must hold, and on which resource. */
   reviewerPermission: string;
+  /** The resource `reviewerPermission` must be held on. */
   reviewerResource: Resource;
+  /** Deadline, in ms UTC. */
   dueAt: number | bigint;
+  /** How long a kept item stays certified, in ms. */
   keepPeriodMs: number | bigint;
+  /** What happens to an item nobody reviewed when the campaign closes. `expire` when absent. */
   defaultAction?: RecertDefaultAction;
+  /** Reviewer for the `escalate` action. */
   escalateTo?: ReviewerRule;
 }
 
+/** What a reviewer decides for an item: `keep`, `revoke` or `delegate` to another subject. */
 export type RecertDecision = { action: 'keep' } | { action: 'revoke' } | { action: 'delegate'; to: Subject };
 
+/**
+ * Where an item stands, with who and when (ms UTC): `open`, `kept` (until an instant), `revoked`, `expired`, `flagged` or `escalated`.
+ */
 export type RecertItemState =
   | { state: 'open' }
   | { state: 'kept'; by: string; at: number; until: number; reason?: string }
@@ -1373,55 +1895,97 @@ export type RecertItemState =
   | { state: 'flagged'; at: number; reason?: string }
   | { state: 'escalated'; at: number; to: ReviewerRule };
 
+/** One access under review: a grant or a role of a subject. */
 export interface RecertItem {
+  /** Identifier of the item within the campaign. */
   id: string;
+  /** The grant or role under review. */
   target: { kind: 'grant'; grant: Grant } | { kind: 'role'; subject: Subject; role: RoleAssignment };
+  /** Id of the subject that holds the access. */
   holder?: string;
+  /** The role the holder has it through, when the access came from one. */
   holderRole?: string;
+  /** Who may review the item. */
   reviewer: ReviewerRule;
+  /** Id of the person the item was delegated to. */
   assignee?: string;
+  /** The hand-overs of the item, in order. */
   delegations?: { from: string; to: string; at: number; reason?: string }[];
   /** What revoking this access would take away from others. */
   impact?: Impact;
+  /** Where the item stands. */
   state: RecertItemState;
 }
 
 /** A recertification campaign as the engine returns it and the store keeps it. `revision` counts the writes. */
 export interface Campaign {
+  /** Identifier of the campaign. */
   id: string;
+  /** Readable name. */
   name?: string;
+  /** What the campaign reviews. */
   scope: RecertScope;
+  /** Default reviewer. */
   reviewer: ReviewerRule;
+  /** Reviewer overrides by permission or role. */
   routes?: ReviewerRoute[];
+  /** The permission every reviewer and delegate must hold. */
   reviewerPermission: string;
+  /** The resource `reviewerPermission` must be held on. */
   reviewerResource: Resource;
+  /** Id of whoever opened it. */
   openedBy: string;
+  /** Instant it was opened, in ms UTC. */
   openedAt: number;
+  /** Deadline, in ms UTC. */
   dueAt: number;
+  /** How long a kept item stays certified, in ms. */
   keepPeriodMs: number;
+  /** What happens to an item nobody reviewed by the deadline. */
   defaultAction: RecertDefaultAction;
+  /** Reviewer for the `escalate` action. */
   escalateTo?: ReviewerRule;
+  /** `open`, or `closed` with who and when. */
   status: { state: 'open' } | { state: 'closed'; by: string; at: number };
+  /** The accesses under review. */
   items: RecertItem[];
+  /** Counts the writes; a stale one is refused with `STALE`. */
   revision: number;
 }
 
+/** The state of a campaign in numbers, as `recertify` with `op: 'report'` returns it. */
 export interface CampaignReport {
+  /** Id of the campaign. */
   campaign: string;
+  /** Readable name of the campaign. */
   name?: string;
+  /** Whether the campaign is open or closed. */
   status: Campaign['status'];
+  /** Id of whoever opened it. */
   openedBy: string;
+  /** Instant it was opened, in ms UTC. */
   openedAt: number;
+  /** Deadline, in ms UTC. */
   dueAt: number;
+  /** What happens to an item nobody reviewed when the campaign closes. */
   defaultAction: RecertDefaultAction;
+  /** Number of items. */
   total: number;
+  /** Items still open. */
   open: number;
+  /** Items kept. */
   kept: number;
+  /** Items revoked. */
   revoked: number;
+  /** Items expired by the default action. */
   expired: number;
+  /** Items flagged by the default action. */
   flagged: number;
+  /** Items escalated by the default action. */
   escalated: number;
+  /** Items handed over to another reviewer. */
   delegated: number;
+  /** What each reviewer decided, by id. */
   byReviewer: Record<string, { kept: number; revoked: number; delegated: number }>;
   /** The items a flag or an escalation left without an answer. */
   unresolved: string[];
@@ -1433,14 +1997,23 @@ export interface CampaignReport {
  * act on `campaign`; `list` takes `campaigns`.
  */
 export interface RecertifyInput extends ApprovalFlowInput {
+  /** The step: `open`, `decide`, `close`, `report` or `list`. */
   op: 'open' | 'decide' | 'close' | 'report' | 'list';
+  /** The campaign to open, for `open`. */
   campaignSpec?: CampaignSpec;
+  /** The stored campaign, for `decide`, `close` and `report`. */
   campaign?: Campaign;
+  /** The stored campaigns, for `list`. */
   campaigns?: Campaign[];
+  /** The people whose roles are certified, for `open`. */
   subjects?: Subject[];
+  /** Who takes the step. */
   by?: Subject;
+  /** Id of the item, for `decide`. */
   item?: string;
+  /** The decision, for `decide`. */
   decision?: RecertDecision;
+  /** Why the reviewer decided so; kept with the item. */
   reason?: string;
 }
 
@@ -1474,10 +2047,15 @@ export interface ApprovalFlowInput {
   current?: Grant[];
   /** Which kinds of change wait for approval, and who approves them. */
   approval?: ApprovalRule[];
+  /** Rules the change must keep. */
   invariants?: InvariantSpec[];
+  /** Relation tuples the invariants read. */
   tuples?: unknown[];
+  /** Audit options, as in `ApplyInput.audit`. */
   audit?: ApplyInput['audit'];
+  /** Free data copied into the audit records. */
   meta?: Record<string, unknown>;
+  /** Instant, in ms UTC. Defaults to the system clock; an invalid one throws `INVALID_ARGUMENT`. */
   now?: number | bigint;
   /** Computes the impact: `propose` keeps it in the request, `resolve` recomputes it against `current`. */
   impact?: ImpactOptions;
@@ -1490,14 +2068,21 @@ export interface ApprovalFlowInput {
 
 /** One role given (`assigned: true`) or taken, to apply over the roles the host stores now. */
 export interface RoleDelta {
+  /** Kind of the subject. */
   subjectKind: string;
+  /** Id of the subject. */
   subjectId?: string;
+  /** The role given or taken. */
   role: RoleAssignment;
+  /** `true` when given, `false` when taken. */
   assigned: boolean;
 }
 
+/** A change to propose, as `Engine.propose` takes it. */
 export interface ProposeInput extends ApprovalFlowInput {
+  /** Who proposes the change. */
   actor: Subject;
+  /** The change. */
   mutation: ApplyInput['mutation'];
   /** Id of the request; the caller makes it unique. */
   id: string;
@@ -1505,33 +2090,47 @@ export interface ProposeInput extends ApprovalFlowInput {
   expiresAt?: number | bigint;
 }
 
+/** A decision on a pending request, as `Engine.resolve` takes it. */
 export interface ResolveInput extends ApprovalFlowInput {
+  /** The stored request. */
   request: PendingRequest;
+  /** Who decides. Must hold the permission of the matching `ApprovalRule` and differ from the author. */
   approver: Subject;
+  /** `approve` or `reject`. */
   decision: 'approve' | 'reject';
   /** Required by `reject`. */
   reason?: string;
 }
 
+/** A pending request to compare, as `Engine.reviewImpact` takes it. */
 export interface ReviewImpactInput extends ApprovalFlowInput {
+  /** The stored request. */
   request: PendingRequest;
 }
 
 /** The impact of a pending request as proposed and as it would be over `current` now; `changed` when they differ. */
 export interface ReviewImpactResult {
+  /** Always `true`. */
   ok: true;
+  /** The impact stored when the request was proposed. */
   proposed?: Impact;
+  /** The impact of the change over `current` now. */
   current?: Impact;
+  /** Whether `proposed` and `current` differ. */
   changed: boolean;
 }
 
+/** The requests to check for expiry, as `Engine.expire` takes them. */
 export interface ExpireInput extends ApprovalFlowInput {
+  /** The stored requests. */
   requests: PendingRequest[];
 }
 
 /** The records of the steps, in order, and where the worst of them ended up (as in `ApplyResult`). */
 interface ApprovalAudit {
+  /** One audit record per step. */
   audits: Array<Record<string, unknown>>;
+  /** The worst destination among `audits`; `pending` means a record waits in the retry queue. */
   auditStatus?: AuditDelivery | null;
 }
 
@@ -1558,22 +2157,31 @@ export type ResolveResult = ApprovalAudit &
     | { ok: false; code: 'NOT_PENDING' }
   );
 
+/** The requests `Engine.expire` closed. */
 export interface ExpireResult extends ApprovalAudit {
+  /** Always `true`. */
   ok: true;
+  /** The requests, now with status `expired`. */
   expired: PendingRequest[];
 }
 
 /** Counters of the retry queue of `open` mode. */
 export interface AuditStats {
+  /** Records waiting in the retry queue. */
   pending: number;
+  /** Records written after a retry. */
   writtenLate: number;
+  /** Records dropped by a full queue. */
   dropped: number;
+  /** Failed writes so far. */
   failures: number;
   /** Instant (ms) from which the next write is tried by itself; `null` with nothing waiting. */
   nextRetryAt: number | null;
 }
 
+/** How `open` mode retries records that cannot be written, and which permissions use which mode. */
 export interface AuditPolicy {
+  /** Default mode of the engine; `closed` when absent. */
   failMode?: AuditFailMode;
   /** Mode by permission, over `failMode`. */
   permissions?: Record<string, AuditFailMode>;
@@ -1593,6 +2201,9 @@ export interface ChainAnchors {
   head?: string;
 }
 
+/**
+ * The result of `verifyAuditChain`: `ok` with the `head` (`null` for an empty list), or a `code` with the `index` of the first bad record and a message.
+ */
 export type ChainVerification =
   | { ok: true; head: string | null }
   | {
@@ -1629,9 +2240,13 @@ export interface MerkleInclusionInput {
 
 /** The tree of `second` leaves extends the tree of `first` leaves (RFC 9162 §2.1.4). */
 export interface MerkleConsistencyInput {
+  /** Number of leaves of the earlier tree. */
   first: number;
+  /** Number of leaves of the later tree. */
   second: number;
+  /** Root of the earlier tree, hex. */
   firstRoot: string;
+  /** Root of the later tree, hex. */
   secondRoot: string;
   /** The consistency proof, hex hashes. */
   proof: string[];
@@ -1653,6 +2268,7 @@ export interface TimestampInput {
   policy?: string;
 }
 
+/** The result of `verifyTimestamp`: `ok` with what the authority stated, or a `code` and a message. */
 export type TimestampVerification =
   | {
       ok: true;
@@ -1695,9 +2311,13 @@ export type HostCondition = (args: unknown[]) => boolean;
 
 /** What a host override is asked: the decision request and the environment it runs in. */
 export interface HostOverrideRequest {
+  /** Who asks. */
   subject: Subject;
+  /** The permission asked for. */
   permission: string;
+  /** The resource asked about. */
   resource: Resource;
+  /** The environment attributes of the context. */
   env: Record<string, unknown>;
   /** Decision instant in ms UTC, or `null` when there is none. */
   now: number | null;
@@ -1712,15 +2332,23 @@ export interface HostOverride {
   name: string;
   /** Permissions (and the ones they grant) the override is never consulted for. */
   except?: string[];
+  /**
+   * Answers for one request: `allowed` or `denied` settle it, `abstained` (or `null`) leaves it to the next override and the grants.
+   */
   evaluate(request: HostOverrideRequest): HostOverrideOutcome;
 }
 
 /** What a host invariant is asked: the change, and the grants before and after it. */
 export interface HostProposal {
+  /** Who makes the change. */
   actor: Subject;
+  /** The change. */
   mutation: ApplyInput['mutation'];
+  /** The grants before the change. */
   before: Grant[];
+  /** The grants as they would be after it. */
   after: Grant[];
+  /** Instant of the judgment in ms UTC, or `null`. */
   now: number | null;
 }
 
@@ -1732,18 +2360,14 @@ export interface HostProposal {
  */
 export type HostInvariantResult = void | null | true | string | { message: string; suggestion?: ApplyInput['mutation'] } | Array<string | { message: string; suggestion?: ApplyInput['mutation'] }>;
 
-/**
- * Functions the engine calls back while it decides or governs. They are synchronous: a returned
- * promise is not awaited and is refused as a wrong answer. They cannot call the engine nor change a
- * `Context` while they run: both throw `REENTRANT_CALL`, except a change to the very `Context` under
- * decision, which the runtime refuses with an error of its own (no stable `code`).
- */
 /** What a resolver of `hooks.resolver` hands back for a subject: role names or full assignments. */
 export type ResolvedRoles = Array<string | RoleAssignment>;
 
 /** An entry that a decision mentions and the catalog (or the declared roles) does not know. */
 export interface ResolverWarning {
+  /** What the missing entry is. */
   kind: 'kind' | 'role' | 'permission';
+  /** The name the catalog or the declared roles do not know. */
   name: string;
 }
 
@@ -1776,11 +2400,21 @@ export interface ResolverHooks {
   onWarning?: (warning: ResolverWarning) => void;
 }
 
+/**
+ * Functions and settings the engine uses while it decides or governs, passed as the second argument of
+ * `new Engine(spec, hooks)`.
+ *
+ * The callbacks are synchronous: a returned promise is not awaited and is refused as a wrong answer
+ * (`resolver` is the exception, see `ResolverHooks`). They cannot call the engine nor change a
+ * `Context` while they run: both throw `REENTRANT_CALL`, except a change to the very `Context` under
+ * decision, which the runtime refuses with an error of its own (no stable `code`).
+ */
 export interface EngineHooks {
   /** Resolves the path of a resource and the roles of a subject for the requests that do not carry them. */
   resolver?: ResolverHooks;
   /** Functions of the `call` condition, by `func` name. */
   conditions?: Record<string, HostCondition>;
+  /** Overrides written in JavaScript, consulted after the overrides of the spec. */
   overrides?: HostOverride[];
   /** Run by `apply` and `applyTemplate` when `invariants` lists `{ kind: 'custom', name }`. */
   invariants?: Record<string, (proposal: HostProposal) => HostInvariantResult>;
@@ -1799,6 +2433,7 @@ export interface EngineHooks {
   auditRedact?: (record: Record<string, unknown>) => Record<string, unknown>;
   /** Called with a record that a full retry queue dropped. */
   onAuditDrop?: (record: Record<string, unknown>) => void;
+  /** Retry queue and fail mode of the audit sink, see `AuditPolicy`. */
   auditPolicy?: AuditPolicy;
   /**
    * A label of your own for the policy (a release tag, a commit). Every decision then carries it as
@@ -1812,16 +2447,47 @@ export interface EngineHooks {
   policyHash?: boolean;
 }
 
+/**
+ * The grants, relation tuples, environment and decision instant that requests are decided against.
+ *
+ * A `Context` lives on the native or WebAssembly side, so it can be reused across many calls without converting the grants each time. Without `now` the engine fails closed: an `allow` with a validity window is ignored and a `deny` with one holds.
+ *
+ * @example
+ * ```ts
+ * const ctx = new Context({
+ *   grants: [{ id: 'g1', subject: { kind: 'role', id: 'member' }, permission: 'project.view', target: { kind: 'project' }, effect: 'allow' }],
+ *   now: Date.now(),
+ * });
+ * ctx.addGrant({ id: 'g2', subject: { kind: 'user', id: 'eve' }, permission: 'project.view', target: { kind: 'project' }, effect: 'deny' });
+ * ctx.size; // 2
+ * ```
+ */
 export declare class Context {
+  /**
+   * Creates a context from `grants`, relation `tuples`, the `env` attributes (read as `env.*` by conditions), the instant `now` in ms UTC and the query `limits`. Every field is optional. A field of the wrong shape throws `INVALID_INPUT`.
+   */
   constructor(init?: { grants?: Grant[]; tuples?: unknown[]; env?: Record<string, unknown>; now?: number | bigint | null; limits?: QueryLimits });
+  /**
+   * Replaces all the grants. A grant of the wrong shape throws `INVALID_INPUT` and leaves the grants as they were; the catalog is not consulted, use `Engine.validateGrant` for that.
+   */
   setGrants(grants: Grant[]): void;
+  /** Adds a grant, replacing the one with the same `id`. */
   addGrant(grant: Grant): void;
+  /** Removes the grant with that `id`; returns `false` when there was none. */
   removeGrant(id: string): boolean;
+  /** A copy of the grants the context holds. */
   grants(): Grant[];
+  /** Number of grants. */
   readonly size: number;
+  /** Adds a relation tuple; returns `false` when it was already there. */
   addTuple(tuple: unknown): boolean;
+  /** Removes a relation tuple; returns `false` when it was not there. */
   removeTuple(tuple: unknown): boolean;
+  /** Replaces the environment attributes that conditions read as `env.*`. */
   setEnv(env: Record<string, unknown>): void;
+  /**
+   * Replaces the grants with those of a `CapabilitySet` received from the server and returns its subject. The tuples, `env` and instant are kept.
+   */
   loadCapabilities(set: CapabilitySet): Subject;
   /**
    * The instant, in ms UTC, that validity windows and queries judge at. `null` or `undefined` clears
@@ -1836,16 +2502,70 @@ export declare class Context {
 }
 
 /**
- * Every method that decides or lists takes an optional trailing `now` (ms UTC) for that call, which
- * wins over the `Context` instant. The system clock is never used by these: without any `now` the
- * engine fails closed on windows.
+ * Decides, explains and queries access for one policy, and governs changes to its grants.
+ *
+ * Build it from a spec (catalog, roles, relations, strategy, overrides) and, optionally, `hooks`. Every
+ * method that decides or lists takes an optional trailing `now` (ms UTC) for that call, which wins over
+ * the `Context` instant. The system clock is never used by these: without any `now` the engine fails
+ * closed on windows. An invalid spec throws `INVALID_SPEC`.
+ *
+ * @example
+ * ```ts
+ * const engine = new Engine({
+ *   catalog: {
+ *     targetKinds: ['project'],
+ *     broadTargets: ['org'],
+ *     permissions: [{ key: 'project.view', targets: ['project'] }, { key: 'project.edit', targets: ['project'] }],
+ *   },
+ * });
+ * const ctx = new Context({
+ *   grants: [{ id: 'g1', subject: { kind: 'role', id: 'member' }, permission: 'project.view', target: { kind: 'project' }, effect: 'allow' }],
+ * });
+ * const ana = { kind: 'user', id: 'ana', roles: [{ role: 'member' }] };
+ * engine.check(ctx, { subject: ana, permission: 'project.view', resource: scopeFromString('project:p1/org:acme') }); // true
+ * ```
  */
 export declare class Engine<P extends string = string> {
   /** Strig's `EngineSpec`: catalog, roles, relations, strategy, overrides. */
   constructor(spec: unknown, hooks?: EngineHooks);
+  /**
+   * The decision for a request: the effect and the reason.
+   *
+   * A denial is a normal result (`reason.kind` says why); an error is thrown only for an input the binding cannot read, with a stable `code`.
+   *
+   * @example
+   * ```ts
+   * const decision = engine.decide(ctx, {
+   *   subject: { kind: 'user', id: 'ana', roles: [{ role: 'member' }] },
+   *   permission: 'project.edit',
+   *   resource: scopeFromString('project:p1/org:acme'),
+   * });
+   * decision.effect;      // 'deny'
+   * decision.reason.kind; // 'no_applicable_grant'
+   * ```
+   */
   decide(context: Context, request: DecisionRequest<P>, now?: number | bigint): Decision;
+  /**
+   * Whether the request is allowed.
+   *
+   * Anything short of an allow is `false`: a deny, an unknown permission, a condition that cannot be evaluated, a resolver that fails (see `ResolverHooks`). Use `decide` or `explain` to know why.
+   *
+   * @example
+   * ```ts
+   * engine.check(ctx, { subject: ana, permission: 'project.view', resource: scopeFromString('project:p1/org:acme') }); // true
+   * ```
+   */
   check(context: Context, request: DecisionRequest<P>, now?: number | bigint): boolean;
-  /** The decision with the trace: overrides, outcome of each grant and tree of conditions. */
+  /**
+   * The decision with the trace: overrides, outcome of each grant and tree of conditions.
+   *
+   * @example
+   * ```ts
+   * const trace = engine.explain(ctx, { subject: ana, permission: 'project.view', resource: scopeFromString('project:p1/org:acme') });
+   * trace.decision.effect;        // 'allow'
+   * trace.grants[0].verdict.kind; // 'candidate'
+   * ```
+   */
   explain(context: Context, request: DecisionRequest<P>, now?: number | bigint): Explanation;
   /**
    * The fields of the request's resource the subject may use for its permission. The `field` of the
@@ -1856,6 +2576,12 @@ export declare class Engine<P extends string = string> {
    * For a denied request, the changes that would allow it, smallest and most specific first, each one
    * verified by deciding again on a copy. `null` when the request is already allowed. `options` narrow
    * the limits of the context for the call.
+   *
+   * @example
+   * ```ts
+   * const out = engine.whyNot(ctx, { subject: ana, permission: 'project.edit', resource: scopeFromString('project:p1/org:acme') });
+   * out?.remedies[0]; // e.g. { kind: 'add_grant', grant: { ... } }, verified to allow when applied alone
+   * ```
    */
   whyNot(context: Context, request: DecisionRequest<P>, now?: number | bigint, options?: WhyNotOptions): Remedies | null;
   /** `allowedFields` with the grants that gave and the ones that took away each field. */
@@ -1877,19 +2603,48 @@ export declare class Engine<P extends string = string> {
   checkManyAsync(context: Context, requests: readonly DecisionRequest<P>[], now?: number | bigint): Promise<boolean[]>;
   /** `list` that waits for the async resolvers of `hooks.resolver`. */
   listAsync(context: Context, subject: Subject, permission: PermissionArg<P>, kind: string, options?: ListOptions, now?: number | bigint): Promise<ListResult>;
+  /**
+   * The grants that may hold for `subject` within `scope`, in one trip to the context, to send to a client (see `CapabilitySet`).
+   */
   capabilities(context: Context, subject: Subject, scope: Resource, now?: number | bigint): CapabilitySet;
+  /**
+   * Checks a grant against the catalog (known permission, accepted target kind, known condition functions). Throws `INVALID_GRANT` when it does not conform, `INVALID_INPUT` when it has the wrong shape.
+   */
   validateGrant(grant: Grant): void;
+  /** The catalog of the spec, in its exported JSON form. */
   catalog(): unknown;
+  /**
+   * Judges a change to the grants against the invariants and returns the new grants, or the violations that refuse it.
+   *
+   * Nothing is stored: persist `result.grants` yourself when `result.ok`. The outcome is audited when `input.audit` is given. See `ApplyResult` for the audit fields.
+   *
+   * @example
+   * ```ts
+   * const result = engine.apply({
+   *   actor: { kind: 'user', id: 'admin' },
+   *   current: ctx.grants(),
+   *   mutation: { add: { id: 'g2', subject: { kind: 'user', id: 'bob' }, permission: 'project.edit', target: { kind: 'project' }, effect: 'allow' } },
+   *   invariants: [{ kind: 'catalog_conformance' }],
+   * });
+   * if (result.ok) ctx.setGrants(result.grants!);
+   * else console.warn(result.violations);
+   * ```
+   */
   apply(input: ApplyInput): ApplyResult;
   /** The template's changes as plain data, with no link to the template; nothing is applied. */
   materialize(input: MaterializeInput): Materialized;
   /** Materializes and applies the batch through the governance, in `depends_on` order. */
   applyTemplate(input: ApplyTemplateInput): ApplyTemplateResult;
-  /** Applies the change at once, or leaves it as a pending request when `approval` asks for approval of its kind. Nothing is stored: keep `request` (see `Approvals` in `@the-hades-organization/strig/approvals`). */
   /** What `mutation` would do to access, before applying it: who gains, who loses, what cannot be settled. */
   impact(input: ApplyInput): ImpactResult;
   /** The impact of a pending request as proposed and as it would be now, for the approver. */
   reviewImpact(input: ReviewImpactInput): ReviewImpactResult;
+  /**
+   * Applies the change at once, or leaves it as a pending request when `approval` asks for approval of
+   * its kind. Nothing is stored: keep `request` (see `Approvals` in
+   * `@the-hades-organization/strig/approvals`). A change the invariants refuse comes back as
+   * `code: 'REFUSED'` with its `violations`.
+   */
   propose(input: ProposeInput): ProposeResult;
   /** Approves or refuses `request`. The author never decides their own request; an approval judges the change again over `current`. */
   resolve(input: ResolveInput): ResolveResult;
@@ -1901,6 +2656,7 @@ export declare class Engine<P extends string = string> {
   expire(input: ExpireInput): ExpireResult;
   /** Tries to write the records waiting in the retry queue now and returns its counters. */
   flushAudit(): AuditStats;
+  /** Counters of the retry queue of `open` mode, without trying to write. */
   auditStats(): AuditStats;
   /** The filter of what `subject` holds `permission` on, among `kind` resources. */
   list(context: Context, subject: Subject, permission: PermissionArg<P>, kind: string, options?: ListOptions, now?: number | bigint): ListResult;
@@ -1923,9 +2679,15 @@ export declare class Engine<P extends string = string> {
  * throws `INVALID_ARGUMENT`; the system clock is used only when `now` is omitted.
  */
 export declare class Exclusive {
+  /**
+   * Creates an empty registry. `permissions` names the hold and preempt permissions of the catalog; `maxTtlMs` caps the duration of a lease.
+   */
   constructor(options?: ExclusiveOptions);
   /** Checks that the catalog declares both permissions; throws `EXCLUSIVE_UNKNOWN_PERMISSION`. */
   validate(engine: Engine): void;
+  /**
+   * Asks for the lease on `resource` for `subject`, which must hold the hold permission, and the preempt one to take it from a lower-priority holder. Without the permission it throws `EXCLUSIVE_DENIED`.
+   */
   acquire(
     engine: Engine,
     context: Context,
@@ -1934,7 +2696,11 @@ export declare class Exclusive {
     terms: { priority: number; ttlMs: number },
     now?: number | bigint,
   ): Acquisition;
+  /** The lease on `resource` if it is still in force at `now`, otherwise `null`. */
   holder(resource: ObjectRef, now?: number | bigint): Lease | null;
+  /**
+   * Ends the lease of `holder` on `resource` and returns it. Throws `EXCLUSIVE_NOT_HELD` or `EXCLUSIVE_NOT_HOLDER` when there is none or it belongs to someone else.
+   */
   release(resource: ObjectRef, holder: ObjectRef, now?: number | bigint): Lease;
   /** Extends the lease of `subject` to `now + ttlMs`, keeping its priority. Throws `EXCLUSIVE_DENIED` when the hold permission no longer holds at `now`. */
   renew(
@@ -1968,17 +2734,25 @@ export type DslErrorCode =
 
 /** Where the other side of a conflict lives. */
 export interface DslPlace {
+  /** Path of the source, as given to `compile` or `loadProject`. */
   file: string;
+  /** Line, from 1. */
   line: number;
+  /** Column, from 1. */
   column: number;
 }
 
 /** One problem, positioned. `file`, `line` and `column` are `null` for a policy that did not come from text. */
 export interface DslDiagnostic {
+  /** Path of the source, or `null`. */
   file: string | null;
+  /** Line, from 1, or `null`. */
   line: number | null;
+  /** Column, from 1, or `null`. */
   column: number | null;
+  /** What is wrong. */
   message: string;
+  /** How to fix it, when the compiler has a suggestion. */
   hint: string | null;
   /** Present on `DSL_CONFLICT`: the declaration this one clashes with. */
   related?: DslPlace;
@@ -1986,16 +2760,23 @@ export interface DslDiagnostic {
 
 /** What every language function throws: a stable `code` and at most 100 diagnostics, then one more saying "and N more errors not shown" when some were left out. */
 export interface DslError extends Error {
+  /** One of the `Dsl*` codes of `ErrorCode`, or `INVALID_ARGUMENT` and `INVALID_INPUT`. */
   code: ErrorCode;
+  /** The problems found, positioned. */
   diagnostics: DslDiagnostic[];
 }
 
 /** A policy in its canonical JSON: the same whatever the syntax it was written in. Comments are in `notes`. */
 export interface PolicyPermission {
+  /** Dotted key, such as `project.edit`. */
   key: string;
+  /** Kinds of resource the permission can be granted on. */
   targets: string[];
+  /** Readable name for interfaces. */
   label?: string;
+  /** What the permission allows, in prose. */
   description?: string;
+  /** Permissions whose grant also grants this one. */
   impliedBy?: string[];
   /**
    * Fields a grant of this permission may be restricted to. Empty: the permission is not
@@ -2003,17 +2784,25 @@ export interface PolicyPermission {
    * denied.
    */
   fields?: string[];
+  /** Permissions that must also be allowed on the same resource; otherwise the decision is `missing_prerequisite`. */
   dependsOn?: string[];
+  /** Only the manager role the `non_delegable` invariant names may grant it. */
   nonDelegable?: boolean;
+  /** The `management_only` invariant lets it go only to the roles it lists. */
   managementOnly?: boolean;
+  /** Grants of it are ignored; only an override can allow it. */
   overrideOnly?: boolean;
+  /** Free data the policy keeps for the application. */
   meta?: Record<string, unknown>;
 }
 
 /** Static separation of duties: nobody holds two `members` in the same scope. */
 export interface MutuallyExclusive {
+  /** Name of the set, shown in a `SeparationClash`. */
   name: string;
+  /** Whether `members` are roles or permissions. */
   of: 'roles' | 'permissions';
+  /** The roles or permissions nobody holds two of. */
   members: string[];
   /** Kind of anchor inside which two members clash; absent is global. */
   anchor?: string;
@@ -2025,8 +2814,11 @@ export interface MutuallyExclusive {
  * `"|role,role"` appended when `distinctRoles` is on.
  */
 export interface ConflictingActions {
+  /** Name of the rule. */
   name: string;
+  /** Permissions whose use closes the `then` ones to the same actor. */
   first: string[];
+  /** Permissions the actor of a `first` action may not use on the same resource. */
   then: string[];
   /** Attribute that carries the history; default `history`. */
   history?: string;
@@ -2034,56 +2826,94 @@ export interface ConflictingActions {
   distinctRoles?: boolean;
 }
 
+/** The permissions of a policy and the kinds of resource they apply to. */
 export interface PolicyCatalog {
+  /** Kinds of resource a permission can target, such as `project`. */
   targetKinds: string[];
+  /** Kinds accepted by any permission, such as the organization or the tenant. `global` is already broad. */
   broadTargets: string[];
+  /** The permission entries. */
   permissions: PolicyPermission[];
+  /** Sets of roles or permissions nobody accumulates. */
   mutuallyExclusive?: MutuallyExclusive[];
+  /** Dynamic rules: whoever did `first` on a resource does not do `then` on it. */
   conflictingActions?: ConflictingActions[];
 }
 
+/**
+ * How the deciding grant is picked among the applicable ones. `deny_overrides` lets any applicable deny win; `most_specific` lets the grant closest to the resource decide.
+ */
 export type PolicyStrategy = 'most_specific' | 'deny_overrides' | 'permit_overrides' | 'first_applicable';
 
+/**
+ * A policy in its canonical JSON, as `compile` returns it: the catalog, roles, relations, strategy and overrides of an engine spec, plus the subjects, grants, tuples and invariants the source declares.
+ */
 export interface PolicyDocument {
+  /** The permissions. */
   catalog: PolicyCatalog;
+  /** Role inheritance entries. */
   roles?: unknown[];
+  /** Relation definitions of the resource kinds. Absent turns relation-based access off. */
   relations?: unknown[];
+  /** How the deciding grant is picked. */
   strategy: PolicyStrategy;
+  /** Built-in overrides to install. */
   overrides?: unknown[];
+  /** Deepest relation chain a check follows; the engine's default when absent. */
   maxRelationDepth?: number;
+  /** Subjects the policy declares, for tests and diffs. */
   subjects?: unknown[];
+  /** Grants the policy declares. */
   grants?: unknown[];
+  /** Relation tuples the policy declares. */
   tuples?: unknown[];
+  /** Invariants the policy declares for governance. */
   invariants?: unknown[];
+  /** Comments of the source, kept so that `print` can write them back. */
   notes?: PolicyNote[];
 }
 
+/** A comment of a source and where it sits. */
 export interface PolicyNote {
+  /** The comment text. */
   text: string;
+  /** The element the comment is attached to and whether it comes before, after, inside or inline with it. */
   anchor: { element: string; placement: 'before' | 'after' | 'inline' | 'inside' };
+  /** Where the comment was written. */
   origin: { file: string; language: PolicyLanguage; line: number; column: number; field?: string };
 }
 
+/** One source file of a project. */
 export interface PolicySource {
+  /** Path, used in diagnostics and checked for duplicates. */
   path: string;
+  /** Contents, in the syntax the first line declares. */
   text: string;
 }
 
 /** A fixture of a test file: more subjects, grants and tuples than the policy has, and the base environment. Written inline; a path is only read by `strig test`. */
 export interface PolicyTestFixture {
+  /** Subjects added to the ones the policy declares. */
   subjects?: unknown[];
+  /** Grants added to the ones the policy declares. */
   grants?: unknown[];
+  /** Relation tuples added to the ones the policy declares. */
   tuples?: unknown[];
+  /** Base environment attributes (`env.*`) of every case. */
   env?: Record<string, unknown>;
 }
 
 /** A test file as `strig test` reads it from `*.strig-test.json`. A subject is `"kind:id"` (declared in the policy or the fixture), `"anonymous"` or the subject object; a resource is `"global"`, `"kind:id"` or the resource object. */
 export interface PolicyTestFile {
+  /** Name of the file, shown in the report. */
   name?: string;
+  /** Data the cases use. */
   fixture?: PolicyTestFixture;
+  /** The cases, run in order. */
   cases: PolicyTestCase[];
 }
 
+/** One case: a `check` (a decision to expect) or a `mutation` (a governed change to expect accepted or refused). */
 export type PolicyTestCase =
   | {
       kind: 'check';
@@ -2114,12 +2944,17 @@ export type PolicyTestCase =
 /** `passed`: the answer is the expected one. `failed`: it differs. `errored`: the case could not be judged (unknown subject, a permission outside the catalog, a bad fixture): the test is wrong, not the policy. */
 export type PolicyTestOutcome = 'passed' | 'failed' | 'errored';
 
+/** The outcome of one case. */
 export interface PolicyTestResult {
   /** `tests[i]` for the i-th file passed to `runTests`. */
   file: string;
+  /** Name of the case. */
   name: string;
+  /** Whether it passed, failed or could not be judged. */
   outcome: PolicyTestOutcome;
+  /** What the case expected. */
   expected: string;
+  /** What came out. */
   actual: string;
   /** For a failed `check`: the grants considered and what became of each. */
   trace?: string[];
@@ -2127,13 +2962,17 @@ export interface PolicyTestResult {
   explanation?: unknown;
 }
 
+/** The outcomes of every case of every file. */
 export interface PolicyTestReport {
+  /** One entry per case, in order. */
   results: PolicyTestResult[];
 }
 
 /** What decided a question on one side of a diff. */
 export interface PolicyDiffResponsible {
+  /** The effect on this side of the diff. */
   effect: 'allow' | 'deny';
+  /** What kind of reason decided on this side. */
   reason: 'override' | 'grant' | 'no_applicable_grant' | 'unknown_permission' | 'missing_prerequisite';
   /** The grant that decided, for a `grant` reason. */
   grant?: string;
@@ -2147,20 +2986,27 @@ export interface PolicyDiffResponsible {
 export interface PolicyDecisionChange {
   /** `kind:id`, or `anonymous`. */
   subject: string;
+  /** The permission asked about. */
   permission: string;
   /** `global`, `kind:id`, or `kind:id in kind:id` for a path. */
   resource: string;
   /** `widened`: deny became allow. `narrowed`: allow became deny. */
   change: 'widened' | 'narrowed';
+  /** What decided in the first version. */
   before: PolicyDiffResponsible;
+  /** What decided in the second version. */
   after: PolicyDiffResponsible;
 }
 
 /** The questions a diff asked. */
 export interface PolicyDiffUniverse {
+  /** Subjects asked about. */
   subjects: number;
+  /** Permissions asked about. */
   permissions: number;
+  /** Resources asked about. */
   resources: number;
+  /** Questions asked: the combinations of the three. */
   questions: number;
   /** True when subjects or resources were derived from the policies, not given. */
   derived: boolean;
@@ -2168,9 +3014,11 @@ export interface PolicyDiffUniverse {
   partial: boolean;
 }
 
+/** The decisions that change between two versions of a policy. */
 export interface PolicyDiff {
   /** Ordered by subject, permission and resource. */
   changes: PolicyDecisionChange[];
+  /** What was asked, and whether the diff was cut short. */
   universe: PolicyDiffUniverse;
 }
 
@@ -2182,6 +3030,7 @@ export interface PolicyDiffFixture extends PolicyTestFixture {
   permissions?: string[];
 }
 
+/** Inputs and limits of `diff`. */
 export interface PolicyDiffOptions {
   /** Subjects, resources, permissions, grants, tuples and env every question is asked with, as in a test fixture; an object or its JSON text. Left out, they are derived from the policies. */
   fixture?: PolicyDiffFixture | string;
@@ -2191,26 +3040,37 @@ export interface PolicyDiffOptions {
   maxDecisions?: number;
 }
 
+/** One static finding about a policy. */
 export interface PolicyLintFinding {
   /** Stable code, such as `L001`. */
   code: string;
   /** Stable name, such as `shadowed-grant`. */
   name: string;
+  /** `info`, `warning` or `error`. */
   severity: 'info' | 'warning' | 'error';
+  /** What the finding is. */
   message: string;
+  /** What to do about it. */
   hint: string;
   /** The id of the grant, role, permission or field the finding is about. */
   element: string;
+  /** Source file, when the policy came from text. */
   file?: string;
+  /** Line, from 1, when known. */
   line?: number;
+  /** Column, from 1, when known. */
   column?: number;
 }
 
+/** Options of `lint`. */
 export interface PolicyLintOptions {
   /** Codes (`L004`) or names (`unused-role`) to leave out. */
   ignore?: string[];
 }
 
+/**
+ * The policy language: read, write, format, merge, test, diff and lint policies. No IO, so the same functions run on the WebAssembly backend. Every function throws a `DslError`.
+ */
 export interface PolicyLanguageApi {
   /** Reads a source in the syntax it declares and validates it. `file` names it in the positions. Throws `DSL_PARSE` or `DSL_VALIDATE`. */
   compile(text: string, options?: { file?: string }): PolicyDocument;
@@ -2232,15 +3092,34 @@ export interface PolicyLanguageApi {
   lint(policy: PolicyDocument, options?: PolicyLintOptions): PolicyLintFinding[];
 }
 
+/** The policy language of the native module, which adds the directory loader. */
 export interface NativePolicyLanguageApi extends PolicyLanguageApi {
   /** Reads every `.strig` file of a directory as a project. Only the native module has it: the WebAssembly build has no IO. A `.strig` that is a link is refused with `DSL_IO`, never skipped. `dir` itself is resolved following links, so it must come from a trusted source, never from external input. */
   loadProjectDir(dir: string): PolicyDocument;
 }
 
+/**
+ * The loaded module: the classes, the audit verifiers and the policy language.
+ *
+ * Get it from `load()` (or `loadSync()` and `loaded()`).
+ *
+ * @example
+ * ```ts
+ * const strig = await load();
+ * strig.backend; // 'native' on Node and Bun, 'wasm' in the browser
+ * const { Engine, Context } = strig;
+ * ```
+ */
 export interface Strig extends PolicyLanguageApi {
+  /** The `Engine` class of this backend; it also applies the `hooks.resolver` functions. */
   Engine: typeof Engine;
+  /** The `Context` class of this backend. */
   Context: typeof Context;
+  /** The `Exclusive` class of this backend. */
   Exclusive: typeof Exclusive;
+  /**
+   * Estimated bytes of `records` audit records at `level`. `records` must be a finite number; another type throws `INVALID_ARGUMENT`.
+   */
   auditEstimate(level: AuditLevel, records: number): number;
   /**
    * Checks `forensic` records in the order they were written, against anchors known from outside
@@ -2253,13 +3132,31 @@ export interface Strig extends PolicyLanguageApi {
   verifyMerkleConsistency(input: MerkleConsistencyInput): MerkleVerification;
   /** Verifies an RFC 3161 time stamp of a chain head against the roots you trust, without network. */
   verifyTimestamp(input: TimestampInput): TimestampVerification;
+  /** `native` (N-API) or `wasm`. */
   backend: 'native' | 'wasm';
 }
 
+/** A `Strig` known to be native, so `loadProjectDir` is available. What `load({ backend: 'native' })` returns. */
 export interface NativeStrig extends Strig, NativePolicyLanguageApi {
+  /** Always `native`. */
   backend: 'native';
 }
 
+/**
+ * Loads the engine and returns it once ready.
+ *
+ * On Node and Bun, `backend: 'auto'` (the default, or the `STRIG_BACKEND` environment variable) uses the native module and falls back to WebAssembly when there is none for the platform. `native` throws when the module cannot be loaded; `wasm` skips it. In the browser entry there is only WebAssembly, and `wasm` is its source (a URL, `Response`, bytes or module). The result is cached per backend.
+ *
+ * @example
+ * ```ts
+ * import { load, scopeFromString } from '@the-hades-organization/strig';
+ *
+ * const { Engine, Context } = await load();
+ * const engine = new Engine({
+ *   catalog: { targetKinds: ['project'], broadTargets: ['org'], permissions: [{ key: 'project.view', targets: ['project'] }] },
+ * });
+ * ```
+ */
 export function load(options: { backend: 'native' }): Promise<NativeStrig>;
 export function load(options?: { backend?: 'auto' | 'native' | 'wasm'; wasm?: unknown }): Promise<Strig>;
 
@@ -2289,6 +3186,27 @@ export type KyselyWhere = (eb: Builder) => Expression<SqlBool>;
  * or attribute the filter reads, or the filter has a node with no query form (before the query is built).
  */
 export declare function toWhere<P extends string>(filter: ListFilter<P>, mapping: KyselyMapping): OrmFilter<KyselyWhere, P>;
+/**
+ * The Kysely adapter: turns the result of `engine.list(...)` into a callback for `where(...)`.
+ *
+ * `where` holds for every allowed row and also for the rows `residual` leaves open. With a residue, `settled` holds
+ * only for rows that are allowed whatever the residue says. The translation throws `OrmFilterError` before the query
+ * is built when the mapping lacks a kind or attribute, so no query runs unfiltered.
+ *
+ * @example
+ * ```ts
+ * import { kysely } from '@the-hades-organization/strig/kysely';
+ *
+ * const listing = engine.list(ctx, subject, 'document.view', 'document', { layout: ['document', 'project', 'org'] });
+ * const { where } = kysely.toWhere(listing, {
+ *   kind: 'document',
+ *   id: 'document.id',
+ *   paths: { project: 'document.project_id', org: 'document.org_id' },
+ *   attrs: { owner: 'document.owner_id' },
+ * });
+ * const rows = await db.selectFrom('document').selectAll().where(where).execute();
+ * ```
+ */
 export declare const kysely: OrmAdapter<KyselyWhere, string>;
 
 // ===== nestjs.d.ts =====
@@ -2305,6 +3223,7 @@ interface ExecutionContextLike {
         getRequest(): any;
     };
 }
+/** Metadata key under which `@Can` stores its declaration. */
 export declare const STRIG_CAN: string;
 /**
  * Declares the permission a handler (or a controller) needs. `resolver(request)` returns the resource and wins over the
@@ -2312,16 +3231,33 @@ export declare const STRIG_CAN: string;
  */
 export declare function Can(permission: string, resolver?: (request: any) => Resource): MethodDecorator & ClassDecorator;
 /**
- * `@UseGuards(new StrigGuard(options))`. The options are those of the express integration without `permission`.
+ * Guard that checks the permission declared with `@Can` on the handler or the controller. The options are those of the Express integration without `permission`.
  * A guarded route with no `@Can` answers 500 (`errorStatus`, and `onError` is called): a missing declaration closes,
  * it never opens, so as a global guard (`APP_GUARD`) there is no way to leave one route public. Only HTTP contexts
  * are supported: GraphQL, WebSocket and RPC contexts answer 500.
+ *
+ * @example
+ * ```ts
+ * import { Controller, Put, UseGuards } from '@nestjs/common';
+ * import { scopeFromString } from '@the-hades-organization/strig';
+ * import { Can, StrigGuard } from '@the-hades-organization/strig/nestjs';
+ *
+ * @Controller('projects')
+ * @UseGuards(new StrigGuard({ subject: (req) => req.user, local: { engine, context } }))
+ * export class ProjectsController {
+ *   @Put(':id')
+ *   @Can('project.edit', (req) => scopeFromString(`project:${req.params.id}/org:acme`))
+ *   update() {}
+ * }
+ * ```
  */
 export declare class StrigGuard {
     #private;
     private readonly options;
     private readonly decide;
+    /** Throws `MissingPeerError` when `@nestjs/common` is not installed. */
     constructor(options: AuthorizerOptions);
+    /** `true` on an allow; otherwise throws an `HttpException` with the refusal's status and body. */
     canActivate(context: ExecutionContextLike): Promise<boolean>;
 }
 /**
@@ -2337,7 +3273,9 @@ export declare class StrigRouteGuard {
     private readonly options;
     private readonly byTable;
     private readonly byCan;
+    /** Throws `MissingPeerError` when `@nestjs/common` is not installed, and `TypeError` on an invalid table. */
     constructor(options: RouteTableOptions);
+    /** `true` when the table allows and any `@Can` also allows; otherwise throws an `HttpException`. */
     canActivate(context: ExecutionContextLike): Promise<boolean>;
 }
 export { MissingPeerError } from './web-core.js';
@@ -2364,10 +3302,21 @@ export * from './protocol.js';
 
 // ===== orm.d.ts =====
 import type { FilterExpr, FilterResidual } from './index.js';
+/**
+ * Why a filter could not become a query.
+ *
+ * - `UNMAPPED_KIND`: the filter reads a path kind the mapping has no column for.
+ * - `UNMAPPED_ATTRIBUTE`: the filter compares a resource attribute the mapping has no column for.
+ * - `UNSUPPORTED_EXPR`: the filter has a node with no query form (`unknown`, or one a later version adds).
+ * - `KIND_MISMATCH`: the filter lists a different kind than the mapping describes.
+ * - `UNSUPPORTED_VALUE`: an attribute is compared with a value that is not a string, number or boolean.
+ */
 export type OrmErrorCode = 'UNMAPPED_KIND' | 'UNMAPPED_ATTRIBUTE' | 'UNSUPPORTED_EXPR' | 'KIND_MISMATCH' | 'UNSUPPORTED_VALUE';
 /** Thrown when the filter cannot be expressed with the given mapping. The listing must not run. */
 export declare class OrmFilterError extends Error {
+    /** The reason, stable across releases; match on it, not on the message. */
     readonly code: OrmErrorCode;
+    /** Builds an error with `code` and a message that names the kind, attribute or node at fault. */
     constructor(code: OrmErrorCode, message: string);
 }
 /**
@@ -2386,14 +3335,20 @@ export interface OrmMapping<C> {
 }
 /** The part of a `list` result the adapters read. `P` narrows `permission` to the app's permission ids. */
 export interface ListFilter<P extends string = string> {
+    /** The resource kind that was listed. It must equal `OrmMapping.kind`, or the adapter throws `KIND_MISMATCH`. */
     kind: string;
+    /** The permission the listing answers; it is carried to {@link OrmFilter.permission} unchanged. */
     permission: P;
+    /** The condition over the resource, with the residue marked as `residual` nodes. */
     expr: FilterExpr;
+    /** The parts of the condition the database cannot settle; handed back unchanged. */
     residual: FilterResidual[];
+    /** Whether `expr` is the whole answer (the engine reports no approximation). The adapters do not read it. */
     exact?: boolean;
 }
 /** A listing as an ORM `where`. */
 export interface OrmFilter<W, P extends string = string> {
+    /** The permission the filter answers, as given in the listing. */
     permission: P;
     /** Holds for every allowed row; it also admits the rows `residual` settles. */
     where: W;
@@ -2407,6 +3362,10 @@ export interface OrmFilter<W, P extends string = string> {
 }
 /** The contract every adapter implements. */
 export interface OrmAdapter<W, C, P extends string = string> {
+    /**
+     * Translates `filter` into the ORM's `where` using the columns in `mapping`. Throws {@link OrmFilterError} when the
+     * filter cannot be expressed; the caller must not run the query then, since no filter would mean every row.
+     */
     toWhere<Q extends P>(filter: ListFilter<Q>, mapping: OrmMapping<C>): OrmFilter<W, Q>;
 }
 /** What an atom tests; always `TRUE` or `FALSE`, never `NULL`. */
@@ -2427,13 +3386,18 @@ export type Atom<C> = {
  * nullable column is `NULL` in SQL and drops rows a deny does not reach), so a leaf is built to be total either way.
  */
 export interface Emitter<C, W> {
+    /** A condition that holds for every row (`true`) or for none (`false`). */
     constant(value: boolean): W;
+    /** One test over a column. When `negated`, build the complement, so that a null column satisfies it. */
     atom(atom: Atom<C>, negated: boolean): W;
+    /** Every part holds. Never called with an empty list. */
     and(parts: W[]): W;
+    /** At least one part holds. Never called with an empty list. */
     or(parts: W[]): W;
 }
 /** Bounds when every residual part is unknown: `lower` holds only where `expr` certainly holds, `upper` wherever it may. */
 export declare function bounds(expr: FilterExpr): [FilterExpr, FilterExpr];
+/** Whether `expr` contains a `residual` node, that is, whether the database alone cannot settle it. */
 export declare function hasResidual(expr: FilterExpr): boolean;
 /** Builds the `where` (and `settled`, with a residue) of a filter with an adapter's emitter. */
 export declare function compileFilter<C, W, P extends string>(filter: ListFilter<P>, mapping: OrmMapping<C>, emitter: Emitter<C, W>): OrmFilter<W, P>;
@@ -2453,6 +3417,7 @@ export type PrismaWhere = {
  * condition, which is the cautious side (a deny drops it), never an allow.
  */
 export interface PrismaMapping extends OrmMapping<string> {
+    /** Relation names that can be absent (an optional foreign key), as they appear in the dotted column paths. */
     optionalRelations?: readonly string[];
 }
 /**
@@ -2461,29 +3426,72 @@ export interface PrismaMapping extends OrmMapping<string> {
  * filter reads, or the filter has a node with no query form.
  */
 export declare function toWhere<P extends string>(filter: ListFilter<P>, mapping: PrismaMapping): OrmFilter<PrismaWhere, P>;
+/**
+ * The Prisma adapter: turns the result of `engine.list(...)` into the `where` of a Prisma Client query.
+ *
+ * `where` holds for every allowed row and also for the rows `residual` leaves open. With a residue, `settled` holds
+ * only for rows that are allowed whatever the residue says; check the remaining rows with the engine. The filter and
+ * the mapping must name the same `kind`; a kind or attribute with no mapped column throws `OrmFilterError`, never
+ * an unfiltered query.
+ *
+ * @example
+ * ```ts
+ * import { prisma } from '@the-hades-organization/strig/prisma';
+ *
+ * const listing = engine.list(ctx, subject, 'document.view', 'document', { layout: ['document', 'project', 'org'] });
+ * const { where } = prisma.toWhere(listing, {
+ *   kind: 'document',
+ *   id: 'id',
+ *   paths: { project: 'projectId', org: 'project.orgId' },
+ *   attrs: { owner: 'ownerId' },
+ * });
+ * const documents = await client.document.findMany({ where });
+ * ```
+ */
 export declare const prisma: OrmAdapter<PrismaWhere, string>;
 
 // ===== protocol.d.ts =====
+/** One step of a resource path: a kind and, when it names a single instance, its id. */
 export interface Anchor {
+    /** Kind of the step, for example `project`. */
     kind: string;
+    /** Id of the instance. Absent when the step names the kind as a whole. */
     id?: string;
 }
+/** The thing a permission is checked on, also used as the scope of a watch. */
 export interface Resource {
+    /** Steps from the most specific to the broadest, as in `project:p1/org:acme`. */
     path: Anchor[];
+    /** Attributes of the resource, read by grant conditions. */
     attrs?: Record<string, unknown>;
 }
+/** What a change touched. `resync` means readers may have missed changes and must reload everything. */
 export type ChangeKind = 'grants' | 'tuples' | 'roles' | 'catalog' | 'custom' | 'resync';
+/** A notice that stored data changed. Same JSON as `strig_sync::Change`. */
 export interface Change {
+    /** What the change touched. */
     kind: ChangeKind;
+    /** Where the change applies; the `global` anchor applies everywhere. */
     scope: Anchor;
+    /** When set, only the subject with this id is affected; absent means every subject. */
     subject?: string;
+    /** Id of the changed record, when the publisher gives one. */
     id?: string;
+    /** Id of the hub that published the change. `Hub.publish` fills it. */
     origin: string;
+    /** Sequence number the originating hub gave the change, increasing per hub. `Hub.publish` fills it. */
     seq: number;
+    /** Instant of the change in milliseconds UTC. `Hub.publish` fills it when it is `0`. */
     at: number;
     /** Revision the store gave the write, `scope@value`; absent from older nodes. */
     revision?: string;
 }
+/**
+ * What the server sends: `hello` when the stream opens, `capabilities` for each watched scope, `change` for each
+ * change that affects the session, `resync` when the client must drop what it has, `error` with a stable code
+ * (`source_unavailable`, `scope_not_allowed`, `too_many_scopes`, `invalid_message`, `revision_not_reached`,
+ * `revision_scope_mismatch`, `revision_untracked`) and `ping` as a heartbeat.
+ */
 export type ServerMessage = {
     type: 'hello';
     origin: string;
@@ -2510,6 +3518,7 @@ export type ServerMessage = {
 } | {
     type: 'ping';
 };
+/** What a client sends over WebSocket: scopes to watch or stop watching, a refresh, or a refresh that waits for a revision. */
 export type ClientMessage = {
     type: 'watch';
     scopes: Resource[];
@@ -2522,6 +3531,7 @@ export type ClientMessage = {
     type: 'refresh_at_least';
     revision: string;
 };
+/** Kind of the anchor that matches every scope. */
 export declare const GLOBAL = "global";
 /** The protocol version this client and session speak; revisions arrived in 2. */
 export declare const PROTOCOL_VERSION = 2;
@@ -2534,16 +3544,24 @@ export declare function parseRevision(text: string): {
 } | undefined;
 /** Whether `have` reaches `required`. A missing or malformed `have` is `untracked`, never `yes`. */
 export declare function revisionReached(required: string, have: string | undefined): Reached;
+/** `kind:id`, or just `kind` when the anchor has no id. */
 export declare function anchorToString(anchor: Anchor): string;
 /** `document:d1/project:p1/org:o1`, same as `strig_sync::scope_to_string`. */
 export declare function scopeToString(scope: Resource): string;
+/**
+ * Parses `kind:id/kind:id` into a resource, the inverse of `scopeToString`. A segment without `:` is a kind with no
+ * id, the id is everything after the first `:`, and empty segments are skipped.
+ */
 export declare function scopeFromString(text: string): Resource;
+/** `true` when both anchors have the same kind and the same id (a missing id equals a missing id). */
 export declare function sameAnchor(a: Anchor, b: Anchor): boolean;
+/** `true` when `anchor` is the `global` anchor or one of the steps of the resource path. */
 export declare function resourceContains(resource: Resource, anchor: Anchor): boolean;
 /** Same rule as `Change::affects` in Rust. */
 export declare function changeAffects(change: Change, subjectId: string | null, scope: Resource): boolean;
 /** The resource is under the scope: the scope's main step appears in the resource's path. */
 export declare function resourceWithin(resource: Resource, scope: Resource): boolean;
+/** Formats a message as one SSE frame: `event: <type>`, a `data:` line with the JSON, and a blank line. */
 export declare function encodeSse(message: ServerMessage): string;
 /** Reads an SSE byte stream and calls `onMessage` with each JSON message. */
 export declare function readSse(body: ReadableStream<Uint8Array>, onMessage: (message: ServerMessage) => void): Promise<void>;
@@ -2556,13 +3574,40 @@ import type { StrigStatus } from './client-bridge.js';
 import type { PermissionArg, Strig } from './index.js';
 import type { Resource } from './protocol.js';
 export type { StrigStatus } from './client-bridge.js';
+/** Props of `StrigProvider`. */
 export interface StrigProviderProps<P extends string = string> {
+    /** The client whose capabilities the hooks and `<Can>` read. */
     client: PermissionClient<P>;
     /** Open the stream on mount and close it on unmount. Default `true`; never connects on the server. */
     connect?: boolean;
+    /** The tree that can use the hooks. */
     children?: ReactNode;
 }
-/** Makes `client` available to `useCan`, `<Can>` and `useStrigStatus`. */
+/**
+ * Makes `client` available to `useCan`, `<Can>` and `useStrigStatus`, and connects it while mounted. Without a
+ * provider above them, every check denies.
+ *
+ * @example
+ * ```tsx
+ * import { Can, StrigProvider, useCan } from '@the-hades-organization/strig/react';
+ *
+ * const project = scopeFromString('project:p1/org:acme');
+ *
+ * function Toolbar() {
+ *   const canEdit = useCan('project.edit', project);
+ *   return canEdit ? <button>Edit</button> : null;
+ * }
+ *
+ * export const App = () => (
+ *   <StrigProvider client={client}>
+ *     <Toolbar />
+ *     <Can permission="project.delete" resource={project} fallback={null}>
+ *       <button>Delete</button>
+ *     </Can>
+ *   </StrigProvider>
+ * );
+ * ```
+ */
 export declare function StrigProvider<P extends string = string>({ client, connect, children }: StrigProviderProps<P>): ReactNode;
 /**
  * Re-renders when capabilities change. Denies without a provider, without a connection, without a decision and on the server.
@@ -2573,11 +3618,15 @@ export declare function useCan<P extends string = string>(permission: Permission
 export declare function useStrigStatus(): StrigStatus;
 /** Returns `requireRevision(revision)`: after a write, deny until the capabilities reach the write's revision. */
 export declare function useRequireRevision(): (revision: string) => void;
+/** Props of `<Can>`. */
 export interface CanProps<P extends string = string> {
+    /** Permission to check. */
     permission: PermissionArg<P>;
+    /** Resource to check on. */
     resource: Resource;
     /** Rendered when access is not allowed (including while there is no decision). */
     fallback?: ReactNode;
+    /** Rendered when access is allowed. */
     children?: ReactNode;
 }
 /** Renders `children` on an allow and `fallback` otherwise. */
@@ -2596,6 +3645,7 @@ export type StrigEngineState = {
     readonly strig: undefined;
     readonly error: Error;
 };
+/** Props of `StrigEngineProvider`. */
 export interface StrigEngineProviderProps<P extends string = string> {
     /**
      * Builds the client once the engine is loaded, for example `new PermissionClient({ strig, engine: new strig.Engine(spec), ... })`.
@@ -2608,6 +3658,7 @@ export interface StrigEngineProviderProps<P extends string = string> {
     wasm?: string | URL | Response | BufferSource | WebAssembly.Module;
     /** Open the stream once ready. Default `true`; never connects on the server. */
     connect?: boolean;
+    /** Rendered at once, before and after the engine loads. */
     children?: ReactNode;
 }
 /**
@@ -2616,8 +3667,9 @@ export interface StrigEngineProviderProps<P extends string = string> {
  * so hydration never diverges. A failed load keeps denying and shows in `useStrigEngine`.
  */
 export declare function StrigEngineProvider<P extends string = string>({ create, load, wasm, connect, children }: StrigEngineProviderProps<P>): ReactNode;
-/** State of the local engine. Without an `StrigEngineProvider` it stays `loading`. */
+/** State of the local engine. Without a `StrigEngineProvider` it stays `loading`. */
 export declare function useStrigEngine(): StrigEngineState;
+/** Answer of `useCanState`. */
 export interface CanState {
     /** `true` only when `ready` and the engine allowed. */
     allowed: boolean;
@@ -2632,33 +3684,52 @@ import type { Decision, Subject } from './index.js';
 import type { Resource } from './protocol.js';
 /** Codes of `crates/strig-server/API.md`. A code this client does not know arrives as `{ unknown: text }`. */
 export type ErrorCode = 'malformed_json' | 'invalid_request' | 'batch_too_large' | 'too_many_resources' | 'not_found' | 'method_not_allowed' | 'body_too_large' | 'unsupported_media_type' | 'source_unavailable' | 'query_limit_exceeded' | 'overloaded' | 'relation_depth_exceeded' | 'deadline_exceeded' | 'clock_unavailable' | 'revision_not_reached' | 'revision_mismatch' | 'internal';
+/**
+ * Why a call did not produce a decision: `circuit_open` (refused locally), `timeout`, `unreachable` (network error),
+ * `server` (5xx), `rejected` (4xx), `invalid_request` (payload cannot be serialized), `invalid_response` (a 200 with an
+ * unusable body) or `unexpected_status` (any other non-200).
+ */
 export type FailureReason = 'circuit_open' | 'timeout' | 'unreachable' | 'server' | 'rejected' | 'invalid_request' | 'invalid_response' | 'unexpected_status';
+/** Why a remote call failed. Every failure denies. */
 export interface Failure {
+    /** Which kind of failure it was. */
     reason: FailureReason;
+    /** HTTP status, when the server answered. */
     status?: number;
+    /** The server's error code, when its body had one. */
     code?: ErrorCode | {
         unknown: string;
     };
     /** Fixed text of ours for a known code; the server's own text is never carried. */
     message?: string;
 }
+/** One question for the decision server. */
 export interface CheckInput {
+    /** The caller, as the server should see it. */
     subject: Subject;
+    /** Permission key, for example `project.edit`. */
     permission: string;
+    /** What the permission is checked on. */
     resource: Resource;
+    /** Attributes of the environment, read by conditions. */
     env?: Record<string, unknown>;
     /** Answer only from data at this revision (`scope@value`) or later; overrides `RemoteOptions.minRevision` for this check. */
     minRevision?: string;
 }
+/** Answer to one check. Read `allowed`; on `false`, `failure` tells a service problem from a plain deny. */
 export interface RemoteResult {
     /** `true` only for a `200` whose `decision.effect` is `allow`. */
     allowed: boolean;
+    /** The server's full decision, with its reason. Absent when the call failed. */
     decision?: Decision;
+    /** Instant the server decided, in milliseconds UTC. */
     evaluatedAt?: number;
     /** The revision of the data the decision was made from, when the server tracks one. */
     revision?: string;
+    /** Set when the call failed. A result without `failure` and with `allowed: false` is a deny the server decided. */
     failure?: Failure;
 }
+/** Tuning of the circuit breaker that guards the calls. */
 export interface BreakerOptions {
     /** Consecutive failures that open the circuit (default 5). */
     failureThreshold?: number;
@@ -2667,12 +3738,17 @@ export interface BreakerOptions {
     /** Monotonic clock in ms; inject it in tests (default `performance.now`). */
     clock?: () => number;
 }
+/** Options of `RemoteClient`. */
 export interface RemoteOptions {
+    /** Base URL of the decision server. Trailing slashes are removed. */
     url: string;
     /** Per call, also sent as `x-strig-timeout-ms` (default 2000, at most 2_000_000_000). */
     timeoutMs?: number;
+    /** `fetch` to use. Default `globalThis.fetch`; required where there is none. */
     fetch?: typeof fetch;
+    /** Headers sent on every call, for example the server's credentials. */
     headers?: Record<string, string>;
+    /** Circuit breaker settings. */
     breaker?: BreakerOptions;
     /** Read-your-writes for every call: the server answers only from data at this revision or later, else the call is denied. */
     minRevision?: string;
@@ -2684,6 +3760,7 @@ type Permit = {
 type BreakerState = 'closed' | 'open' | 'half-open';
 /** Fixed texts per code, ours: the text a server sends is never echoed to the caller of the middleware. */
 export declare const ERROR_MESSAGES: Readonly<Record<string, string>>;
+/** The fixed text for an error code. An unknown code gets the generic text; it always says access is denied. */
 export declare function messageFor(code: string): string;
 /** A code the client knows keeps its name; any other text becomes `{ unknown: text }`, never an error. */
 export declare function parseErrorCode(value: unknown): ErrorCode | {
@@ -2692,14 +3769,20 @@ export declare function parseErrorCode(value: unknown): ErrorCode | {
 /** Circuit breaker: closed, open for `waitMs`, then half-open with one probe. Each permit belongs to one generation. */
 export declare class CircuitBreaker {
     #private;
+    /** Consecutive failures that open the circuit. */
     readonly failureThreshold: number;
+    /** How long an open circuit refuses calls, in milliseconds. */
     readonly waitMs: number;
+    /** Monotonic clock in milliseconds. */
     readonly clock: () => number;
+    /** Current state. */
     state: BreakerState;
+    /** Counts state changes; a permit from an earlier generation is ignored. */
     generation: number;
     private failures;
     private openedAt;
     private probing;
+    /** Throws `TypeError` when `failureThreshold` or `waitMs` is not a positive number. */
     constructor(options?: BreakerOptions);
     /** `null` when the call is refused. */
     acquire(): Permit | null;
@@ -2711,11 +3794,32 @@ export declare class CircuitBreaker {
     release(permit: {
         generation: number;
     }): void;
+    /** The call failed. Opens the circuit at the threshold, or at once when the failed call was the half-open probe. */
     failure(permit: {
         generation: number;
     }): void;
 }
-/** Never throws on a decision: every failure is `allowed: false` with a `failure`. */
+/**
+ * Client for the Strig decision server. Never throws on a decision: a network error, a timeout, any status other
+ * than 200, an unreadable body or an open circuit gives `allowed: false` with a `failure`. The constructor and
+ * `checkBatch` throw `TypeError` on bad arguments, which is a programming error and not a decision.
+ *
+ * @example
+ * ```ts
+ * import { RemoteClient } from '@the-hades-organization/strig/remote';
+ * import { scopeFromString } from '@the-hades-organization/strig/protocol';
+ *
+ * const remote = new RemoteClient({ url: 'http://strig:8080', timeoutMs: 500 });
+ * const answer = await remote.check({
+ *   subject: { kind: 'user', id: 'ana' },
+ *   permission: 'project.edit',
+ *   resource: scopeFromString('project:p1/org:acme'),
+ * });
+ * if (!answer.allowed) {
+ *   // answer.failure is set when the service failed; otherwise the server denied.
+ * }
+ * ```
+ */
 export declare class RemoteClient {
     #private;
     private readonly base;
@@ -2723,10 +3827,13 @@ export declare class RemoteClient {
     private readonly fetch;
     private readonly headers;
     private readonly minRevision?;
+    /** The circuit breaker guarding every call. */
     readonly breaker: CircuitBreaker;
+    /** Throws `TypeError` when `url` is missing, a number option is not positive, or no `fetch` is available. */
     constructor(options: RemoteOptions);
     /**
-     * One decision. `request` is `{ subject, permission, resource, env? }`.
+     * Asks for one decision. `request` is `{ subject, permission, resource, env?, minRevision? }`. `allowed` is `true`
+     * only for a 200 that says allow, and, when a revision is required, only if the answer proves it was reached.
      */
     check(request: CheckInput): Promise<RemoteResult>;
     /** Many decisions in one call; the answers keep the request order. A failed call denies every check with the same failure. Throws `TypeError` on a non-array: a programming error, not a decision. */
@@ -2746,6 +3853,7 @@ export declare function withResolver<T>(engine: T): T;
 // ===== route-table.d.ts =====
 import type { Resource } from './protocol.js';
 import type { AuthorizerOptions, Outcome } from './web-core.js';
+/** Values captured by `:name` segments, and by a trailing wildcard under the key `*`. */
 export type RouteParams = Record<string, string>;
 /**
  * One line of the table. `path` uses the frameworks' own syntax: literal segments, `:name` for one segment and a
@@ -2756,11 +3864,16 @@ export type RouteParams = Record<string, string>;
 export interface RouteRule<Req = any> {
     /** `'GET'`, `['GET', 'HEAD']` or `'*'` for any method. A HEAD request is covered by a GET rule. */
     method: string | readonly string[];
+    /** Path pattern starting with `/`. */
     path: string;
+    /** Permission the route needs. Not allowed together with `public`. */
     permission?: string;
+    /** `true` lets the route through without reading the subject. Not allowed together with `permission` or `resource`. */
     public?: boolean;
+    /** Resource to check on. Without it, the integration's own `resource` option is used. */
     resource?: Resource | ((request: Req, params: RouteParams) => Resource);
 }
+/** The authorizer options without `permission` (each rule has its own), plus the table. */
 export type RouteTableOptions<Req = any> = Omit<AuthorizerOptions<Req>, 'permission'> & {
     /**
      * Compare literal segments ignoring case. The default follows the framework's own router, because a table that
@@ -2771,11 +3884,16 @@ export type RouteTableOptions<Req = any> = Omit<AuthorizerOptions<Req>, 'permiss
     /** The table. The first rule that matches a request decides it, so write the specific ones first. */
     routes: readonly RouteRule<Req>[];
 };
+/** The rule a request matched and the params it captured. */
 export interface RouteMatch<Req = any> {
+    /** The matching rule. */
     rule: RouteRule<Req>;
+    /** Params captured from the URL. */
     params: RouteParams;
 }
+/** A validated route table with its matcher. */
 export interface CompiledRoutes<Req = any> {
+    /** The rules as given. */
     rules: readonly RouteRule<Req>[];
     /**
      * The first rule that covers `method` and `url` (path with an optional query), or `undefined`. Every segment is
@@ -2808,17 +3926,26 @@ export declare function createRouteDecider<Req = any>(options: RouteTableOptions
 import type { ServerResponse } from 'node:http';
 import type { CapabilitySet, Context as ContextClass, Engine, Grant, Subject } from './index.js';
 import type { Anchor, Change, ChangeKind, ClientMessage, Resource, ServerMessage } from './protocol.js';
+/** A channel that carries changes between hub instances (memory, Redis, Postgres). */
 export interface Transport {
+    /** Sends a change to the other instances. */
     publish(change: Change): Promise<void>;
     /** Returns the function that cancels the subscription. `onReset` warns that changes may have been lost. */
     subscribe(onChange: (change: Change) => void, onReset?: () => void): Promise<() => Promise<unknown> | unknown>;
 }
+/** Computes the capability set of `subject` under `scope`. A rejection is reported as `source_unavailable` and never as an allow. */
 export type Provider = (subject: Subject, scope: Resource) => Promise<CapabilitySet>;
+/** Options for one client session. */
 export interface SessionOptions {
+    /** Hub whose changes the session follows. */
     hub: Hub;
+    /** The caller, already authenticated by you. A change addressed to another subject id does not reach this session. */
     subject: Subject;
+    /** Scopes watched from the start (after `scopeFilter` and `maxScopes`). */
     scopes?: Resource[];
+    /** Source of capabilities. Without it the session sends no capabilities. */
     provider?: Provider;
+    /** Interval between `ping` messages in milliseconds. Default 25000; `0` turns them off. */
     heartbeatMs?: number;
     /**
      * The revision (`scope@value`) of the data this instance has loaded, for read-your-writes. Without
@@ -2836,27 +3963,48 @@ export interface SessionOptions {
 }
 /** Default of `SessionOptions.maxScopes`. */
 export declare const DEFAULT_MAX_SCOPES = 256;
+/** A running client session. */
 export interface Session {
+    /** Resolves once the capabilities of the starting scopes have been sent. */
     ready: Promise<void>;
+    /**
+     * Handles one client message, as an object or as the JSON text received over WebSocket. Answers go through
+     * `send`; a malformed message gets `invalid_message`. Text that is not JSON throws.
+     */
     handle(message: string | ClientMessage): Promise<void>;
+    /** Stops following the hub and the heartbeat. Call it when the connection ends. */
     close(): void;
 }
+/** Builds a `Change` with the fields `Hub.publish` fills (`origin`, `seq`, `at`) left empty. `extra` overrides any field. */
 export declare function change(kind: ChangeKind, scope: Anchor, extra?: Partial<Change>): Change;
+/**
+ * Fan-out point for changes inside one process, optionally relayed to other instances through a `Transport`.
+ * A session follows the hub, and calling `publish` after a write tells every affected session to resend capabilities.
+ */
 export declare class Hub {
+    /** Id of this hub, stamped on what it publishes so a relay does not deliver it back. */
     readonly origin: string;
     private readonly transport;
     private seq;
     private readonly listeners;
     private stopRelay;
+    /** `origin` defaults to 16 random hex digits. Without a `transport` the hub is local to the process. */
     constructor(options?: {
         origin?: string;
         transport?: Transport;
     });
+    /** Calls `listener` for every change the hub delivers and returns the function that stops it. */
     subscribe(listener: (change: Change) => void): () => void;
+    /** Hands a change to the local listeners as it is, without stamping or sending it on. A listener that throws does not stop the others. */
     deliver(item: Change): void;
+    /**
+     * Stamps the change (`origin`, a new `seq`, and `at` when it is `0`), delivers it locally and then sends it through
+     * the transport. Returns the stamped change. It rejects if the transport fails, after local delivery.
+     */
     publish(item: Change): Promise<Change>;
     /** Brings in the changes from the other instances. A transport reconnection becomes `resync`. */
     startRelay(): Promise<void>;
+    /** Stops the relay started by `startRelay`. */
     close(): Promise<void>;
 }
 /**
@@ -2866,7 +4014,30 @@ export declare class Hub {
 export declare function openSession({ hub, subject, scopes, provider, heartbeatMs, revision, minRevision, maxScopes, scopeFilter, onError, send, }: SessionOptions & {
     send: (message: ServerMessage) => void;
 }): Session;
-/** SSE `Response` (Bun.serve, Deno, Hono, any runtime with the Fetch API). */
+/**
+ * Opens a session and returns it as an SSE `Response` (Bun.serve, Deno, Hono, any runtime with the Fetch API).
+ * The session ends when the client disconnects. Authenticate the caller before building `subject`; the server
+ * takes it as given.
+ *
+ * @example
+ * ```ts
+ * import { load, scopeFromString } from '@the-hades-organization/strig';
+ * import { Hub, change, engineProvider, sseResponse } from '@the-hades-organization/strig/server';
+ *
+ * const { Engine, Context } = await load();
+ * const engine = new Engine(spec);
+ * const hub = new Hub();
+ * const provider = engineProvider({ engine, Context, loadGrants: (subject, scope) => db.grantsFor(subject, scope) });
+ *
+ * Bun.serve({
+ *   fetch: (request) =>
+ *     sseResponse({ hub, provider, subject: authenticate(request), scopes: [scopeFromString('org:acme')] }),
+ * });
+ *
+ * // After writing a grant, tell the sessions that watch the scope.
+ * await hub.publish(change('grants', { kind: 'org', id: 'acme' }));
+ * ```
+ */
 export declare function sseResponse(options: SessionOptions): Response;
 /** SSE over Node's `http.ServerResponse`. */
 export declare function pipeSse(res: ServerResponse, options: SessionOptions): Session;
@@ -2880,12 +4051,18 @@ export declare function engineProvider({ engine, Context, loadGrants, }: {
 export declare function memoryTransport(): Transport;
 /** `redis` (node-redis v4+) and Bun's `RedisClient`: `publish(channel, text)` and `subscribe(channel, (text) => ...)`. */
 export interface RedisPublisher {
+    /** Publishes `message` on `channel`. */
     publish(channel: string, message: string): unknown;
 }
+/** What `redisTransport` needs from the subscribing connection. */
 export interface RedisSubscriber {
+    /** Calls `listener` with each message published on `channel`. */
     subscribe(channel: string, listener: (message: string) => void): unknown;
+    /** Stops listening to `channel`. */
     unsubscribe(channel: string): unknown;
+    /** Optional. Lets the transport notice a reconnection, which becomes `resync` because messages may have been lost. */
     on?(event: 'reconnecting' | 'ready', listener: () => void): unknown;
+    /** Optional. Removes a listener added with `on`. */
     off?(event: 'reconnecting' | 'ready', listener: () => void): unknown;
 }
 /**
@@ -2898,12 +4075,19 @@ export declare function redisTransport({ publisher, subscriber, channel, }: {
     subscriber: RedisSubscriber;
     channel?: string;
 }): Transport;
+/** What `ioredisTransport` needs from the subscribing connection. */
 export interface IoredisSubscriber {
+    /** Subscribes to `channel`; messages arrive through the `message` event. */
     subscribe(channel: string): unknown;
+    /** Stops listening to `channel`. */
     unsubscribe(channel: string): unknown;
+    /** Listens for messages on subscribed channels. */
     on(event: 'message', listener: (channel: string, message: string) => void): unknown;
+    /** Listens for reconnections, which become `resync`. */
     on(event: 'reconnecting', listener: () => void): unknown;
+    /** Removes a `message` listener. */
     off(event: 'message', listener: (channel: string, message: string) => void): unknown;
+    /** Removes a `reconnecting` listener. */
     off(event: 'reconnecting', listener: () => void): unknown;
 }
 /** ioredis: `subscribe(channel)` and the `message` event. */
@@ -2914,18 +4098,24 @@ export declare function ioredisTransport({ publisher, subscriber, channel, }: {
 }): Transport;
 /** What `notify` needs: a `Pool`, `Client` or the `pg` transaction. */
 export interface Queryable {
+    /** Runs `sql` with positional parameters (`$1`, `$2`...). */
     query(sql: string, params?: unknown[]): Promise<unknown>;
 }
+/** The dedicated, connected `pg` `Client` that `pgTransport` listens on. */
 export interface PgListener extends Queryable {
+    /** Listens for `NOTIFY` messages. */
     on(event: 'notification', listener: (message: {
         channel: string;
         payload?: string | undefined;
     }) => void): unknown;
+    /** Listens for the end of the connection, which becomes `resync` because notices may have been lost. */
     on(event: 'end', listener: () => void): unknown;
+    /** Removes a `notification` listener. */
     off(event: 'notification', listener: (message: {
         channel: string;
         payload?: string | undefined;
     }) => void): unknown;
+    /** Removes an `end` listener. */
     off(event: 'end', listener: () => void): unknown;
 }
 /**
@@ -2938,6 +4128,10 @@ export declare function pgTransport({ client, listener, channel, }: {
     listener: PgListener;
     channel?: string;
 }): Transport;
+/**
+ * Sends `item` as JSON with `pg_notify` on `channel`. Postgres limits a payload to under 8000 bytes. Inside a
+ * transaction the notice goes out only if the transaction commits.
+ */
 export declare function notify(queryable: Queryable, channel: string, item: Change): Promise<void>;
 
 // ===== store.d.ts =====
@@ -2945,6 +4139,7 @@ import type { Approvals, DecideOptions, PendingStore, RecertStore } from './appr
 import type { ApplyInput, ApplyResult, Campaign, Grant, PendingRequest, ResolveResult, RoleAssignment, Subject } from './index.js';
 /** The only file version this store reads and writes. */
 export declare const STORE_VERSION = 1;
+/** Why `JsonFileStore` refused or failed a call. */
 export type StoreErrorCode = 
 /** The file does not exist and `createIfMissing` is off. */
 'STORE_NOT_FOUND'
@@ -2956,23 +4151,31 @@ export type StoreErrorCode =
  | 'STORE_LOCK_TIMEOUT'
 /** The change was refused before touching the file (an unknown grant id, a duplicate id). */
  | 'STORE_INVALID';
+/** Thrown by `JsonFileStore` when the file or a change cannot be accepted. */
 export declare class JsonStoreError extends Error {
+    /** The reason; match on it, not on the message. */
     readonly code: StoreErrorCode;
+    /** Builds the error with `code`; `options.cause` keeps the underlying error. */
     constructor(code: StoreErrorCode, message: string, options?: {
         cause?: unknown;
     });
 }
 /** What the file holds. `roles` maps a subject id to the role assignments it carries. */
 export interface StoreData {
+    /** The file format version; always {@link STORE_VERSION}. */
     version: number;
+    /** Every grant, with unique ids. */
     grants: Grant[];
+    /** The role assignments by subject id; a subject with none has no entry. */
     roles: Record<string, RoleAssignment[]>;
     /** Requests of the approval flow (`@the-hades-organization/strig/approvals`). Absent in a file that never held one; the version stays 1. */
     pending?: PendingRequest[];
     /** Campaigns of the recertification flow. Absent in a file that never held one; the version stays 1. */
     recert?: Campaign[];
 }
+/** Options of {@link JsonFileStore}. */
 export interface JsonFileStoreOptions {
+    /** The file. It is resolved to an absolute path; the lock file is `<path>.lock`. */
     path: string;
     /** Create the file with no grants and no roles when it does not exist. Off by default: a missing file is `STORE_NOT_FOUND`. */
     createIfMissing?: boolean;
@@ -2983,12 +4186,33 @@ export interface JsonFileStoreOptions {
     /** Test hook: runs after the temp file is written and synced, before the rename. A throw leaves the file as it was. */
     beforeRename?: () => void | Promise<void>;
 }
+/** What `apply` takes: an `ApplyInput` without `current`, because the store supplies the grants it holds. */
 export type ApplyMutation = Omit<ApplyInput, 'current'>;
 /** The `apply` of the engine; the store only needs this one method. */
 export interface Governance {
+    /** Judges a change over `input.current` and returns the grants to keep; a refusal changes nothing. */
     apply(input: ApplyInput): ApplyResult;
 }
+/**
+ * Grants, role assignments and approval state in one JSON file, for systems with neither Postgres nor Redis.
+ *
+ * Reads come from a snapshot taken by `load()` and refreshed after every write of this store, every `reload()` and,
+ * with `watch()`, every outside change. Writes re-read the file under the lock, so two processes never overwrite each
+ * other. A missing, corrupt or unknown-version file throws `JsonStoreError`; the store never starts empty on its own.
+ * Reading before `load()` throws.
+ *
+ * @example
+ * ```ts
+ * import { openJsonStore } from '@the-hades-organization/strig/store';
+ *
+ * const store = await openJsonStore({ path: './grants.json', createIfMissing: true });
+ * await store.addGrant({ id: 'g1', subject: { kind: 'role', id: 'member' }, permission: 'project.view', target: { kind: 'project' }, effect: 'allow' });
+ * await store.assignRole('ana', { role: 'member' });
+ * const ctx = new Context({ grants: store.grants() });
+ * ```
+ */
 export declare class JsonFileStore {
+    /** The absolute path of the file. */
     readonly path: string;
     private readonly lockPath;
     private readonly options;
@@ -2999,6 +4223,7 @@ export declare class JsonFileStore {
     private readonly errorListeners;
     private watcher;
     private debounce;
+    /** Prepares the store; it reads nothing until `load()`. */
     constructor(options: JsonFileStoreOptions);
     /** Reads the file. Throws `JsonStoreError` when it is missing (without `createIfMissing`), corrupt or of another version. */
     load(): Promise<this>;
@@ -3012,19 +4237,25 @@ export declare class JsonFileStore {
      * the atomic rename replaces the inode. A failed reload keeps the last good snapshot and goes to `onError`.
      */
     watch(debounceMs?: number): () => void;
+    /** Stops watching the file. Does nothing when `watch()` is not active. */
     unwatch(): void;
     /** Called after every reload and every write made by this store. */
     onChange(listener: (data: StoreData) => void): () => void;
     /** Called when the watcher could not reload. */
     onError(listener: (error: unknown) => void): () => void;
+    /** A copy of the grants in the snapshot. Throws before `load()`. */
     grants(): Grant[];
     /** The `loadGrants` of `engineProvider`: `engineProvider({ engine, Context, loadGrants: store.loadGrants })`. Every grant; filtering is the engine's job. */
     loadGrants: () => Grant[];
+    /** A copy of the assignments held by `subjectId`; an empty list when it has none. */
     rolesOf(subjectId: string): RoleAssignment[];
     /** `base` with the assignments the file holds for its id; the ones `base` already carries are kept. */
     subject(base: Subject): Subject;
+    /** A copy of everything in the snapshot. */
     snapshot(): StoreData;
+    /** Adds the grant. Throws `STORE_INVALID` when its id exists. */
     addGrant(grant: Grant): Promise<void>;
+    /** Replaces the grant with the same id. Throws `STORE_INVALID` when there is none. */
     updateGrant(grant: Grant): Promise<void>;
     /** The requests of the approval flow, kept in the same file: `new Approvals(engine, store.pendingStore, options)`. */
     readonly pendingStore: PendingStore;
@@ -3068,26 +4299,55 @@ export declare function openJsonStore(options: JsonFileStoreOptions): Promise<Js
 
 // ===== testing.d.ts =====
 import type { RouteRule } from './route-table.js';
+/** A route of the app as the framework registered it. */
 export interface RouteInfo {
     /** Upper case; `'*'` for a route registered for every method. */
     method: string;
+    /** The path pattern as registered, with its `:param` and `*` parts (`/documents/:id`). */
     path: string;
 }
+/** The outcome of comparing the routes of an app with a route table. */
 export interface RouteAudit<Req = any> {
     /** Routes no rule covers: they answer 403. */
     uncovered: RouteInfo[];
     /** Rules that decide no route: a typo, a removed route, or a rule hidden behind an earlier one. */
     unusedRules: RouteRule<Req>[];
+    /** `true` when `uncovered` and `unusedRules` are both empty. */
     ok: boolean;
 }
+/** Thrown by `assertRoutesCovered`; the message lists the routes with no rule and the rules with no route. */
 export declare class RouteTableAuditError extends Error {
+    /** The full audit the error reports. */
     readonly audit: RouteAudit;
+    /** Builds the error and its message from `audit`. */
     constructor(audit: RouteAudit);
 }
+/**
+ * Compares the routes of an app with a route table and returns what does not match, without throwing.
+ *
+ * Each route is matched, with a concrete sample path, by the first rule that would decide it. A route no rule matches
+ * is in `uncovered` (a request to it is refused with 403); a rule that no route reaches is in `unusedRules`, which
+ * includes a rule hidden behind an earlier one. `caseSensitive` is passed to the matcher as in the table's own options.
+ */
 export declare function auditRoutes<Req = any>(routes: readonly RouteInfo[], table: readonly RouteRule<Req>[], options?: {
     caseSensitive?: boolean;
 }): RouteAudit<Req>;
-/** Throws `RouteTableAuditError` (with the full `audit`) unless every route has a rule and every rule has a route. Pass `caseSensitive: false` for an Express app, so the check compares the way its requests are matched. */
+/**
+ * Throws `RouteTableAuditError` (with the full `audit`) unless every route has a rule and every rule has a route.
+ * Pass `caseSensitive: false` for an Express app, so the check compares the way its requests are matched.
+ *
+ * @example
+ * ```ts
+ * import { assertRoutesCovered, expressRoutes } from '@the-hades-organization/strig/testing';
+ *
+ * const table = [
+ *   { method: 'GET', path: '/health', public: true },
+ *   { method: 'GET', path: '/documents/:id', permission: 'document.view', resource: (_req, params) => scopeFromString(`document:${params.id}`) },
+ * ];
+ * // in the host's test suite, after every route is registered
+ * assertRoutesCovered(expressRoutes(app), table, { caseSensitive: false });
+ * ```
+ */
 export declare function assertRoutesCovered<Req = any>(routes: readonly RouteInfo[], table: readonly RouteRule<Req>[], options?: {
     caseSensitive?: boolean;
 }): void;
@@ -3125,11 +4385,15 @@ export {};
 // ===== types-gen.d.ts =====
 /** The slice of a catalog export (`CatalogExport`, JSON) the generator reads. */
 export interface CatalogInput {
+    /** The catalog's permissions. */
     permissions: Array<{
         key: string;
+        /** Default display name; the key is used when absent. */
         label?: string;
         description?: string;
+        /** Display names by locale. */
         labels?: Record<string, string>;
+        /** Descriptions by locale. */
         descriptions?: Record<string, string>;
     }>;
 }
@@ -3144,7 +4408,9 @@ export declare function guardWasm<T extends object>(glue: T): T;
 import type { Context, Engine, Subject } from './index.js';
 import type { Resource } from './protocol.js';
 import type { RemoteClient } from './remote.js';
+/** Decide in this process with an `Engine`. */
 export interface LocalMode<Req = any> {
+    /** The engine that decides. */
     engine: Engine;
     /** The grants to decide on; a function gets the request (per-tenant contexts). */
     context: Context | ((request: Req) => Context);
@@ -3158,15 +4424,19 @@ export interface LocalMode<Req = any> {
         id?: string;
     };
 }
+/** Options shared by the Express, Fastify and NestJS integrations. Nothing is inferred from the request: you supply each part. */
 export interface AuthorizerOptions<Req = any> {
-    /** The caller. `null` or `undefined` answers 401. */
+    /** The caller, read synchronously from the request. `null` or `undefined` answers 401. */
     subject: (request: Req) => Subject | null | undefined;
+    /** The permission to check, or a function of the request. Required unless the route supplies it. */
     permission?: string | ((request: Req) => string);
+    /** The resource to check on, or a function of the request. Required unless the route supplies it. */
     resource?: Resource | ((request: Req) => Resource);
     /** Attributes for conditions (remote mode). */
     env?: (request: Req) => Record<string, unknown> | undefined;
     /** Exactly one of `local` and `remote`. */
     local?: LocalMode<Req>;
+    /** Decide on the decision server through this client. */
     remote?: RemoteClient;
     /** Default 403. Every status must be an integer from 400 to 599. */
     denyStatus?: number;
@@ -3179,13 +4449,16 @@ export interface AuthorizerOptions<Req = any> {
     /** Called with the error before the generic refusal goes out (also for a failed or refused remote call, with `error.failure`). If it throws, the answer is 503. The error never reaches the client. */
     onError?: (error: unknown, request: Req) => void;
 }
+/** Body of every refusal. The `message` is fixed text of this package; the decision service's own text is never passed on. */
 export interface ErrorBody {
+    /** `code` is a stable identifier such as `forbidden`, `unauthenticated` or `internal`. */
     error: {
         code: string;
         message: string;
     };
 }
 type RefusalKind = 'deny' | 'failure' | 'unauthenticated' | 'error';
+/** Result of one authorization: `allow`, or a refusal with the status and body to send. */
 export type Outcome = {
     kind: 'allow';
 } | {
@@ -3193,13 +4466,16 @@ export type Outcome = {
     status: number;
     body: ErrorBody;
 };
+/** Per-route replacement of the options' `permission` and `resource`. */
 export type Override<Req> = {
     permission?: string;
     resource?: AuthorizerOptions<Req>['resource'];
 };
 /** Thrown by `requirePeer` when an optional framework is not installed. */
 export declare class MissingPeerError extends Error {
+    /** Name of the package that is not installed. */
     readonly peer: string;
+    /** `subpath` is the entry point that needed it, used in the message. */
     constructor(peer: string, subpath: string, cause: unknown);
 }
 /**

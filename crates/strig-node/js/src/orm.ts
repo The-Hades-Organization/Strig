@@ -6,12 +6,23 @@ import type { FilterExpr, FilterResidual } from './index.js';
 /** The `GLOBAL` step of a path: every resource has it. */
 const GLOBAL = 'global';
 
+/**
+ * Why a filter could not become a query.
+ *
+ * - `UNMAPPED_KIND`: the filter reads a path kind the mapping has no column for.
+ * - `UNMAPPED_ATTRIBUTE`: the filter compares a resource attribute the mapping has no column for.
+ * - `UNSUPPORTED_EXPR`: the filter has a node with no query form (`unknown`, or one a later version adds).
+ * - `KIND_MISMATCH`: the filter lists a different kind than the mapping describes.
+ * - `UNSUPPORTED_VALUE`: an attribute is compared with a value that is not a string, number or boolean.
+ */
 export type OrmErrorCode = 'UNMAPPED_KIND' | 'UNMAPPED_ATTRIBUTE' | 'UNSUPPORTED_EXPR' | 'KIND_MISMATCH' | 'UNSUPPORTED_VALUE';
 
 /** Thrown when the filter cannot be expressed with the given mapping. The listing must not run. */
 export class OrmFilterError extends Error {
+  /** The reason, stable across releases; match on it, not on the message. */
   readonly code: OrmErrorCode;
 
+  /** Builds an error with `code` and a message that names the kind, attribute or node at fault. */
   constructor(code: OrmErrorCode, message: string) {
     super(message);
     this.name = 'OrmFilterError';
@@ -36,15 +47,21 @@ export interface OrmMapping<C> {
 
 /** The part of a `list` result the adapters read. `P` narrows `permission` to the app's permission ids. */
 export interface ListFilter<P extends string = string> {
+  /** The resource kind that was listed. It must equal `OrmMapping.kind`, or the adapter throws `KIND_MISMATCH`. */
   kind: string;
+  /** The permission the listing answers; it is carried to {@link OrmFilter.permission} unchanged. */
   permission: P;
+  /** The condition over the resource, with the residue marked as `residual` nodes. */
   expr: FilterExpr;
+  /** The parts of the condition the database cannot settle; handed back unchanged. */
   residual: FilterResidual[];
+  /** Whether `expr` is the whole answer (the engine reports no approximation). The adapters do not read it. */
   exact?: boolean;
 }
 
 /** A listing as an ORM `where`. */
 export interface OrmFilter<W, P extends string = string> {
+  /** The permission the filter answers, as given in the listing. */
   permission: P;
   /** Holds for every allowed row; it also admits the rows `residual` settles. */
   where: W;
@@ -59,6 +76,10 @@ export interface OrmFilter<W, P extends string = string> {
 
 /** The contract every adapter implements. */
 export interface OrmAdapter<W, C, P extends string = string> {
+  /**
+   * Translates `filter` into the ORM's `where` using the columns in `mapping`. Throws {@link OrmFilterError} when the
+   * filter cannot be expressed; the caller must not run the query then, since no filter would mean every row.
+   */
   toWhere<Q extends P>(filter: ListFilter<Q>, mapping: OrmMapping<C>): OrmFilter<W, Q>;
 }
 
@@ -73,9 +94,13 @@ export type Atom<C> =
  * nullable column is `NULL` in SQL and drops rows a deny does not reach), so a leaf is built to be total either way.
  */
 export interface Emitter<C, W> {
+  /** A condition that holds for every row (`true`) or for none (`false`). */
   constant(value: boolean): W;
+  /** One test over a column. When `negated`, build the complement, so that a null column satisfies it. */
   atom(atom: Atom<C>, negated: boolean): W;
+  /** Every part holds. Never called with an empty list. */
   and(parts: W[]): W;
+  /** At least one part holds. Never called with an empty list. */
   or(parts: W[]): W;
 }
 
@@ -101,6 +126,7 @@ export function bounds(expr: FilterExpr): [FilterExpr, FilterExpr] {
   }
 }
 
+/** Whether `expr` contains a `residual` node, that is, whether the database alone cannot settle it. */
 export function hasResidual(expr: FilterExpr): boolean {
   switch (expr.op) {
     case 'residual':

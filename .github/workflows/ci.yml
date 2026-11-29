@@ -177,6 +177,9 @@ jobs:
       - name: Public API snapshot (.d.ts)
         working-directory: crates/strig-node/js
         run: node scripts/api-snapshot.mjs --check
+      - name: TSDoc coverage of the public API (at least 90%)
+        working-directory: crates/strig-node/js
+        run: node scripts/doc-coverage.mjs --min 90 --list
 
   playground:
     name: playground build
@@ -272,6 +275,8 @@ jobs:
       - name: Public API snapshot (.pyi)
         working-directory: crates/strig-python
         run: python scripts/api_snapshot.py --check
+      - name: Docstring coverage of the public API (at least 90%)
+        run: python scripts/doc-coverage.py python --min 90 --list
 
   go:
     name: go binding
@@ -297,6 +302,8 @@ jobs:
           test -z "$(gofmt -l .)"
           go vet ./...
           go test -count=1 -race ./...
+      - name: Doc comment coverage of the exported API (at least 90%)
+        run: python3 scripts/doc-coverage.py go --min 90 --list
 
   jvm:
     name: jvm binding
@@ -318,3 +325,5 @@ jobs:
       - run: sh bindings/scripts/build-wasi.sh jvm
       - working-directory: bindings/jvm
         run: mvn -B -ntp verify
+      - name: Javadoc coverage of the public API (at least 90%)
+        run: python3 scripts/doc-coverage.py java --min 90 --list

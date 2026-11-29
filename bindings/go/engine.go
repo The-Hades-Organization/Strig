@@ -223,7 +223,7 @@ func (c *Context) SetNow(t time.Time) error {
 	return c.op("context.setNow", map[string]any{"now": t.UnixMilli()}, nil)
 }
 
-// SetLimits sets the query limits ({maxResults, ...}) of the context.
+// SetLimits sets the ceilings of the reverse queries ({maxParties, maxDecisions}) of the context.
 func (c *Context) SetLimits(limits any) error {
 	return c.op("context.setLimits", map[string]any{"limits": limits}, nil)
 }
@@ -252,7 +252,10 @@ func applyOptions(args map[string]any, opts []Option) {
 	}
 }
 
-// Check reports whether request is allowed. Any failure to decide is an error and never true.
+// Check reports whether request is allowed.
+//
+// request is the JSON-shaped map of a subject, a permission and a resource. A failure to decide is
+// an error and the boolean is false, so an error is never an allow.
 func (e *Engine) Check(c *Context, request any, opts ...Option) (bool, error) {
 	var allowed bool
 	if err := e.decisionOp("check", c, request, &allowed, opts); err != nil {
@@ -263,13 +266,20 @@ func (e *Engine) Check(c *Context, request any, opts ...Option) (bool, error) {
 
 // Decision is the answer of Decide.
 type Decision struct {
-	Effect   string          `json:"effect"`
-	Reason   json.RawMessage `json:"reason"`
-	Matched  []string        `json:"matched,omitempty"`
-	Warnings []string        `json:"warnings,omitempty"`
+	// Effect is "allow" or "deny".
+	Effect string `json:"effect"`
+	// Reason is the reason of the decision as the engine's JSON, left undecoded: the grant,
+	// override or missing grant that decided. Explain gives the full account.
+	Reason json.RawMessage `json:"reason"`
+	// Matched lists the ids of the grants that applied to the request.
+	Matched []string `json:"matched,omitempty"`
+	// Warnings lists conditions or relations the engine could not evaluate. Such a condition never
+	// opens access.
+	Warnings []string `json:"warnings,omitempty"`
 	// PolicyHash and PolicyVersion say which policy decided, when the engine was built with
 	// WithPolicyHash or WithPolicyVersion.
-	PolicyHash    string `json:"policyHash,omitempty"`
+	PolicyHash string `json:"policyHash,omitempty"`
+	// PolicyVersion is the version given to WithPolicyVersion, empty when none was given.
 	PolicyVersion string `json:"policyVersion,omitempty"`
 }
 
@@ -335,17 +345,27 @@ func (e *Engine) Apply(input any) (map[string]any, error) {
 	return e.change("apply", input)
 }
 
-// Impact answers what a change would do to access (who gains, who loses) without applying it;
-// ReviewImpact does the same for a pending request, as proposed and as it would be now.
+// Impact answers what a change would do to access (who gains, who loses) without applying it.
+// input has the shape of Apply's.
 func (e *Engine) Impact(input any) (map[string]any, error) { return e.change("impact", input) }
+
+// ReviewImpact reports what a pending request would do to access, as proposed and as it would be
+// now, without resolving it.
 func (e *Engine) ReviewImpact(input any) (map[string]any, error) {
 	return e.change("reviewImpact", input)
 }
 
-// Propose, Resolve and Expire drive the approval flow like Apply.
+// Propose files a change as a pending request for approval instead of applying it. Like Apply, it
+// fills the instant from the host clock when input has no "now".
 func (e *Engine) Propose(input any) (map[string]any, error) { return e.change("propose", input) }
+
+// Resolve approves or rejects a pending request. An approved change goes through the invariants
+// like Apply.
 func (e *Engine) Resolve(input any) (map[string]any, error) { return e.change("resolve", input) }
-func (e *Engine) Expire(input any) (map[string]any, error)  { return e.change("expire", input) }
+
+// Expire closes the pending requests whose time has passed, at the instant of input or, without
+// one, of the host clock.
+func (e *Engine) Expire(input any) (map[string]any, error) { return e.change("expire", input) }
 
 func (e *Engine) change(op string, input any) (map[string]any, error) {
 	raw, err := json.Marshal(input)

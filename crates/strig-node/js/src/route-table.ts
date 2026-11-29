@@ -4,6 +4,7 @@ import type { Resource } from './protocol.js';
 import { createAuthorizer } from './web-core.js';
 import type { AuthorizerOptions, Outcome } from './web-core.js';
 
+/** Values captured by `:name` segments, and by a trailing wildcard under the key `*`. */
 export type RouteParams = Record<string, string>;
 
 /**
@@ -15,12 +16,17 @@ export type RouteParams = Record<string, string>;
 export interface RouteRule<Req = any> {
   /** `'GET'`, `['GET', 'HEAD']` or `'*'` for any method. A HEAD request is covered by a GET rule. */
   method: string | readonly string[];
+  /** Path pattern starting with `/`. */
   path: string;
+  /** Permission the route needs. Not allowed together with `public`. */
   permission?: string;
+  /** `true` lets the route through without reading the subject. Not allowed together with `permission` or `resource`. */
   public?: boolean;
+  /** Resource to check on. Without it, the integration's own `resource` option is used. */
   resource?: Resource | ((request: Req, params: RouteParams) => Resource);
 }
 
+/** The authorizer options without `permission` (each rule has its own), plus the table. */
 export type RouteTableOptions<Req = any> = Omit<AuthorizerOptions<Req>, 'permission'> & {
   /**
    * Compare literal segments ignoring case. The default follows the framework's own router, because a table that
@@ -32,12 +38,17 @@ export type RouteTableOptions<Req = any> = Omit<AuthorizerOptions<Req>, 'permiss
   routes: readonly RouteRule<Req>[];
 };
 
+/** The rule a request matched and the params it captured. */
 export interface RouteMatch<Req = any> {
+  /** The matching rule. */
   rule: RouteRule<Req>;
+  /** Params captured from the URL. */
   params: RouteParams;
 }
 
+/** A validated route table with its matcher. */
 export interface CompiledRoutes<Req = any> {
+  /** The rules as given. */
   rules: readonly RouteRule<Req>[];
   /**
    * The first rule that covers `method` and `url` (path with an optional query), or `undefined`. Every segment is
