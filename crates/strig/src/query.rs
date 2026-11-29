@@ -128,6 +128,7 @@ impl<'a> QueryContext<'a> {
     /// Adds relation tuples that hold for these queries only, on top of the stored ones, like
     /// [`Context::with_contextual_tuples`]: `list`, `who_can`, `who_can_on` and `access_of` see them,
     /// nothing is written, and a contextual tuple with the identity of a stored one replaces it.
+    /// They must come from the application's code, never from an end user's input.
     #[must_use]
     pub fn with_contextual_tuples(mut self, tuples: &'a [Tuple]) -> Self {
         self.contextual = tuples;

@@ -85,6 +85,9 @@ impl<'a> Context<'a> {
     /// A contextual tuple with the same identity (object, relation, subject) as a stored one
     /// replaces it, caveat included; among contextual tuples with the same identity the last wins.
     /// Without a [`RelationSchema`] in the engine they have no effect.
+    ///
+    /// Because a contextual tuple replaces the stored one, a ban included, contextual tuples must
+    /// come from the application's code and never from an end user's input.
     pub fn with_contextual_tuples(mut self, tuples: &'a [Tuple]) -> Self {
         self.contextual = tuples;
         self
