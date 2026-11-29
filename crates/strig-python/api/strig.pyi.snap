@@ -90,12 +90,27 @@ class Engine:
         options: Optional[Mapping[str, Any]] = None,
         now: Optional[int] = None,
     ) -> JsonObject: ...
-    def who_can(self, context: Context, permission: str, now: Optional[int] = None) -> List[JsonObject]: ...
+    def who_can(
+        self,
+        context: Context,
+        permission: str,
+        now: Optional[int] = None,
+        options: Optional[Mapping[str, Any]] = None,
+    ) -> List[JsonObject]: ...
     def who_can_on(
-        self, context: Context, permission: str, resource: Mapping[str, Any], now: Optional[int] = None
+        self,
+        context: Context,
+        permission: str,
+        resource: Mapping[str, Any],
+        now: Optional[int] = None,
+        options: Optional[Mapping[str, Any]] = None,
     ) -> JsonObject: ...
     def access_of(
-        self, context: Context, resource: Mapping[str, Any], now: Optional[int] = None
+        self,
+        context: Context,
+        resource: Mapping[str, Any],
+        now: Optional[int] = None,
+        options: Optional[Mapping[str, Any]] = None,
     ) -> List[JsonObject]: ...
     def check_for(
         self,
@@ -105,6 +120,7 @@ class Engine:
         resource: Mapping[str, Any],
         subjects: Sequence[Mapping[str, Any]],
         now: Optional[int] = None,
+        options: Optional[Mapping[str, Any]] = None,
     ) -> JsonObject: ...
 
 class Exclusive:

@@ -126,6 +126,20 @@ public final class Engine implements AutoCloseable {
     return Wasm.JSON.convertValue(contextCall("whoCan", context, a), MAPS);
   }
 
+  /**
+   * Like {@link #whoCan(Context, String)} with {@code options}, an optional
+   * {@code {contextualTuples: [...]}} object: relation tuples that hold for this call only, read like
+   * stored tuples (condition and expiry included) and never written. One with the identity of a stored
+   * tuple replaces it, caveat included; among these the last one wins. For {@code check}, {@code
+   * explain} and {@code checkMany} put a {@code contextualTuples} list in the request itself.
+   */
+  public List<Map<String, Object>> whoCan(Context context, String permission, Object options) {
+    Map<String, Object> a = new HashMap<>();
+    a.put("permission", permission);
+    a.put("options", options);
+    return Wasm.JSON.convertValue(contextCall("whoCan", context, a), MAPS);
+  }
+
   /** The permission catalog of the spec. */
   public Map<String, Object> catalog() {
     return Wasm.JSON.convertValue(call("catalog", new HashMap<>()), MAP);

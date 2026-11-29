@@ -690,11 +690,23 @@ impl WasmEngine {
     }
 
     #[wasm_bindgen(js_name = whoCan)]
-    pub fn who_can(&self, ctx: &WasmContext, permission: JsValue, now: JsValue) -> Result<JsValue, JsFailure> {
+    pub fn who_can(
+        &self,
+        ctx: &WasmContext,
+        permission: JsValue,
+        now: JsValue,
+        options: JsValue,
+    ) -> Result<JsValue, JsFailure> {
         to_js(
             &self
                 .inner
-                .who_can(&ctx.inner, &text("permission", &permission)?, now_of(now)?),
+                .who_can(
+                    &ctx.inner,
+                    &text("permission", &permission)?,
+                    now_of(now)?,
+                    optional(options)?,
+                )
+                .map_err(err)?,
         )
     }
 
@@ -705,6 +717,7 @@ impl WasmEngine {
         permission: JsValue,
         resource: JsValue,
         now: JsValue,
+        options: JsValue,
     ) -> Result<JsValue, JsFailure> {
         to_js(
             &self
@@ -714,22 +727,30 @@ impl WasmEngine {
                     &text("permission", &permission)?,
                     from_js(resource)?,
                     now_of(now)?,
+                    optional(options)?,
                 )
                 .map_err(err)?,
         )
     }
 
     #[wasm_bindgen(js_name = accessOf)]
-    pub fn access_of(&self, ctx: &WasmContext, resource: JsValue, now: JsValue) -> Result<JsValue, JsFailure> {
+    pub fn access_of(
+        &self,
+        ctx: &WasmContext,
+        resource: JsValue,
+        now: JsValue,
+        options: JsValue,
+    ) -> Result<JsValue, JsFailure> {
         to_js(
             &self
                 .inner
-                .access_of(&ctx.inner, from_js(resource)?, now_of(now)?)
+                .access_of(&ctx.inner, from_js(resource)?, now_of(now)?, optional(options)?)
                 .map_err(err)?,
         )
     }
 
     #[wasm_bindgen(js_name = checkFor)]
+    #[allow(clippy::too_many_arguments)] // mirrors the positional JS signature
     pub fn check_for(
         &self,
         ctx: &WasmContext,
@@ -738,6 +759,7 @@ impl WasmEngine {
         resource: JsValue,
         subjects: JsValue,
         now: JsValue,
+        options: JsValue,
     ) -> Result<JsValue, JsFailure> {
         let out = self
             .inner
@@ -748,6 +770,7 @@ impl WasmEngine {
                 from_js(resource)?,
                 from_js(subjects)?,
                 now_of(now)?,
+                optional(options)?,
             )
             .map_err(err)?;
         to_js(&out)
