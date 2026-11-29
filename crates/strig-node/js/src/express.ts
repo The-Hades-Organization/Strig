@@ -20,6 +20,25 @@ type Handler<Req> = (req: Req, res: ExpressResponse, next: Next) => Promise<void
 /**
  * Middleware that calls `next()` only on an allow. A deny answers 403 (configurable), an unreachable or failing
  * decision service answers 503, an unidentified caller 401 and an extractor error 500. It never lets a request pass otherwise.
+ *
+ * @example
+ * ```ts
+ * import express from 'express';
+ * import { scopeFromString } from '@the-hades-organization/strig';
+ * import { authorize } from '@the-hades-organization/strig/express';
+ *
+ * const app = express();
+ * app.put(
+ *   '/projects/:id',
+ *   authorize({
+ *     subject: (req) => req.user, // set by your authentication middleware
+ *     permission: 'project.edit',
+ *     resource: (req) => scopeFromString(`project:${req.params.id}/org:acme`),
+ *     local: { engine, context },
+ *   }),
+ *   (req, res) => res.sendStatus(204),
+ * );
+ * ```
  */
 export function authorize<Req = any>(options: AuthorizerOptions<Req>): Handler<Req> {
   return middleware(createAuthorizer(options));
@@ -41,7 +60,7 @@ export function createCan<Req = any>(
  * before the routers. A request no rule covers answers 403 (also for URLs that have no route: 404 becomes 403), a
  * `public: true` rule passes without reading the subject, any other rule runs the usual decision. It matches
  * `req.originalUrl` and also what the router will see (`baseUrl` + `url`): a request an earlier middleware rewrote and that
- * lands on another rule is refused. Mount it before any rewriting or `method-override` middleware, and ignores case in literals like Express does (`caseSensitive: true` if you turned its `case sensitive routing` on). Answer CORS preflights (`OPTIONS`) before it
+ * lands on another rule is refused. Mount it before any rewriting or `method-override` middleware. Literals are compared ignoring case, as Express does by default (set `caseSensitive: true` if you turned on its `case sensitive routing`). Answer CORS preflights (`OPTIONS`) before it
  * or give them a public rule. Per-route `can()` still works and runs after it, so it only narrows.
  */
 export function authorizeRoutes<Req = any>(options: RouteTableOptions<Req>): Handler<Req> {

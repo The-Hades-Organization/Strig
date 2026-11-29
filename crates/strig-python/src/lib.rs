@@ -221,6 +221,29 @@ fn mapping<'a, 'py>(py: Python<'_>, what: &str, value: &'a Bound<'py, PyAny>) ->
     value.cast::<PyDict>().map_err(|_| invalid(py, what, "expected a dict"))
 }
 
+/// The grants, relation tuples, environment and instant that decisions read.
+///
+/// A `Context` is plain state: it decides nothing by itself and is passed to every `Engine` method
+/// that decides or lists. Grants and tuples are the JSON of the spec, with camelCase fields. Every
+/// argument is checked as it enters: a value that is not valid JSON raises `StrigError`
+/// (`INVALID_ARGUMENT`) and a grant or tuple of the wrong shape raises `INVALID_INPUT`.
+/// A call made from inside a hook of the engine raises `REENTRANT_CALL`.
+///
+/// `now` is the instant, in milliseconds UTC, that validity windows are judged at. It persists across
+/// calls, so a long-lived context needs `set_now` for every request, or `now` passed to each call.
+/// Without any instant, a grant with a validity window fails closed.
+///
+/// Example:
+///     >>> import strig
+///     >>> grant = {"id": "g1", "subject": {"kind": "role", "id": "member"},
+///     ...          "permission": "project.view", "target": {"kind": "project"}, "effect": "allow"}
+///     >>> ctx = strig.Context([grant], now=1_760_000_000_000)
+///     >>> len(ctx)
+///     1
+///     >>> ctx.remove_grant("g1")
+///     True
+///     >>> ctx.size
+///     0
 #[pyclass(name = "Context", module = "strig._native")]
 struct PyContext {
     inner: ContextData,
@@ -254,24 +277,31 @@ impl PyContext {
         Ok(Self { inner })
     }
 
+    /// Replaces every grant of the context.
+    ///
+    /// A grant of the wrong shape raises `StrigError` (`INVALID_INPUT`) and the previous grants stay.
     fn set_grants(&mut self, py: Python<'_>, grants: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner
             .set_grants(json(py, "grants", grants)?)
             .map_err(|e| fail(py, e))
     }
 
+    /// Adds a grant, replacing the one that has the same `id`.
     fn add_grant(&mut self, py: Python<'_>, grant: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.add_grant(json(py, "grant", grant)?).map_err(|e| fail(py, e))
     }
 
+    /// Removes the grant with this `id`; returns whether there was one.
     fn remove_grant(&mut self, py: Python<'_>, id: &Bound<'_, PyAny>) -> PyResult<bool> {
         self.inner.remove_grant(&text(py, "id", id)?).map_err(|e| fail(py, e))
     }
 
+    /// A copy of the grants, as JSON objects.
     fn grants<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         out(py, &self.inner.grants())
     }
 
+    /// The number of grants (also `len(context)`).
     #[getter]
     fn size(&self) -> usize {
         self.inner.grant_count()
@@ -281,20 +311,30 @@ impl PyContext {
         self.inner.grant_count()
     }
 
+    /// Adds a relation tuple; returns `False` when it was already there.
+    ///
+    /// Once a tuple has been added, decisions evaluate relations against the tuples of the context.
     fn add_tuple(&mut self, py: Python<'_>, tuple: &Bound<'_, PyAny>) -> PyResult<bool> {
         self.inner.add_tuple(json(py, "tuple", tuple)?).map_err(|e| fail(py, e))
     }
 
+    /// Removes a relation tuple; returns whether it was there.
     fn remove_tuple(&mut self, py: Python<'_>, tuple: &Bound<'_, PyAny>) -> PyResult<bool> {
         self.inner
             .remove_tuple(json(py, "tuple", tuple)?)
             .map_err(|e| fail(py, e))
     }
 
+    /// Replaces the environment, the attributes that conditions read (`{"ip": "10.0.0.1"}`).
     fn set_env(&mut self, py: Python<'_>, env: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.set_env(json(py, "env", env)?).map_err(|e| fail(py, e))
     }
 
+    /// Replaces the grants with those of a capability set the server sent, and returns its subject.
+    ///
+    /// This is the client side of `Engine.capabilities`: the grants arrive already narrowed to one
+    /// subject and one scope, so the decisions made here shape an interface and never replace the
+    /// server's own.
     fn load_capabilities<'py>(
         &mut self,
         py: Python<'py>,
@@ -307,12 +347,21 @@ impl PyContext {
         out(py, &subject)
     }
 
+    /// Sets the instant, in milliseconds UTC, that validity windows and queries are judged at.
+    ///
+    /// `None` clears it, and then a grant with a validity window fails closed. A value that is not a
+    /// non-negative integer (a negative, a float, text, `nan`) raises `StrigError` (`INVALID_ARGUMENT`)
+    /// and the instant stays as it was.
     #[pyo3(signature = (now=None))]
     fn set_now(&mut self, py: Python<'_>, now: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         let value = optional(py, "now", now)?.unwrap_or(Value::Null);
         self.inner.set_now(value).map_err(|e| fail(py, e))
     }
 
+    /// Sets the ceilings of the reverse queries: `{"maxParties": int, "maxDecisions": int}`.
+    ///
+    /// A key that is left out keeps its default and `None` restores both defaults. An unknown key raises
+    /// `StrigError` (`INVALID_INPUT`).
     #[pyo3(signature = (limits=None))]
     fn set_limits(&mut self, py: Python<'_>, limits: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         let value = optional(py, "limits", limits)?.unwrap_or(Value::Null);
@@ -385,6 +434,37 @@ fn hooks_of(
     Ok(host)
 }
 
+/// The decision engine: a catalog, its roles, relations and strategy, and the hooks that run in Python.
+///
+/// `spec` is the JSON spec of the other bindings (`{"catalog": {...}, ...}`), with camelCase fields.
+/// The engine holds no grants: each call receives a `Context`. A spec that cannot be read raises
+/// `StrigError` (`INVALID_INPUT`). A failed call raises `StrigError` with a stable `code` and is never
+/// an allow: `check` answers `True` only when a grant applies and nothing denies.
+///
+/// The keyword arguments are the hooks. `conditions` maps the `func` name of a `call` condition to a
+/// function of the argument list that returns a bool. `overrides` is a list of `{"name", "except",
+/// "evaluate"}` rules. `invariants` maps a custom invariant name to a function of the proposal.
+/// `audit_sink`, `audit_redact` and `on_audit_drop` receive audit records as dicts, and `audit_policy`
+/// is the `AuditPolicy` dict. `policy_version` labels every decision as `policyVersion`, and
+/// `policy_hash=True` stamps it with the canonical hash of `spec` as `policyHash`. An exception in a
+/// hook never escapes: a condition that raises does not match (a deny grant still applies), an override
+/// that raises answers `denied`, an invariant that raises is violated, and a sink that raises applies
+/// the failure mode of the audit. Hooks run on the calling
+/// thread, and a call made to the engine from inside one raises `REENTRANT_CALL`.
+///
+/// Methods that decide or list take an optional trailing `now`, the instant in milliseconds UTC for
+/// that call. It wins over the instant of the `Context`, and the system clock is never used for it:
+/// with neither, a grant with a validity window fails closed. The governance methods (`apply`,
+/// `propose`, `elevate` and the rest) read the system clock.
+///
+/// Example:
+///     >>> import strig
+///     >>> engine = strig.Engine({"catalog": {
+///     ...     "targetKinds": ["project"], "broadTargets": ["org"],
+///     ...     "permissions": [{"key": "project.view", "targets": ["project"]},
+///     ...                     {"key": "project.edit", "targets": ["project"]}]}})
+///     >>> engine.catalog()["permissions"][0]["key"]
+///     'project.view'
 #[pyclass(name = "Engine", module = "strig._native")]
 struct PyEngine {
     inner: EngineHandle,
@@ -429,6 +509,10 @@ impl PyEngine {
         Ok(Self { inner })
     }
 
+    /// The decision for a request: its `effect` (`"allow"` or `"deny"`) and the `reason`.
+    ///
+    /// A request is `{"subject", "permission", "resource"}`; build the resource with `scope_from_string`.
+    /// No applicable grant is a deny, and so is a condition or relation that cannot be evaluated. `now` is the instant of this call in milliseconds UTC; it wins over the instant of the context. With neither, a grant with a validity window fails closed.
     #[pyo3(signature = (context, request, now=None))]
     fn decide<'py>(
         &self,
@@ -444,6 +528,26 @@ impl PyEngine {
         out(py, &decision)
     }
 
+    /// Whether the request is allowed.
+    ///
+    /// The answer is `True` only for an allow. A deny, and anything that cannot be decided, is `False`;
+    /// a request that cannot be read raises `StrigError` and is never an allow. `now` is the instant of this call in milliseconds UTC; it wins over the instant of the context. With neither, a grant with a validity window fails closed.
+    ///
+    /// Example:
+    ///     >>> import strig
+    ///     >>> engine = strig.Engine({"catalog": {
+    ///     ...     "targetKinds": ["project"], "broadTargets": ["org"],
+    ///     ...     "permissions": [{"key": "project.view", "targets": ["project"]},
+    ///     ...                     {"key": "project.edit", "targets": ["project"]}]}})
+    ///     >>> ctx = strig.Context([{"id": "g1", "subject": {"kind": "role", "id": "member"},
+    ///     ...                       "permission": "project.view", "target": {"kind": "project"},
+    ///     ...                       "effect": "allow"}])
+    ///     >>> ana = {"kind": "user", "id": "ana", "roles": [{"role": "member"}]}
+    ///     >>> project = strig.scope_from_string("project:p1/org:acme")
+    ///     >>> engine.check(ctx, {"subject": ana, "permission": "project.view", "resource": project})
+    ///     True
+    ///     >>> engine.check(ctx, {"subject": ana, "permission": "project.edit", "resource": project})
+    ///     False
     #[pyo3(signature = (context, request, now=None))]
     fn check(
         &self,
@@ -457,6 +561,9 @@ impl PyEngine {
             .map_err(|e| fail(py, e))
     }
 
+    /// The decision with its trace: the overrides, the outcome of each grant and the tree of conditions.
+    ///
+    /// The `decision` key holds what `decide` returns. `now` is the instant of this call in milliseconds UTC; it wins over the instant of the context. With neither, a grant with a validity window fails closed.
     #[pyo3(signature = (context, request, now=None))]
     fn explain<'py>(
         &self,
@@ -472,7 +579,12 @@ impl PyEngine {
         out(py, &explanation)
     }
 
-    /// For a denied request, the verified changes that would allow it; `None` when it is allowed.
+    /// The changes that would turn a denial into an allow, or `None` when the request is already allowed.
+    ///
+    /// Returns `{"remedies": [...]}`, smallest and most specific first. Each remedy is verified by
+    /// deciding again on a copy of the context, so none is a guess. `options` bounds the search:
+    /// `maxDecisions` caps the verifications and `maxRemedies` the remedies returned (16 by default).
+    /// `now` is the instant of this call in milliseconds UTC; it wins over the instant of the context. With neither, a grant with a validity window fails closed.
     #[pyo3(signature = (context, request, now=None, options=None))]
     fn why_not<'py>(
         &self,
@@ -494,6 +606,9 @@ impl PyEngine {
         out(py, &remedies)
     }
 
+    /// `check` for every request, against one context and one instant: one bool per request, in order.
+    ///
+    /// A request that cannot be read raises `StrigError` and none is decided.
     #[pyo3(signature = (context, requests, now=None))]
     fn check_many(
         &self,
@@ -507,6 +622,7 @@ impl PyEngine {
             .map_err(|e| fail(py, e))
     }
 
+    /// `explain` for every request, against one context and one instant, in order.
     #[pyo3(signature = (context, requests, now=None))]
     fn explain_many<'py>(
         &self,
@@ -522,6 +638,10 @@ impl PyEngine {
         out(py, &all)
     }
 
+    /// The grants that may hold for `subject` within `scope`, in one call, to send to a client.
+    ///
+    /// The result is the capability set that `Context.load_capabilities` reads. It lets an interface
+    /// show or hide controls; the server still decides every operation. `now` is the instant of this call in milliseconds UTC; it wins over the instant of the context. With neither, a grant with a validity window fails closed.
     #[pyo3(signature = (context, subject, scope, now=None))]
     fn capabilities<'py>(
         &self,
@@ -543,16 +663,24 @@ impl PyEngine {
         out(py, &set)
     }
 
+    /// Checks a grant against the catalog; returns `None`, or raises `StrigError` when it is invalid.
     fn validate_grant(&self, py: Python<'_>, grant: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner
             .validate_grant(json(py, "grant", grant)?)
             .map_err(|e| fail(py, e))
     }
 
+    /// The catalog of the spec as JSON.
     fn catalog<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         out(py, &self.inner.catalog())
     }
 
+    /// Applies a change to grants through the governance rules and audits the outcome.
+    ///
+    /// `input` carries the `mutation`, the actor and the grants to change. The change is applied only
+    /// if every invariant passes; a refusal comes back in the result with its reason, and a change whose
+    /// audit record cannot be written is refused unless the fail mode is `open`. The engine does not
+    /// store grants: take the new set from the result. The system clock supplies the instant.
     fn apply<'py>(&self, py: Python<'py>, input: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -561,6 +689,7 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// What a change would do to access, before it is applied: who gains, who loses, what cannot be settled.
     fn impact<'py>(&self, py: Python<'py>, input: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -569,6 +698,7 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// The impact of a pending request as it was proposed and as it would be now, for the approver.
     fn review_impact<'py>(&self, py: Python<'py>, input: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -577,6 +707,9 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// Applies the change at once, or returns it as a pending request when its kind needs approval.
+    ///
+    /// Nothing is stored; keep the returned request.
     fn propose<'py>(&self, py: Python<'py>, input: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -585,6 +718,10 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// Approves or refuses a pending request.
+    ///
+    /// The author of a request never decides their own, and an approval judges the change again over
+    /// the current grants.
     fn resolve<'py>(&self, py: Python<'py>, input: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -593,6 +730,9 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// Requests, approves, refuses, revokes or reviews a temporary elevation, break-glass included.
+    ///
+    /// Nothing is stored; keep the returned state.
     fn elevate<'py>(&self, py: Python<'py>, input: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -601,6 +741,7 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// Opens, decides, closes or reports an access recertification campaign. Nothing is stored.
     fn recertify<'py>(&self, py: Python<'py>, input: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -609,6 +750,7 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// Closes the pending requests whose expiry has come and returns them.
     fn expire<'py>(&self, py: Python<'py>, input: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -617,6 +759,7 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// Tries now to write the audit records waiting in the retry queue; returns the counters of the queue.
     fn flush_audit<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let stats = self
             .inner
@@ -625,10 +768,12 @@ impl PyEngine {
         out(py, &stats)
     }
 
+    /// The counters of the audit retry queue: `pending`, `writtenLate`, `dropped`, `failures` and `nextRetryAt`.
     fn audit_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         out(py, &self.inner.audit_stats())
     }
 
+    /// The changes of a template as plain data, with no link to the template; nothing is applied.
     fn materialize<'py>(&self, py: Python<'py>, input: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -637,6 +782,7 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// Materializes a template and applies its changes through the governance, in `depends_on` order.
     fn apply_template<'py>(&self, py: Python<'py>, input: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let result = self
             .inner
@@ -645,6 +791,12 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// The filter of the resources of one `kind` that `subject` holds `permission` on.
+    ///
+    /// The result has the filter (`expr`, `shape`), whether it is `exact`, what stayed `residual` and
+    /// the `warnings`. With `options["resources"]`, `ids` holds the allowed ids among them; without,
+    /// it is `None`. `options["layout"]` names the path steps from `kind` to the widest.
+    /// `now` is the instant of this call in milliseconds UTC; it wins over the instant of the context. With neither, a grant with a validity window fails closed.
     #[pyo3(signature = (context, subject, permission, kind, options=None, now=None))]
     fn list<'py>(
         &self,
@@ -670,6 +822,12 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// The parties that an allow grant of `permission`, or of a permission that implies it, names, anywhere.
+    ///
+    /// Each party is `{"type", "id"}` (a role, a user, a principal). Without a resource nothing is
+    /// evaluated, so a deny, an override or a condition can still keep a party out of a given resource;
+    /// `who_can_on` settles that. `options["contextualTuples"]`
+    /// adds relation tuples for this call. `now` is the instant of this call in milliseconds UTC; it wins over the instant of the context. With neither, a grant with a validity window fails closed.
     #[pyo3(signature = (context, permission, now=None, options=None))]
     fn who_can<'py>(
         &self,
@@ -691,6 +849,9 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// Who holds `permission` on `resource`, and how.
+    ///
+    /// `options["contextualTuples"]` adds relation tuples for this call. `now` is the instant of this call in milliseconds UTC; it wins over the instant of the context. With neither, a grant with a validity window fails closed.
     #[pyo3(signature = (context, permission, resource, now=None, options=None))]
     fn who_can_on<'py>(
         &self,
@@ -714,6 +875,9 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// What each party can do on `resource`: a list of `{"subject": ..., "permissions": [...]}`.
+    ///
+    /// `options["contextualTuples"]` adds relation tuples for this call. `now` is the instant of this call in milliseconds UTC; it wins over the instant of the context. With neither, a grant with a validity window fails closed.
     #[pyo3(signature = (context, resource, now=None, options=None))]
     fn access_of<'py>(
         &self,
@@ -735,6 +899,10 @@ impl PyEngine {
         out(py, &result)
     }
 
+    /// The decision for a named party, `subject_ref`, on `resource`.
+    ///
+    /// `subjects` are the full subjects the caller knows; a `subject_ref` that is not among them raises
+    /// `StrigError` (`UNKNOWN_SUBJECT`). `now` is the instant of this call in milliseconds UTC; it wins over the instant of the context. With neither, a grant with a validity window fails closed.
     #[pyo3(signature = (context, subject_ref, permission, resource, subjects, now=None, options=None))]
     fn check_for<'py>(
         &self,
@@ -763,6 +931,21 @@ impl PyEngine {
     }
 }
 
+/// In-memory exclusive ownership of resources, with priority and preemption.
+///
+/// A holder takes a lease on a resource for a time. `acquire` and `renew` check the permissions
+/// (`hold`, and `preempt` to take a lease from a lower priority) at the `now` of the call; `release`
+/// checks nothing, since giving a resource up is always safe, so `holder` must come from the server's
+/// own identity, never from a client. Revoking a grant does not drop a lease that exists; it stops its
+/// renewal. `options` is `{"maxTtlMs": int, "permissions": {"hold": str, "preempt": str}}`. The
+/// leases live in this process only. `now` is in milliseconds UTC; a bad one raises `StrigError`
+/// (`INVALID_ARGUMENT`), and the system clock is used only when it is omitted.
+///
+/// Example:
+///     >>> import strig
+///     >>> lock = strig.Exclusive({"maxTtlMs": 60_000})
+///     >>> lock.holder({"kind": "doc", "id": "d1"}, now=1_760_000_000_000) is None
+///     True
 #[pyclass(name = "Exclusive", module = "strig._native")]
 struct PyExclusive {
     inner: ExclusiveHandle,
@@ -777,10 +960,16 @@ impl PyExclusive {
         Ok(Self { inner })
     }
 
+    /// Checks that the catalog of `engine` declares both permissions; raises `EXCLUSIVE_UNKNOWN_PERMISSION` otherwise.
     fn validate(&self, py: Python<'_>, engine: &PyEngine) -> PyResult<()> {
         self.inner.validate(&engine.inner).map_err(|e| fail(py, e))
     }
 
+    /// Takes the lease of `resource` for `subject`, or says why not.
+    ///
+    /// `terms` is `{"priority": int, "ttlMs": int}`. The outcome is `"granted"`, `"preempted"` (with the
+    /// `previous` lease, to warn its holder) or `"busy"` (with the current `holder`). A subject without
+    /// the hold permission at `now` raises `StrigError` (`EXCLUSIVE_DENIED`).
     #[pyo3(signature = (engine, context, subject, resource, terms, now=None))]
     fn acquire<'py>(
         &mut self,
@@ -807,6 +996,7 @@ impl PyExclusive {
         out(py, &result)
     }
 
+    /// The lease on `resource` at `now`, or `None` when it is free or has expired.
     #[pyo3(signature = (resource, now=None))]
     fn holder<'py>(
         &self,
@@ -821,6 +1011,7 @@ impl PyExclusive {
         out(py, &result)
     }
 
+    /// Gives the lease back and returns it. `holder` is the `{"kind", "id"}` of whoever holds it.
     #[pyo3(signature = (resource, holder, now=None))]
     fn release<'py>(
         &mut self,
@@ -840,6 +1031,9 @@ impl PyExclusive {
         out(py, &result)
     }
 
+    /// Extends the lease of `subject` to `now + ttl_ms`, keeping its priority.
+    ///
+    /// Raises `StrigError` (`EXCLUSIVE_DENIED`) when the hold permission no longer holds at `now`.
     #[pyo3(signature = (engine, context, subject, resource, ttl_ms, now=None))]
     fn renew<'py>(
         &mut self,
@@ -867,6 +1061,7 @@ impl PyExclusive {
         out(py, &result)
     }
 
+    /// Removes the leases that ran out at `now` and returns them.
     #[pyo3(signature = (now=None))]
     fn expire<'py>(&mut self, py: Python<'py>, now: Option<&Bound<'_, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
         let result = self.inner.expire(instant(py, now)?).map_err(|e| fail(py, e))?;
@@ -874,11 +1069,22 @@ impl PyExclusive {
     }
 }
 
+/// Estimated bytes of `records` audit records at `level`.
+///
+/// `level` is `"minimal"`, `"standard"`, `"detailed"` or `"forensic"`. A fractional `records` rounds
+/// down and a negative counts as 0; a `level` that does not exist raises `StrigError`.
 #[pyfunction]
 fn audit_estimate(py: Python<'_>, level: &Bound<'_, PyAny>, records: &Bound<'_, PyAny>) -> PyResult<f64> {
     strig_node::audit_estimate(json(py, "level", level)?, json(py, "records", records)?).map_err(|e| fail(py, e))
 }
 
+/// Checks `forensic` audit records, in the order they were written, against anchors known from outside.
+///
+/// `anchors` is `{"start": hash, "head": hash}`: `start` is the hash the first record continues,
+/// `head` the published head the last record must carry; leave out what you do not have. It never
+/// raises for a bad chain. It returns `{"ok": True, "head": ...}`, or `{"ok": False, "code": ...,
+/// "index": ..., "message": ...}` with `code` one of `TAMPERED`, `BROKEN`, `UNCHAINED`,
+/// `ANCHOR_MISMATCH` and `HEAD_MISMATCH`. Records of the wrong shape raise `StrigError`.
 #[pyfunction]
 #[pyo3(signature = (records, anchors=None))]
 fn verify_audit_chain<'py>(
@@ -904,6 +1110,7 @@ fn envelope<'py, T: Into<Value>>(
     out(py, &strig_node::dsl::envelope(result))
 }
 
+/// Compiles policy text to the canonical policy document. Returns the `{"ok", "value"}` envelope that `strig.dsl` opens; prefer the `strig.dsl` function, which raises `DslError`. `options` is `{"file": name}`, the name used in diagnostics.
 #[pyfunction]
 #[pyo3(signature = (text, options=None))]
 fn dsl_compile<'py>(
@@ -920,6 +1127,7 @@ fn dsl_compile<'py>(
     )
 }
 
+/// Writes a policy document as text in `language` (`"blocks"`, `"rules"` or `"actors"`). Returns the `{"ok", "value"}` envelope that `strig.dsl` opens; prefer the `strig.dsl` function, which raises `DslError`.
 #[pyfunction]
 fn dsl_print<'py>(
     py: Python<'py>,
@@ -932,6 +1140,7 @@ fn dsl_print<'py>(
     )
 }
 
+/// Reads text in whatever syntax it declares and writes it in `language`. Returns the `{"ok", "value"}` envelope that `strig.dsl` opens; prefer the `strig.dsl` function, which raises `DslError`.
 #[pyfunction]
 fn dsl_convert<'py>(
     py: Python<'py>,
@@ -944,6 +1153,7 @@ fn dsl_convert<'py>(
     )
 }
 
+/// Rewrites policy text in the canonical layout of its syntax, comments kept. Returns the `{"ok", "value"}` envelope that `strig.dsl` opens; prefer the `strig.dsl` function, which raises `DslError`.
 #[pyfunction]
 #[pyo3(signature = (text, options=None))]
 fn dsl_format<'py>(
@@ -960,6 +1170,7 @@ fn dsl_format<'py>(
     )
 }
 
+/// Whether policy text is already in the canonical layout. Returns the `{"ok", "value"}` envelope that `strig.dsl` opens; prefer the `strig.dsl` function, which raises `DslError`.
 #[pyfunction]
 #[pyo3(signature = (text, options=None))]
 fn dsl_is_formatted<'py>(
@@ -976,16 +1187,19 @@ fn dsl_is_formatted<'py>(
     )
 }
 
+/// Merges sources (`{"path", "text"}`), each in its own syntax, into one policy. Returns the `{"ok", "value"}` envelope that `strig.dsl` opens; prefer the `strig.dsl` function, which raises `DslError`.
 #[pyfunction]
 fn dsl_load_project<'py>(py: Python<'py>, sources: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     envelope(py, (|| strig_node::dsl::load_project(&dsl_arg(sources)?))())
 }
 
+/// Reads every `.strig` file of a directory as a project. Returns the `{"ok", "value"}` envelope that `strig.dsl` opens; prefer the `strig.dsl` function, which raises `DslError`. A `.strig` that is a link is refused with `DSL_IO`.
 #[pyfunction]
 fn dsl_load_project_dir<'py>(py: Python<'py>, dir: &Bound<'_, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     envelope(py, (|| strig_node::dsl::load_project_dir(&dsl_arg(dir)?))())
 }
 
+/// Runs test files against a policy, without IO. Returns the `{"ok", "value"}` envelope that `strig.dsl` opens; prefer the `strig.dsl` function, which raises `DslError`.
 #[pyfunction]
 fn dsl_run_tests<'py>(
     py: Python<'py>,

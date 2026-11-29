@@ -20,6 +20,7 @@ import type { ApplyInput, ApplyResult, Campaign, Grant, PendingRequest, ResolveR
 /** The only file version this store reads and writes. */
 export const STORE_VERSION = 1;
 
+/** Why `JsonFileStore` refused or failed a call. */
 export type StoreErrorCode =
   /** The file does not exist and `createIfMissing` is off. */
   | 'STORE_NOT_FOUND'
@@ -32,9 +33,12 @@ export type StoreErrorCode =
   /** The change was refused before touching the file (an unknown grant id, a duplicate id). */
   | 'STORE_INVALID';
 
+/** Thrown by `JsonFileStore` when the file or a change cannot be accepted. */
 export class JsonStoreError extends Error {
+  /** The reason; match on it, not on the message. */
   readonly code: StoreErrorCode;
 
+  /** Builds the error with `code`; `options.cause` keeps the underlying error. */
   constructor(code: StoreErrorCode, message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = 'JsonStoreError';
@@ -44,8 +48,11 @@ export class JsonStoreError extends Error {
 
 /** What the file holds. `roles` maps a subject id to the role assignments it carries. */
 export interface StoreData {
+  /** The file format version; always {@link STORE_VERSION}. */
   version: number;
+  /** Every grant, with unique ids. */
   grants: Grant[];
+  /** The role assignments by subject id; a subject with none has no entry. */
   roles: Record<string, RoleAssignment[]>;
   /** Requests of the approval flow (`@the-hades-organization/strig/approvals`). Absent in a file that never held one; the version stays 1. */
   pending?: PendingRequest[];
@@ -53,7 +60,9 @@ export interface StoreData {
   recert?: Campaign[];
 }
 
+/** Options of {@link JsonFileStore}. */
 export interface JsonFileStoreOptions {
+  /** The file. It is resolved to an absolute path; the lock file is `<path>.lock`. */
   path: string;
   /** Create the file with no grants and no roles when it does not exist. Off by default: a missing file is `STORE_NOT_FOUND`. */
   createIfMissing?: boolean;
@@ -65,10 +74,12 @@ export interface JsonFileStoreOptions {
   beforeRename?: () => void | Promise<void>;
 }
 
+/** What `apply` takes: an `ApplyInput` without `current`, because the store supplies the grants it holds. */
 export type ApplyMutation = Omit<ApplyInput, 'current'>;
 
 /** The `apply` of the engine; the store only needs this one method. */
 export interface Governance {
+  /** Judges a change over `input.current` and returns the grants to keep; a refusal changes nothing. */
   apply(input: ApplyInput): ApplyResult;
 }
 
@@ -164,7 +175,26 @@ function applyRoleDelta(data: StoreData, delta: RoleDelta): void {
   else data.roles[id] = next;
 }
 
+/**
+ * Grants, role assignments and approval state in one JSON file, for systems with neither Postgres nor Redis.
+ *
+ * Reads come from a snapshot taken by `load()` and refreshed after every write of this store, every `reload()` and,
+ * with `watch()`, every outside change. Writes re-read the file under the lock, so two processes never overwrite each
+ * other. A missing, corrupt or unknown-version file throws `JsonStoreError`; the store never starts empty on its own.
+ * Reading before `load()` throws.
+ *
+ * @example
+ * ```ts
+ * import { openJsonStore } from '@the-hades-organization/strig/store';
+ *
+ * const store = await openJsonStore({ path: './grants.json', createIfMissing: true });
+ * await store.addGrant({ id: 'g1', subject: { kind: 'role', id: 'member' }, permission: 'project.view', target: { kind: 'project' }, effect: 'allow' });
+ * await store.assignRole('ana', { role: 'member' });
+ * const ctx = new Context({ grants: store.grants() });
+ * ```
+ */
 export class JsonFileStore {
+  /** The absolute path of the file. */
   readonly path: string;
   private readonly lockPath: string;
   private readonly options: Required<Pick<JsonFileStoreOptions, 'lockStaleMs' | 'lockTimeoutMs'>> & JsonFileStoreOptions;
@@ -178,6 +208,7 @@ export class JsonFileStore {
   private watcher: FSWatcher | undefined;
   private debounce: ReturnType<typeof setTimeout> | undefined;
 
+  /** Prepares the store; it reads nothing until `load()`. */
   constructor(options: JsonFileStoreOptions) {
     this.path = resolve(options.path);
     this.lockPath = `${this.path}.lock`;
@@ -223,6 +254,7 @@ export class JsonFileStore {
     return () => this.unwatch();
   }
 
+  /** Stops watching the file. Does nothing when `watch()` is not active. */
   unwatch(): void {
     clearTimeout(this.debounce);
     this.watcher?.close();
@@ -241,6 +273,7 @@ export class JsonFileStore {
     return () => this.errorListeners.delete(listener);
   }
 
+  /** A copy of the grants in the snapshot. Throws before `load()`. */
   grants(): Grant[] {
     return structuredClone(this.loaded().grants);
   }
@@ -248,6 +281,7 @@ export class JsonFileStore {
   /** The `loadGrants` of `engineProvider`: `engineProvider({ engine, Context, loadGrants: store.loadGrants })`. Every grant; filtering is the engine's job. */
   loadGrants = (): Grant[] => this.grants();
 
+  /** A copy of the assignments held by `subjectId`; an empty list when it has none. */
   rolesOf(subjectId: string): RoleAssignment[] {
     return structuredClone(this.loaded().roles[subjectId] ?? []);
   }
@@ -260,10 +294,12 @@ export class JsonFileStore {
     return roles.length === 0 ? base : { ...base, roles };
   }
 
+  /** A copy of everything in the snapshot. */
   snapshot(): StoreData {
     return structuredClone(this.loaded());
   }
 
+  /** Adds the grant. Throws `STORE_INVALID` when its id exists. */
   async addGrant(grant: Grant): Promise<void> {
     await this.mutate((data) => {
       if (data.grants.some((g) => g.id === grant.id)) throw new JsonStoreError('STORE_INVALID', `grant "${grant.id}" already exists`);
@@ -271,6 +307,7 @@ export class JsonFileStore {
     });
   }
 
+  /** Replaces the grant with the same id. Throws `STORE_INVALID` when there is none. */
   async updateGrant(grant: Grant): Promise<void> {
     await this.mutate((data) => {
       const at = data.grants.findIndex((g) => g.id === grant.id);

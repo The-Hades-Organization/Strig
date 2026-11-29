@@ -5,23 +5,30 @@ import { METHODS } from 'node:http';
 import { compileRoutes } from './route-table.js';
 import type { RouteRule } from './route-table.js';
 
+/** A route of the app as the framework registered it. */
 export interface RouteInfo {
   /** Upper case; `'*'` for a route registered for every method. */
   method: string;
+  /** The path pattern as registered, with its `:param` and `*` parts (`/documents/:id`). */
   path: string;
 }
 
+/** The outcome of comparing the routes of an app with a route table. */
 export interface RouteAudit<Req = any> {
   /** Routes no rule covers: they answer 403. */
   uncovered: RouteInfo[];
   /** Rules that decide no route: a typo, a removed route, or a rule hidden behind an earlier one. */
   unusedRules: RouteRule<Req>[];
+  /** `true` when `uncovered` and `unusedRules` are both empty. */
   ok: boolean;
 }
 
+/** Thrown by `assertRoutesCovered`; the message lists the routes with no rule and the rules with no route. */
 export class RouteTableAuditError extends Error {
+  /** The full audit the error reports. */
   readonly audit: RouteAudit;
 
+  /** Builds the error and its message from `audit`. */
   constructor(audit: RouteAudit) {
     const rules = audit.unusedRules.map((r) => `${[r.method].flat().join('|')} ${r.path}`);
     super(
@@ -46,6 +53,13 @@ function sample(path: string): string {
   return `/${concrete.join('/')}`;
 }
 
+/**
+ * Compares the routes of an app with a route table and returns what does not match, without throwing.
+ *
+ * Each route is matched, with a concrete sample path, by the first rule that would decide it. A route no rule matches
+ * is in `uncovered` (a request to it is refused with 403); a rule that no route reaches is in `unusedRules`, which
+ * includes a rule hidden behind an earlier one. `caseSensitive` is passed to the matcher as in the table's own options.
+ */
 export function auditRoutes<Req = any>(routes: readonly RouteInfo[], table: readonly RouteRule<Req>[], options: { caseSensitive?: boolean } = {}): RouteAudit<Req> {
   const compiled = compileRoutes(table);
   const used = new Set<RouteRule<Req>>();
@@ -59,7 +73,22 @@ export function auditRoutes<Req = any>(routes: readonly RouteInfo[], table: read
   return { uncovered, unusedRules, ok: uncovered.length === 0 && unusedRules.length === 0 };
 }
 
-/** Throws `RouteTableAuditError` (with the full `audit`) unless every route has a rule and every rule has a route. Pass `caseSensitive: false` for an Express app, so the check compares the way its requests are matched. */
+/**
+ * Throws `RouteTableAuditError` (with the full `audit`) unless every route has a rule and every rule has a route.
+ * Pass `caseSensitive: false` for an Express app, so the check compares the way its requests are matched.
+ *
+ * @example
+ * ```ts
+ * import { assertRoutesCovered, expressRoutes } from '@the-hades-organization/strig/testing';
+ *
+ * const table = [
+ *   { method: 'GET', path: '/health', public: true },
+ *   { method: 'GET', path: '/documents/:id', permission: 'document.view', resource: (_req, params) => scopeFromString(`document:${params.id}`) },
+ * ];
+ * // in the host's test suite, after every route is registered
+ * assertRoutesCovered(expressRoutes(app), table, { caseSensitive: false });
+ * ```
+ */
 export function assertRoutesCovered<Req = any>(routes: readonly RouteInfo[], table: readonly RouteRule<Req>[], options: { caseSensitive?: boolean } = {}): void {
   const audit = auditRoutes(routes, table, options);
   if (!audit.ok) throw new RouteTableAuditError(audit);

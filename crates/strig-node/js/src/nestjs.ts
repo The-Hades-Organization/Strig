@@ -32,6 +32,7 @@ const reflect = Reflect as unknown as { getMetadata(key: string, target: object)
 let nest: NestCommon | undefined;
 const peer = (): NestCommon => (nest ??= requirePeer('@nestjs/common', 'nestjs'));
 
+/** Metadata key under which `@Can` stores its declaration. */
 export const STRIG_CAN: string = 'strig:can';
 
 /**
@@ -44,21 +45,38 @@ export function Can(permission: string, resolver?: (request: any) => Resource): 
 }
 
 /**
- * `@UseGuards(new StrigGuard(options))`. The options are those of the express integration without `permission`.
+ * Guard that checks the permission declared with `@Can` on the handler or the controller. The options are those of the Express integration without `permission`.
  * A guarded route with no `@Can` answers 500 (`errorStatus`, and `onError` is called): a missing declaration closes,
  * it never opens, so as a global guard (`APP_GUARD`) there is no way to leave one route public. Only HTTP contexts
  * are supported: GraphQL, WebSocket and RPC contexts answer 500.
+ *
+ * @example
+ * ```ts
+ * import { Controller, Put, UseGuards } from '@nestjs/common';
+ * import { scopeFromString } from '@the-hades-organization/strig';
+ * import { Can, StrigGuard } from '@the-hades-organization/strig/nestjs';
+ *
+ * @Controller('projects')
+ * @UseGuards(new StrigGuard({ subject: (req) => req.user, local: { engine, context } }))
+ * export class ProjectsController {
+ *   @Put(':id')
+ *   @Can('project.edit', (req) => scopeFromString(`project:${req.params.id}/org:acme`))
+ *   update() {}
+ * }
+ * ```
  */
 export class StrigGuard {
   private readonly options: AuthorizerOptions;
   private readonly decide: ReturnType<typeof createAuthorizer>;
 
+  /** Throws `MissingPeerError` when `@nestjs/common` is not installed. */
   constructor(options: AuthorizerOptions) {
     peer(); // fail at construction, not on the first request, when @nestjs/common is missing
     this.options = options;
     this.decide = createAuthorizer(options);
   }
 
+  /** `true` on an allow; otherwise throws an `HttpException` with the refusal's status and body. */
   async canActivate(context: ExecutionContextLike): Promise<boolean> {
     const { HttpException } = peer();
     const http = (context.getType?.() ?? 'http') === 'http';
@@ -94,6 +112,7 @@ export class StrigRouteGuard {
   private readonly byTable: ReturnType<typeof createRouteDecider>;
   private readonly byCan: ReturnType<typeof createAuthorizer>;
 
+  /** Throws `MissingPeerError` when `@nestjs/common` is not installed, and `TypeError` on an invalid table. */
   constructor(options: RouteTableOptions) {
     peer();
     this.options = options;
@@ -111,6 +130,7 @@ export class StrigRouteGuard {
     this.byCan = createAuthorizer(rest);
   }
 
+  /** `true` when the table allows and any `@Can` also allows; otherwise throws an `HttpException`. */
   async canActivate(context: ExecutionContextLike): Promise<boolean> {
     const { HttpException } = peer();
     if ((context.getType?.() ?? 'http') !== 'http') throw new HttpException(this.#refuse(context), this.options.errorStatus ?? 500);

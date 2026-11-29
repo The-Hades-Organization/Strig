@@ -43,4 +43,25 @@ export function toWhere<P extends string>(filter: ListFilter<P>, mapping: Kysely
   return compileFilter(filter, mapping, emitter);
 }
 
+/**
+ * The Kysely adapter: turns the result of `engine.list(...)` into a callback for `where(...)`.
+ *
+ * `where` holds for every allowed row and also for the rows `residual` leaves open. With a residue, `settled` holds
+ * only for rows that are allowed whatever the residue says. The translation throws `OrmFilterError` before the query
+ * is built when the mapping lacks a kind or attribute, so no query runs unfiltered.
+ *
+ * @example
+ * ```ts
+ * import { kysely } from '@the-hades-organization/strig/kysely';
+ *
+ * const listing = engine.list(ctx, subject, 'document.view', 'document', { layout: ['document', 'project', 'org'] });
+ * const { where } = kysely.toWhere(listing, {
+ *   kind: 'document',
+ *   id: 'document.id',
+ *   paths: { project: 'document.project_id', org: 'document.org_id' },
+ *   attrs: { owner: 'document.owner_id' },
+ * });
+ * const rows = await db.selectFrom('document').selectAll().where(where).execute();
+ * ```
+ */
 export const kysely: OrmAdapter<KyselyWhere, string> = { toWhere: (filter, mapping) => toWhere(filter, mapping) };

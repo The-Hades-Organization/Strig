@@ -39,7 +39,8 @@ func Compile(text string, file ...string) (map[string]any, error) {
 	return out, err
 }
 
-// Format returns text in the canonical layout.
+// Format returns policy-language text in the canonical layout. Text that does not parse fails
+// with DSL_PARSE.
 func Format(text string) (string, error) {
 	var out string
 	err := dsl("dsl.format", map[string]any{"text": text}, &out)

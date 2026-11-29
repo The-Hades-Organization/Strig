@@ -22,6 +22,27 @@ interface FastifyInstanceLike {
 /**
  * `preHandler` that lets the request continue only on an allow. A deny answers 403 (configurable), an unreachable or
  * failing decision service answers 503, an unidentified caller 401 and an extractor error 500.
+ *
+ * @example
+ * ```ts
+ * import Fastify from 'fastify';
+ * import { scopeFromString } from '@the-hades-organization/strig';
+ * import { authorize } from '@the-hades-organization/strig/fastify';
+ *
+ * const app = Fastify();
+ * app.put(
+ *   '/projects/:id',
+ *   {
+ *     preHandler: authorize({
+ *       subject: (req) => req.user, // set by your authentication hook
+ *       permission: 'project.edit',
+ *       resource: (req) => scopeFromString(`project:${(req.params as { id: string }).id}/org:acme`),
+ *       local: { engine, context },
+ *     }),
+ *   },
+ *   async () => ({ ok: true }),
+ * );
+ * ```
  */
 export function authorize<Req = any>(options: AuthorizerOptions<Req>): PreHandler<Req> {
   const decide = createAuthorizer(options);

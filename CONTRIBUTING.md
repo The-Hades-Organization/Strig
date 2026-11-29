@@ -60,6 +60,7 @@ Follow the [deprecation policy](docs/versioning.md#deprecation-policy): mark the
 - A change that can open access where it was closed before (a strategy, an override, condition evaluation) needs a test showing the deny case still denies.
 - A breaking change needs a line under **Breaking** in `CHANGELOG.md` and an entry in [docs/migration.md](docs/migration.md).
 - Update both READMEs (`README.md` and `README.pt-BR.md`) when you change something documented there, and add a line to `CHANGELOG.md` under `Unreleased`.
+- Every public item of a binding needs documentation: TSDoc, a docstring, a Go doc comment that starts with the name, or Javadoc. CI measures it per binding (`node scripts/doc-coverage.mjs` in `crates/strig-node/js`; `python3 scripts/doc-coverage.py python|go|java`) and fails below 90%.
 - Commit messages follow `<type>: <description>` (`feat`, `fix`, `refactor`, `test`, `docs`, `chore`).
 
 By contributing you agree that your contribution is licensed under the [MIT License](LICENSE).

@@ -17,11 +17,17 @@ export interface StrigStatus {
   readonly required: string | undefined;
 }
 
+/** Status before any connection: not connected, nothing required. */
 export const DISCONNECTED: StrigStatus = Object.freeze({ connected: false, resyncing: false, error: undefined, behind: false, required: undefined });
 
 // `release()` closes on the next tick, so a release followed at once by a retain (React StrictMode) keeps one stream.
 const CLOSE_DELAY_MS = 0;
 
+/**
+ * Connection status and reference-counted connect/close around one `PermissionClient`, with a snapshot and a
+ * subscription that fit `useSyncExternalStore` and Angular signals. `can` denies unless the stream is open and
+ * capabilities have arrived.
+ */
 export class ClientBridge<P extends string = string> {
   private status: StrigStatus = DISCONNECTED;
   private opened = false;
@@ -31,6 +37,7 @@ export class ClientBridge<P extends string = string> {
   private holders = 0;
   private closing?: ReturnType<typeof setTimeout>;
 
+  /** Listens to `client`'s events; it does not connect. Prefer `bridgeFor`, which shares one bridge per client. */
   constructor(readonly client: PermissionClient<P>) {
     client.on('open', () => {
       this.opened = true;
@@ -79,6 +86,7 @@ export class ClientBridge<P extends string = string> {
     return this.version;
   }
 
+  /** Calls `listener` after every change of status or decisions and returns the function that stops it. */
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => {
