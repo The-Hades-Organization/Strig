@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- `strig-mcp` 0.1.1 depends on `@the-hades-organization/strig` 1.0.2.
+- The release workflow no longer creates the `bindings/go/vX.Y.Z` tag: only admins can create release tags, so the maintainer pushes it with `vX.Y.Z`, and the job checks that it points at the release commit.
+
 ## [1.0.2] - 2026-11-29
 
 ### Fixed
