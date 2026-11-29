@@ -404,10 +404,4 @@ public final class Engine implements AutoCloseable {
     a.put("engine", handle);
     return wasm.invoke(op, a);
   }
-
-  private static Map<String, Object> args(String key, Object value) {
-    Map<String, Object> a = new HashMap<>();
-    a.put(key, value);
-    return a;
-  }
 }

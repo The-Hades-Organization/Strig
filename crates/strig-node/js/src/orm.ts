@@ -55,7 +55,11 @@ export interface ListFilter<P extends string = string> {
   expr: FilterExpr;
   /** The parts of the condition the database cannot settle; handed back unchanged. */
   residual: FilterResidual[];
-  /** Whether `expr` is the whole answer (the engine reports no approximation). The adapters do not read it. */
+  /**
+   * What `list` says about the filter (`true` when nothing is left for the application to check row by row). The
+   * adapters do not read it: they decide from `expr` and `residual`, so a filter with an empty `residual` and one
+   * with `exact: true` compile the same way.
+   */
   exact?: boolean;
 }
 

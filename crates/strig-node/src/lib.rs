@@ -24,7 +24,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::Value;
 use strig::ChainError;
-use strig::audit::{AuditLevel, AuditRecord, AuditStatus, FailMode, MemoryAuditLog, chain_head, verify_chain_anchored};
+use strig::audit::{
+    AuditLevel, AuditRecord, AuditStatus, FailMode, MemoryAuditLog, chain_head, record_hash, verify_chain_anchored,
+};
 use strig::{
     ApprovalError, ApprovalPolicy, ApprovalRule, Approvals, Attributes, Campaign, CampaignSpec, CapabilitySet, Context,
     Elevated, ElevationPolicy, ElevationRequest, ElevationRule, Elevations, Engine, EngineSpec, Governance, Grant,
@@ -240,8 +242,10 @@ impl ContextData {
 
     pub fn add_tuple(&mut self, tuple: Value) -> BindingResult<bool> {
         host::forbid_reentry()?;
+        // Validate first: a rejected tuple must leave the context as it was.
+        let tuple = parse("tuple", tuple)?;
         self.with_tuples = true;
-        Ok(self.tuples.insert(parse("tuple", tuple)?))
+        Ok(self.tuples.insert(tuple))
     }
 
     pub fn remove_tuple(&mut self, tuple: Value) -> BindingResult<bool> {
@@ -1899,11 +1903,116 @@ struct ChainAnchors {
     head: Option<String>,
 }
 
+/// Most distinct camelCase field names of one record that [`canonical_record`] tries both ways.
+const MAX_AMBIGUOUS_KEYS: usize = 10;
+
+fn snake_case(key: &str) -> String {
+    let mut out = String::with_capacity(key.len() + 4);
+    for c in key.chars() {
+        if c.is_uppercase() {
+            out.push('_');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The camelCase names in `value` that [`camel_keys`] could have produced from a snake_case one.
+fn camel_names(value: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| camel_names(item, out)),
+        Value::Object(map) => {
+            for (key, value) in map {
+                if OPAQUE_KEYS.contains(&key.as_str()) {
+                    continue;
+                }
+                if key.chars().any(char::is_uppercase) {
+                    out.insert(key.clone());
+                }
+                camel_names(value, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `value` with the field names in `names` written back in snake_case.
+fn snake_keys(value: Value, names: &std::collections::BTreeSet<&String>) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.into_iter().map(|v| snake_keys(v, names)).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| {
+                    if OPAQUE_KEYS.contains(&key.as_str()) {
+                        (key, value)
+                    } else if names.contains(&key) {
+                        (snake_case(&key), snake_keys(value, names))
+                    } else {
+                        (key, snake_keys(value, names))
+                    }
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// One record in its canonical form. `apply` returns its record with camelCase field names and the
+/// audit sink receives it in the canonical snake_case; both come here. The record is read as it is
+/// first; if its hash does not match, the camelCase names it holds are written back in snake_case
+/// in every combination until the hash matches. The hash is always computed over the canonical
+/// form, so nothing is accepted that the canonical record would not be: a record that matches
+/// no combination is returned with every name converted, and fails the chain check.
+fn canonical_record(value: Value) -> BindingResult<AuditRecord> {
+    let record: AuditRecord = parse("records", value.clone())?;
+    let Some(hash) = record.hash.as_deref() else {
+        return Ok(record);
+    };
+    if record_hash(&record).ok().as_deref() == Some(hash) {
+        return Ok(record);
+    }
+    let mut names = std::collections::BTreeSet::new();
+    camel_names(&value, &mut names);
+    let names: Vec<String> = names.into_iter().collect();
+    if names.is_empty() || names.len() > MAX_AMBIGUOUS_KEYS {
+        return Ok(record);
+    }
+    // Every name converted comes first: it is what `camel_keys` does to the canonical record, and
+    // it is also the reading kept for the error when nothing matches, so an edited record is
+    // reported as edited and not as a broken link.
+    let mut fallback = None;
+    for mask in (0..1_u32 << names.len()).rev() {
+        let chosen: std::collections::BTreeSet<&String> = names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| mask >> i & 1 == 1)
+            .map(|(_, name)| name)
+            .collect();
+        if let Ok(candidate) = parse::<AuditRecord>("records", snake_keys(value.clone(), &chosen)) {
+            if record_hash(&candidate).ok().as_deref() == Some(hash) {
+                return Ok(candidate);
+            }
+            fallback.get_or_insert(candidate);
+        }
+    }
+    Ok(fallback.unwrap_or(record))
+}
+
 /// Verifies a sequence of `forensic` records in the order they were written, against the
-/// anchors known from outside. Returns `{ ok: true, head }` or `{ ok: false, code, index?, message }`
+/// anchors known from outside. A record may come in the canonical form the audit sink receives
+/// (snake_case field names) or as `apply` returns it (camelCase); the hash is checked over the
+/// canonical form either way. Returns `{ ok: true, head }` or `{ ok: false, code, index?, message }`
 /// with `code` in `TAMPERED`, `BROKEN`, `UNCHAINED`, `ANCHOR_MISMATCH` and `HEAD_MISMATCH`.
 pub fn verify_audit_chain(records: Value, anchors: Option<Value>) -> BindingResult<Value> {
-    let records: Vec<AuditRecord> = parse("records", records)?;
+    let Value::Array(items) = records else {
+        return Err(BindingError::invalid_input("records", "expected an array"));
+    };
+    let records = items
+        .into_iter()
+        .map(canonical_record)
+        .collect::<BindingResult<Vec<AuditRecord>>>()?;
     let anchors: ChainAnchors = match anchors {
         Some(v) if !v.is_null() => parse("anchors", v)?,
         _ => ChainAnchors::default(),
@@ -1918,6 +2027,9 @@ pub fn verify_audit_chain(records: Value, anchors: Option<Value>) -> BindingResu
                     ChainError::Unchained { index } => ("UNCHAINED", Some(*index)),
                     ChainError::AnchorMismatch => ("ANCHOR_MISMATCH", None),
                     ChainError::HeadMismatch => ("HEAD_MISMATCH", None),
+                    // `NotGenesis` and `NonCanonical` come from the JSON Lines check and from the
+                    // check without anchors, not from this one; any code added later is reported
+                    // as the failure it is closest to: a record that cannot be trusted.
                     _ => ("TAMPERED", None),
                 };
                 out!({"ok": false, "code": code, "index": index, "message": error.to_string()})
@@ -1955,6 +2067,48 @@ mod tests {
                 ]
             }
         })
+    }
+
+    #[test]
+    fn a_rejected_tuple_leaves_the_context_unchanged() {
+        let mut ctx = ContextData::new(None).unwrap();
+        assert!(!ctx.with_tuples);
+        assert!(ctx.add_tuple(json!({"nope": 1})).is_err());
+        assert!(!ctx.with_tuples, "relations stay unresolved after a rejected tuple");
+        let tuple = json!({"object": {"kind": "project", "id": "p1"}, "relation": "viewer",
+                           "subject": {"object": {"kind": "user", "id": "ana"}}});
+        assert!(ctx.add_tuple(tuple).unwrap());
+        assert!(ctx.with_tuples);
+    }
+
+    #[test]
+    fn verify_audit_chain_reads_both_spellings_and_catches_edits() {
+        let engine = EngineHandle::new(spec()).unwrap();
+        let apply = |id: &str, prev: Option<String>| {
+            engine
+                .apply(
+                    json!({
+                        "actor": {"kind": "user", "id": "root"},
+                        "current": [],
+                        "mutation": {"add": {"id": id, "subject": {"kind": "any"}, "permission": "project.view",
+                                             "target": {"kind": "project"}, "effect": "allow", "validFrom": 5}},
+                        "audit": {"level": "forensic", "prevHash": prev}
+                    }),
+                    Ok(1_700_000_000_000),
+                )
+                .unwrap()["audit"]
+                .clone()
+        };
+        let first = apply("g1", None);
+        let second = apply("g2", first["hash"].as_str().map(str::to_owned));
+        assert!(first.get("fullGrant").is_some(), "apply returns camelCase");
+        let ok = verify_audit_chain(json!([first, second]), None).unwrap();
+        assert_eq!(ok["ok"], true);
+        let mut edited = second.clone();
+        edited["actor"] = json!("mallory");
+        let bad = verify_audit_chain(json!([first, edited]), None).unwrap();
+        assert_eq!(bad["ok"], false);
+        assert_eq!(bad["code"], "TAMPERED");
     }
 
     #[test]

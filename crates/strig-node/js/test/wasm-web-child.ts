@@ -95,6 +95,14 @@ switch (scenario) {
     engineWorks(loadSync({ wasm: bytes }));
     break;
   }
+  case 'refuses-native-backend': {
+    await assert.rejects(load({ backend: 'native' } as never), { name: 'TypeError', message: /only has the WebAssembly backend/ });
+    assert.throws(() => loadSync({ backend: 'native', wasm: bytes } as never), TypeError);
+    assert.equal(loaded(), undefined, 'the refusal loads nothing');
+    engineWorks(await load({ backend: 'wasm', wasm: bytes }));
+    engineWorks(await load({ backend: 'auto' }));
+    break;
+  }
   case 'node-entry': {
     const node = await import('../dist/node.js');
     assert.equal(node.loaded(), undefined);

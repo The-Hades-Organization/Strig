@@ -1378,7 +1378,9 @@ export interface ChainAnchors {
 }
 
 /**
- * The result of `verifyAuditChain`: `ok` with the `head` (`null` for an empty list), or a `code` with the `index` of the first bad record and a message.
+ * The result of `verifyAuditChain`: `ok` with the `head` (`null` for an empty list), or a `code` with the `index`
+ * of the first bad record and a message. `code` is one of the five listed; a record that is not in canonical
+ * form does not hash to what it says and comes out as `'TAMPERED'`.
  */
 export type ChainVerification =
   | { ok: true; head: string | null }
@@ -2031,8 +2033,8 @@ export interface PolicyDocument {
   roles?: unknown[];
   /** Relation definitions of the resource kinds. Absent turns relation-based access off. */
   relations?: unknown[];
-  /** How the deciding grant is picked. */
-  strategy: PolicyStrategy;
+  /** How the deciding grant is picked. The engine uses `'deny_overrides'` when it is left out. */
+  strategy?: PolicyStrategy;
   /** Built-in overrides to install. */
   overrides?: unknown[];
   /** Deepest relation chain a check follows; the engine's default when absent. */
@@ -2300,6 +2302,8 @@ export interface Strig extends PolicyLanguageApi {
   /**
    * Checks `forensic` records in the order they were written, against anchors known from outside
    * (`docs/audit-format.md`). Never throws for a bad chain: it answers `{ ok: false, code }`.
+   * A record can be in the form the `auditSink` receives or in the form `apply` returns as `audit`:
+   * the hash is checked over the canonical form in both cases, so an edited record fails either way.
    */
   verifyAuditChain(records: Record<string, unknown>[], anchors?: ChainAnchors): ChainVerification;
   /** Checks a Merkle inclusion proof (`docs/audit-format.md`). Never throws for a bad proof: it answers `{ ok: false, code }`. */
@@ -2321,7 +2325,7 @@ export interface NativeStrig extends Strig, NativePolicyLanguageApi {
 /**
  * Loads the engine and returns it once ready.
  *
- * On Node and Bun, `backend: 'auto'` (the default, or the `STRIG_BACKEND` environment variable) uses the native module and falls back to WebAssembly when there is none for the platform. `native` throws when the module cannot be loaded; `wasm` skips it. In the browser entry there is only WebAssembly, and `wasm` is its source (a URL, `Response`, bytes or module). The result is cached per backend.
+ * On Node and Bun, `backend: 'auto'` (the default, or the `STRIG_BACKEND` environment variable) uses the native module and falls back to WebAssembly when there is none for the platform. `native` throws when the module cannot be loaded; `wasm` skips it. In the browser entry there is only WebAssembly, and `wasm` is its source (a URL, `Response`, bytes or module); `backend: 'native'` there rejects with a `TypeError`. The result is cached per backend.
  *
  * @example
  * ```ts

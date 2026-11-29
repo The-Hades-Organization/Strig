@@ -33,10 +33,26 @@ function build(): Strig {
 }
 
 /**
+ * This entry only has the WebAssembly backend. Asking for another one (`backend: 'native'`) is an error, so code written
+ * for Node does not get a different engine than the one it asked for.
+ */
+function refuseNative(options: { backend?: string } | undefined): void {
+  const backend = options?.backend;
+  if (backend !== undefined && backend !== 'auto' && backend !== 'wasm') {
+    throw new TypeError(`Strig: the browser entry only has the WebAssembly backend; backend: ${JSON.stringify(backend)} is not available here`);
+  }
+}
+
+/**
  * Fetches and instantiates the `.wasm`. A failed load is not cached: the next call tries again.
  * When the server answers with the wrong MIME type, the glue falls back from `instantiateStreaming` to `arrayBuffer`.
  */
-export function load(options: { wasm?: string | URL | Response | BufferSource | WebAssembly.Module } = {}): Promise<Strig> {
+export function load(options: { backend?: 'auto' | 'wasm'; wasm?: string | URL | Response | BufferSource | WebAssembly.Module } = {}): Promise<Strig> {
+  try {
+    refuseNative(options);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   if (current) return Promise.resolve(current);
   // A load already in flight is the only one: a second `init` would instantiate the module again after the first
   // finished, and objects made in between would be served by the other instance's memory.
@@ -60,7 +76,8 @@ export function load(options: { wasm?: string | URL | Response | BufferSource | 
  * instead: two instances would serve each other's objects). Compiling bytes blocks the thread, and browsers limit synchronous
  * compilation on the main thread; pass a `WebAssembly.Module` compiled elsewhere when the `.wasm` is large.
  */
-export function loadSync(options: { wasm: BufferSource | WebAssembly.Module }): Strig {
+export function loadSync(options: { backend?: 'auto' | 'wasm'; wasm: BufferSource | WebAssembly.Module }): Strig {
+  refuseNative(options);
   if (current) return current;
   if (pending) throw new TypeError('Strig: loadSync cannot run while load() is still in flight; await load() instead');
   const source = options?.wasm;

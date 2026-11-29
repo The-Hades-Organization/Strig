@@ -194,9 +194,14 @@ export class PermissionClient<P extends string = string> {
     return this;
   }
 
-  /** Ends the connection and stops reconnecting. Capabilities already received are kept, so `can` keeps answering from them. */
+  /**
+   * Ends the connection and forgets the capabilities received: afterwards `can()` and `decide()`
+   * deny until `connect()` is called again and the server has sent fresh ones. A closed client
+   * cannot see revocations, so it must not answer from what it saw before.
+   */
   close(): void {
     this.closed = true;
+    this.entries.clear();
     this.touch();
     this.abort?.abort();
     this.socket?.close();
@@ -293,6 +298,8 @@ export class PermissionClient<P extends string = string> {
   }
 
   private handle(message: ServerMessage): void {
+    // A message that was already in flight when `close()` ran must not bring capabilities back.
+    if (this.closed) return;
     this.touch();
     switch (message.type) {
       case 'hello':
@@ -351,7 +358,7 @@ export class PermissionClient<P extends string = string> {
       headers: { accept: 'text/event-stream', ...this.headers },
       signal: this.abort.signal,
     });
-    if (!response.ok || !response.body) throw new Error(`SSE respondeu ${response.status}`);
+    if (!response.ok || !response.body) throw new Error(`SSE responded ${response.status}`);
     await readSse(response.body, (message) => this.handle(message));
   }
 

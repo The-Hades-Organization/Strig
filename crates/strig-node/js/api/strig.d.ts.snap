@@ -298,7 +298,6 @@ export declare class Elevations {
     pendingReviews(): Promise<PendingRequest[]>;
     private step;
     private load;
-    private requireStore;
     private annotate;
     private clock;
 }
@@ -405,6 +404,7 @@ import type { Strig } from './index.js';
  * When the server answers with the wrong MIME type, the glue falls back from `instantiateStreaming` to `arrayBuffer`.
  */
 export declare function load(options?: {
+    backend?: 'auto' | 'wasm';
     wasm?: string | URL | Response | BufferSource | WebAssembly.Module;
 }): Promise<Strig>;
 /**
@@ -414,6 +414,7 @@ export declare function load(options?: {
  * compilation on the main thread; pass a `WebAssembly.Module` compiled elsewhere when the `.wasm` is large.
  */
 export declare function loadSync(options: {
+    backend?: 'auto' | 'wasm';
     wasm: BufferSource | WebAssembly.Module;
 }): Strig;
 /** The engine once `load()` resolved or `loadSync()` returned; `undefined` before that, so nothing is ever allowed early. */
@@ -598,7 +599,11 @@ export declare class PermissionClient<P extends string = string> {
     private emit;
     /** Opens the connection and keeps it open, reconnecting after failures. Does nothing when already connected. */
     connect(): this;
-    /** Ends the connection and stops reconnecting. Capabilities already received are kept, so `can` keeps answering from them. */
+    /**
+     * Ends the connection and forgets the capabilities received: afterwards `can()` and `decide()`
+     * deny until `connect()` is called again and the server has sent fresh ones. A closed client
+     * cannot see revocations, so it must not answer from what it saw before.
+     */
     close(): void;
     /** Starts watching more scopes. Scopes already watched are ignored. Takes effect on the open connection. */
     watch(scopes: Resource[]): void;
@@ -2202,7 +2207,9 @@ export interface ChainAnchors {
 }
 
 /**
- * The result of `verifyAuditChain`: `ok` with the `head` (`null` for an empty list), or a `code` with the `index` of the first bad record and a message.
+ * The result of `verifyAuditChain`: `ok` with the `head` (`null` for an empty list), or a `code` with the `index`
+ * of the first bad record and a message. `code` is one of the five listed; a record that is not in canonical
+ * form does not hash to what it says and comes out as `'TAMPERED'`.
  */
 export type ChainVerification =
   | { ok: true; head: string | null }
@@ -2855,8 +2862,8 @@ export interface PolicyDocument {
   roles?: unknown[];
   /** Relation definitions of the resource kinds. Absent turns relation-based access off. */
   relations?: unknown[];
-  /** How the deciding grant is picked. */
-  strategy: PolicyStrategy;
+  /** How the deciding grant is picked. The engine uses `'deny_overrides'` when it is left out. */
+  strategy?: PolicyStrategy;
   /** Built-in overrides to install. */
   overrides?: unknown[];
   /** Deepest relation chain a check follows; the engine's default when absent. */
@@ -3124,6 +3131,8 @@ export interface Strig extends PolicyLanguageApi {
   /**
    * Checks `forensic` records in the order they were written, against anchors known from outside
    * (`docs/audit-format.md`). Never throws for a bad chain: it answers `{ ok: false, code }`.
+   * A record can be in the form the `auditSink` receives or in the form `apply` returns as `audit`:
+   * the hash is checked over the canonical form in both cases, so an edited record fails either way.
    */
   verifyAuditChain(records: Record<string, unknown>[], anchors?: ChainAnchors): ChainVerification;
   /** Checks a Merkle inclusion proof (`docs/audit-format.md`). Never throws for a bad proof: it answers `{ ok: false, code }`. */
@@ -3145,7 +3154,7 @@ export interface NativeStrig extends Strig, NativePolicyLanguageApi {
 /**
  * Loads the engine and returns it once ready.
  *
- * On Node and Bun, `backend: 'auto'` (the default, or the `STRIG_BACKEND` environment variable) uses the native module and falls back to WebAssembly when there is none for the platform. `native` throws when the module cannot be loaded; `wasm` skips it. In the browser entry there is only WebAssembly, and `wasm` is its source (a URL, `Response`, bytes or module). The result is cached per backend.
+ * On Node and Bun, `backend: 'auto'` (the default, or the `STRIG_BACKEND` environment variable) uses the native module and falls back to WebAssembly when there is none for the platform. `native` throws when the module cannot be loaded; `wasm` skips it. In the browser entry there is only WebAssembly, and `wasm` is its source (a URL, `Response`, bytes or module); `backend: 'native'` there rejects with a `TypeError`. The result is cached per backend.
  *
  * @example
  * ```ts
@@ -3343,7 +3352,11 @@ export interface ListFilter<P extends string = string> {
     expr: FilterExpr;
     /** The parts of the condition the database cannot settle; handed back unchanged. */
     residual: FilterResidual[];
-    /** Whether `expr` is the whole answer (the engine reports no approximation). The adapters do not read it. */
+    /**
+     * What `list` says about the filter (`true` when nothing is left for the application to check row by row). The
+     * adapters do not read it: they decide from `expr` and `residual`, so a filter with an empty `residual` and one
+     * with `exact: true` compile the same way.
+     */
     exact?: boolean;
 }
 /** A listing as an ORM `where`. */
@@ -3952,7 +3965,11 @@ export interface SessionOptions {
      * it the session cannot prove a revision, so a `refresh_at_least` is answered with `revision_untracked`.
      */
     revision?: (scope: Resource) => Promise<string | undefined> | string | undefined;
-    /** A revision the session must reach before it sends any capabilities (the `min_revision` the client asked for). */
+    /**
+     * A revision the session must reach before it sends any capabilities. `PermissionClient` sends it as the
+     * `min_revision` query parameter of the request, but `sseResponse`, `pipeSse` and `openSession` do not read the
+     * request: read `min_revision` from the query in your handler and pass it here.
+     */
     minRevision?: string;
     /** Most scopes the session watches, counting the ones it opened with. A `watch` past it gets `too_many_scopes`. Default 256. */
     maxScopes?: number;
@@ -4017,7 +4034,8 @@ export declare function openSession({ hub, subject, scopes, provider, heartbeatM
 /**
  * Opens a session and returns it as an SSE `Response` (Bun.serve, Deno, Hono, any runtime with the Fetch API).
  * The session ends when the client disconnects. Authenticate the caller before building `subject`; the server
- * takes it as given.
+ * takes it as given. The function takes no request, so it reads nothing from the query: pass the client's
+ * `min_revision` as `options.minRevision`.
  *
  * @example
  * ```ts
@@ -4039,7 +4057,7 @@ export declare function openSession({ hub, subject, scopes, provider, heartbeatM
  * ```
  */
 export declare function sseResponse(options: SessionOptions): Response;
-/** SSE over Node's `http.ServerResponse`. */
+/** SSE over Node's `http.ServerResponse`. It reads nothing from the query: pass the client's `min_revision` as `options.minRevision`. */
 export declare function pipeSse(res: ServerResponse, options: SessionOptions): Session;
 /** Default provider: loads the grants and filters with `engine.capabilities`, like Rust's `EngineProvider`. */
 export declare function engineProvider({ engine, Context, loadGrants, }: {

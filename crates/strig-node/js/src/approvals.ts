@@ -368,9 +368,9 @@ export class Elevations {
     const result = this.step({ op: 'approve', request, by: approver }, current, options);
     if (result.ok) {
       if (options.persist) await options.persist(result);
-      await this.requireStore().update(result.request);
+      await this.store.update(result.request);
     } else if (result.code === 'EXPIRED') {
-      await this.requireStore().update(result.request);
+      await this.store.update(result.request);
     }
     return result;
   }
@@ -379,7 +379,7 @@ export class Elevations {
   async reject(id: string, approver: Subject, reason: string, current: Grant[], options: CallOptions = {}): Promise<ElevateResult> {
     const request = await this.load(id);
     const result = this.step({ op: 'reject', request, by: approver, reason }, current, options);
-    if (result.ok) await this.requireStore().update(result.request);
+    if (result.ok) await this.store.update(result.request);
     return result;
   }
 
@@ -445,10 +445,6 @@ export class Elevations {
     const request = await this.store.get(id);
     if (!request) throw new PendingStoreError('PENDING_UNKNOWN', `request "${id}" does not exist`);
     return request;
-  }
-
-  private requireStore(): PendingStore {
-    return this.store;
   }
 
   private async annotate(request: PendingRequest): Promise<void> {

@@ -34,7 +34,11 @@ export interface SessionOptions {
    * it the session cannot prove a revision, so a `refresh_at_least` is answered with `revision_untracked`.
    */
   revision?: (scope: Resource) => Promise<string | undefined> | string | undefined;
-  /** A revision the session must reach before it sends any capabilities (the `min_revision` the client asked for). */
+  /**
+   * A revision the session must reach before it sends any capabilities. `PermissionClient` sends it as the
+   * `min_revision` query parameter of the request, but `sseResponse`, `pipeSse` and `openSession` do not read the
+   * request: read `min_revision` from the query in your handler and pass it here.
+   */
   minRevision?: string;
   /** Most scopes the session watches, counting the ones it opened with. A `watch` past it gets `too_many_scopes`. Default 256. */
   maxScopes?: number;
@@ -291,7 +295,8 @@ const SSE_HEADERS = {
 /**
  * Opens a session and returns it as an SSE `Response` (Bun.serve, Deno, Hono, any runtime with the Fetch API).
  * The session ends when the client disconnects. Authenticate the caller before building `subject`; the server
- * takes it as given.
+ * takes it as given. The function takes no request, so it reads nothing from the query: pass the client's
+ * `min_revision` as `options.minRevision`.
  *
  * @example
  * ```ts
@@ -335,7 +340,7 @@ export function sseResponse(options: SessionOptions): Response {
   return new Response(body, { headers: SSE_HEADERS });
 }
 
-/** SSE over Node's `http.ServerResponse`. */
+/** SSE over Node's `http.ServerResponse`. It reads nothing from the query: pass the client's `min_revision` as `options.minRevision`. */
 export function pipeSse(res: ServerResponse, options: SessionOptions): Session {
   res.writeHead(200, SSE_HEADERS);
   const session = openSession({ ...options, send: (message) => res.write(encodeSse(message)) });
