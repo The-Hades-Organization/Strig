@@ -13,7 +13,7 @@ pub enum TransportError {
     Connection(String),
     #[error("invalid message: {0}")]
     Decode(String),
-    #[error("transporte fechado")]
+    #[error("transport closed")]
     Closed,
 }
 

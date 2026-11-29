@@ -4,10 +4,20 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-11-29
+
+### Fixed
+
+- The validity window of a role assignment is read in the names the `.d.ts` and the docs give (`validFrom`, `validUntil`) as well as `valid_from` and `valid_until`. Before, a window written in camelCase through the JavaScript binding, the write API or any other binding was ignored without a message and the role never expired. A window now counts in both spellings, and the JSON the engine writes does not change.
+- `docs/server.md` describes the write API as the server behaves: adding a grant whose `id` exists, and removing one that does not, is refused with `422`.
+- The npm package declares its `strig-types` binary as `dist/types-cli.js`, the form npm stores, so publishing stops warning about the path.
+- Error messages that were still in Portuguese are in English (`CatalogError::Rule` and `DuplicateSetMember`, `ConditionError::MissingAttribute`, the type error of `in`, `ApprovalError::Refused`, `RecertError::Refused` and `Stale`, `TransportError::Closed`, the `pg_notify` size error, the missing operand in `explain` and the binding's missing-argument messages). The `errorCode` values do not change.
+
 ### Changed
 
 - CI: `release-mcp.yml` publishes `@the-hades-organization/strig-mcp` to npm when a tag `mcp-v<version>` is pushed, with the same guard as the release (commit on `main`, CI passed, tag equal to the package version).
 - Docs: the READMEs note that Strig was previously named Themis and describe it as an authorization library and policy engine.
+- `strig-mcp` 0.1.1: `zod` 4.6.7 and `@modelcontextprotocol/sdk` 1.32.2 (replaces the Dependabot update of both). The dependency on `@the-hades-organization/strig` moves to 1.0.2 once that version is on npm.
 
 ## [1.0.1] - 2026-11-29
 
@@ -320,7 +330,8 @@ Before, after and the step to take for each of these, including the `DSL_SCHEMA`
 - `themis-node`: JavaScript bindings (N-API for Node and Bun, WebAssembly for the browser), real-time client and server in JS.
 - `themis-inspect`: inspector with evaluation trace, grant simulation, access matrix and audit trail reading, as terminal commands and an optional gpui window.
 
-[Unreleased]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/The-Hades-Organization/Strig/compare/v0.10.0...v1.0.0
 [0.10.0]: https://github.com/The-Hades-Organization/Strig/compare/v0.9.0...v0.10.0

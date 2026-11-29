@@ -208,7 +208,7 @@ pub enum CatalogError {
     InvalidField { key: String, field: String },
     #[error("'{key}' declares field '{field}' more than once")]
     DuplicateField { key: String, field: String },
-    #[error("'{key}' viola a regra {rule}: {message}")]
+    #[error("'{key}' breaks rule {rule}: {message}")]
     Rule { rule: String, key: String, message: String },
     #[error("invalid set name '{0}': use [a-z0-9_.-]")]
     InvalidSetName(String),
@@ -216,7 +216,7 @@ pub enum CatalogError {
     DuplicateSet(String),
     #[error("set '{0}' needs at least two distinct members")]
     SetTooSmall(String),
-    #[error("o conjunto '{set}' repete o membro '{member}'")]
+    #[error("set '{set}' repeats member '{member}'")]
     DuplicateSetMember { set: String, member: String },
     #[error("set '{set}' names nonexistent permission '{member}'")]
     UnknownSetMember { set: String, member: String },

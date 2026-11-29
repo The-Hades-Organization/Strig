@@ -299,7 +299,7 @@ impl Condition {
                     Ok(values.iter().any(|v| v.loosely_eq(&item)))
                 }
                 _ => Err(ConditionError::TypeMismatch(
-                    "in: o conjunto precisa ser lista".to_string(),
+                    "in: the set must be a list".to_string(),
                 )),
             },
             Condition::StartsWith { left, right } => ctx.text("starts_with", left, right, |t, p| t.starts_with(p)),
@@ -406,7 +406,7 @@ impl Condition {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConditionError {
-    #[error("atributo ausente: {0}")]
+    #[error("missing attribute: {0}")]
     MissingAttribute(String),
     #[error("invalid attribute path: {0}")]
     BadPath(String),

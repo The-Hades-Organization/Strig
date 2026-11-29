@@ -389,7 +389,7 @@ impl PendingStore for MemoryPendingStore {
 #[non_exhaustive]
 pub enum ApprovalError {
     /// The invariants, the approval rule or the audit refused. The request, if any, stays as it was.
-    #[error("recusado: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
+    #[error("refused: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     Refused(Vec<Violation>),
     /// The request ran out of time; it is now `expired`.
     #[error("request {0} has expired")]

@@ -190,19 +190,20 @@ Off by default. Turn it on with `write.enabled = true` and an `auth.write` mode.
 
 | Method and path | Body | Effect |
 |---|---|---|
-| `POST /admin/v1/grants` | a grant | add (or replace) a grant |
-| `DELETE /admin/v1/grants/{id}` | | remove a grant |
+| `POST /admin/v1/grants` | a grant | add a grant; an `id` that already exists is refused with `422` |
+| `DELETE /admin/v1/grants/{id}` | | remove a grant; an `id` that does not exist is refused with `422` |
 | `POST /admin/v1/tuples` | a tuple | add a relation tuple |
 | `DELETE /admin/v1/tuples` | a tuple | remove a tuple |
-| `POST /admin/v1/roles` | `{ "subject": ..., "role": ... }` | assign a role |
-| `DELETE /admin/v1/roles` | `{ "subject": ..., "role": ... }` | revoke a role |
+| `POST /admin/v1/roles` | `{ "subject": ..., "role": ... }` | assign a role; `role` is a role assignment (`{ "role": "editor" }`, with optional `scope`, `validFrom` and `validUntil`) |
+| `DELETE /admin/v1/roles` | `{ "subject": ..., "role": ... }` | revoke a role; governance judges it against the roles listed in the `subject` of the body |
 | `GET /admin/v1/roles/{kind}/{id}` | | the roles stored for a subject |
 
 Every change is judged by the governance rules of the loaded policy, over the data as it is when the write lands,
 inside the store's own lock, so two writers cannot each pass on stale data. The actor is the key `id` or the token
 `sub`. Answers:
 
-- `200 { "applied": true|false, "revision": "strig@N" }`; `applied: false` means nothing changed.
+- `200 { "applied": true|false, "revision": "strig@N" }`; `applied: false` means nothing changed (for example, a tuple
+  delete that matched no stored tuple).
 - `422` with `error.violations` (`invariant`, `message`) when governance refuses.
 - `503` when the store cannot complete the write; nothing is applied.
 

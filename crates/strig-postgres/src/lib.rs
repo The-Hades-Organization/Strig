@@ -170,7 +170,7 @@ pub async fn notify<C: GenericClient + Sync>(client: &C, channel: &str, change: 
             "change notice over the pg_notify limit"
         );
         return Err(TransportError::Decode(format!(
-            "aviso com {} bytes passa do limite do pg_notify",
+            "change notice of {} bytes is over the pg_notify limit",
             payload.len()
         )));
     }

@@ -17,11 +17,13 @@ pub struct RoleAssignment {
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Anchor>,
-    /// Start of the validity window, in milliseconds since the Unix epoch (inclusive).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Start of the validity window, in milliseconds since the Unix epoch (inclusive). Read from
+    /// JSON as `validFrom` (the name the bindings document) or `valid_from`.
+    #[serde(default, alias = "validFrom", skip_serializing_if = "Option::is_none")]
     pub valid_from: Option<u64>,
-    /// End of the validity window, in milliseconds since the Unix epoch (exclusive).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// End of the validity window, in milliseconds since the Unix epoch (exclusive). Read from
+    /// JSON as `validUntil` (the name the bindings document) or `valid_until`.
+    #[serde(default, alias = "validUntil", skip_serializing_if = "Option::is_none")]
     pub valid_until: Option<u64>,
 }
 
@@ -212,5 +214,21 @@ mod tests {
         let outside = Resource::new("project", "p").within("org", "o2");
         assert_eq!(s.roles_for(&inside).collect::<Vec<_>>(), ["editor", "viewer"]);
         assert_eq!(s.roles_for(&outside).collect::<Vec<_>>(), ["viewer"]);
+    }
+
+    #[test]
+    fn role_window_reads_camel_and_snake_case() {
+        let camel: Subject = serde_json::from_str(
+            r#"{"kind":"user","id":"u","roles":[{"role":"r","validFrom":5,"validUntil":9}]}"#,
+        )
+        .unwrap();
+        let snake: Subject = serde_json::from_str(
+            r#"{"kind":"user","id":"u","roles":[{"role":"r","valid_from":5,"valid_until":9}]}"#,
+        )
+        .unwrap();
+        assert_eq!(camel, snake);
+        assert_eq!((camel.roles[0].valid_from, camel.roles[0].valid_until), (Some(5), Some(9)));
+        // What the engine writes stays as it was.
+        assert!(serde_json::to_string(&camel).unwrap().contains("valid_from"));
     }
 }

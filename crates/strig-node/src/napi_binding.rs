@@ -173,7 +173,7 @@ fn hooks_of(env: &Env, hooks: Unknown<'_>) -> Result<HostCallbacks> {
             let f = conditions
                 .get::<Unknown>(&name)
                 .raw()?
-                .ok_or_else(|| err(BindingError::invalid_argument(&name, "ausente")))?;
+                .ok_or_else(|| err(BindingError::invalid_argument(&name, "missing")))?;
             host.condition(
                 name.clone(),
                 host_fn(env, &format!("hooks.conditions.{name}"), f, false)?,
@@ -210,7 +210,7 @@ fn hooks_of(env: &Env, hooks: Unknown<'_>) -> Result<HostCallbacks> {
             let f = invariants
                 .get::<Unknown>(&name)
                 .raw()?
-                .ok_or_else(|| err(BindingError::invalid_argument(&name, "ausente")))?;
+                .ok_or_else(|| err(BindingError::invalid_argument(&name, "missing")))?;
             host.invariant(
                 name.clone(),
                 host_fn(env, &format!("hooks.invariants.{name}"), f, false)?,
