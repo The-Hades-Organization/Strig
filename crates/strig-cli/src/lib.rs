@@ -1,4 +1,10 @@
 //! The `strig` command, as a library so its behavior is testable without a process.
+//!
+//! Start with [`execute`] (or [`run`], which returns an [`ExitCode`]). Every command reads files,
+//! writes its report to `out` and its diagnostics to `err`, and returns one of [`EXIT_OK`],
+//! [`EXIT_FAILED`] and [`EXIT_USAGE`]. The commands are `test`, `audit`, `import`, `diff` and `lint`.
+//!
+//! Documentation: <https://strig.vercel.app/docs>.
 
 mod analysis_support;
 mod audit_command;
@@ -48,7 +54,21 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> ExitCod
     ExitCode::from(execute(args, out, err))
 }
 
-/// Like [`run`], with the exit code as a number (`EXIT_OK`, `EXIT_FAILED` or `EXIT_USAGE`).
+/// Like [`run`], with the exit code as a number ([`EXIT_OK`], [`EXIT_FAILED`] or [`EXIT_USAGE`]).
+///
+/// # Examples
+///
+/// ```
+/// let args = vec!["help".to_string()];
+/// let (mut out, mut err) = (Vec::new(), Vec::new());
+/// let code = strig_cli::execute(&args, &mut out, &mut err);
+/// assert_eq!(code, strig_cli::EXIT_OK);
+/// assert!(String::from_utf8(out.clone()).unwrap().starts_with("usage: strig"));
+///
+/// // An unknown command is a usage error, written to `err`.
+/// let code = strig_cli::execute(&["nope".to_string()], &mut out, &mut err);
+/// assert_eq!(code, strig_cli::EXIT_USAGE);
+/// ```
 pub fn execute(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     match args.first().map(String::as_str) {
         Some("audit") => audit_command::run(&args[1..], out, err),
