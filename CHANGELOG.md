@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Deployable `strig-server` binary (new crate `strig-serverd`, experimental): a TOML configuration with the same keys as flags and environment variables, validated at start with every problem reported (`--check`); stores in memory, Postgres or Redis; decision, AuthZEN and Envoy `ext_authz` endpoints; authentication per route group (pre-shared keys or OIDC/JWT with a cached JWKS), closed by default; an authenticated write API at `/admin/v1` for grants, tuples and roles, judged by governance inside the store's lock and audited; policy reload from a directory, a git repository or an S3 object, validated before an atomic swap; `/healthz`, `/readyz`, `/metrics`; OpenTelemetry traces behind the `otel` feature; graceful shutdown. A container image (distroless, non-root, `linux/amd64` and `linux/arm64`, a `-git` variant) is published to GHCR by the release, signed and attested; `deploy/compose` and the Helm chart `deploy/helm/strig-server` (linted and templated in CI) are examples. See "Running the server" in the README and `docs/server.md`.
+
+- `strig_redis::RedisStore` (feature `store`, on by default): grants, tuples and roles in Redis with a frozen key schema and a revision counter bumped in the same transaction as each write; a governed write is judged under `WATCH`, and a stored value that does not decode fails closed.
+
 - `strig lint` rule `L010` (`shadowed-deny`): under `strategy most_specific`, a `deny` that a narrower `allow` overrides is reported with a hint to switch to `deny_overrides`.
 
 - Guide for AI coding tools: `AGENTS.md` (working in the repository, and using Strig with a minimal example per language, each one run by the existing CI jobs), `.github/copilot-instructions.md` and `.cursor/rules/strig.mdc`, and a "For AI agents" page on the docs site.
