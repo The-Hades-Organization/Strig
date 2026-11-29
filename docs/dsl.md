@@ -538,7 +538,7 @@ A source is a list of declarations. Top-level settings are `target_kinds`, `broa
 | `grant <id> { }` | `effect` (`allow` or `deny`), `subject`, `permission`, `target`, `scope`, `when`, `fields`, `valid_from`, `valid_until` |
 | `relation <kind#name> { }` | `rewrite` |
 | `relations = []` | declares that the policy uses no relations |
-| `tuples { }` | one `object#relation@subject` per line |
+| `tuples { }` | one `object#relation@subject [with k = v, ...] [when <condition>] [until <date>]` per line |
 | `override resource_owner { }` | `attr`, `except` |
 | `override permission_holder { }` | `permission`, `except` |
 | `invariant <kind> { }` | depends on the kind, below |
@@ -583,7 +583,7 @@ Headings start in the first column and the lines under them are indented.
 | `principal <id>`, `relation <name>`, `anyone` | the `allow` and `deny` lines |
 | `catalog` | `kinds`, `broad`, then each permission as in rules, without the `permission` word |
 | `relations` | `doc#viewer = this \| owner`, one per line |
-| `tuples` | `doc:d1#owner@user:bob`, one per line |
+| `tuples` | `doc:d1#owner@user:bob [with k = v] [when <condition>] [until <date>]`, one per line |
 | `engine` | `strategy`, `depth` and `override ...` |
 | `governance` | the invariant words, as in rules without `always` |
 
@@ -942,3 +942,14 @@ grant g-read {
   target = doc
 }
 ```
+
+A tuple can carry `with <name> = <value>, ...` (values stored with the tuple), `when <condition>` and `until <date>`, in any order and each once, after the subject. The condition is the language of a grant's `when`, and reads the stored values as `tuple.<name>`:
+
+```strig
+tuples {
+  doc:d2#viewer@user:ana with min = 2 when subject.clearance >= tuple.min until 2026-12-31
+  doc:d3#viewer@user:bob when env.region == "br"
+}
+```
+
+A tuple whose condition is false or cannot be evaluated, or whose date has passed, does not hold. A tuple is its `object#relation@subject`: a second line for the same triple is an error.
