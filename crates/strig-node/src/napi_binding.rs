@@ -674,10 +674,16 @@ impl JsEngine {
         ctx: &JsContext,
         permission: Unknown<'_>,
         now: Option<Unknown<'_>>,
+        options: Option<Unknown<'_>>,
     ) -> Result<Value> {
-        Ok(self
-            .inner
-            .who_can(ctx.live()?, &text(env, "permission", permission)?, now_of(env, now)?))
+        self.inner
+            .who_can(
+                ctx.live()?,
+                &text(env, "permission", permission)?,
+                now_of(env, now)?,
+                optional(env, options)?,
+            )
+            .map_err(err)
     }
 
     #[napi(catch_unwind)]
@@ -688,6 +694,7 @@ impl JsEngine {
         permission: Unknown<'_>,
         resource: Unknown<'_>,
         now: Option<Unknown<'_>>,
+        options: Option<Unknown<'_>>,
     ) -> Result<Value> {
         self.inner
             .who_can_on(
@@ -695,6 +702,7 @@ impl JsEngine {
                 &text(env, "permission", permission)?,
                 json(env, resource)?,
                 now_of(env, now)?,
+                optional(env, options)?,
             )
             .map_err(err)
     }
@@ -706,9 +714,15 @@ impl JsEngine {
         ctx: &JsContext,
         resource: Unknown<'_>,
         now: Option<Unknown<'_>>,
+        options: Option<Unknown<'_>>,
     ) -> Result<Value> {
         self.inner
-            .access_of(ctx.live()?, json(env, resource)?, now_of(env, now)?)
+            .access_of(
+                ctx.live()?,
+                json(env, resource)?,
+                now_of(env, now)?,
+                optional(env, options)?,
+            )
             .map_err(err)
     }
 
@@ -726,6 +740,7 @@ impl JsEngine {
         resource: Unknown<'_>,
         subjects: Unknown<'_>,
         now: Option<Unknown<'_>>,
+        options: Option<Unknown<'_>>,
     ) -> Result<Value> {
         self.inner
             .check_for(
@@ -735,6 +750,7 @@ impl JsEngine {
                 json(env, resource)?,
                 json(env, subjects)?,
                 now_of(env, now)?,
+                optional(env, options)?,
             )
             .map_err(err)
     }

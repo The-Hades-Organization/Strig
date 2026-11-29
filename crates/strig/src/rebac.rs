@@ -469,6 +469,125 @@ impl TupleIndex for InMemoryTuples {
     }
 }
 
+/// A tuple store with the contextual tuples of one request laid over it.
+///
+/// A contextual tuple is read exactly like a stored one, with its condition and expiry. When it has
+/// the same identity (object, relation, subject) as a stored tuple, the contextual one replaces it,
+/// caveat included: the request says what is true for this decision. Among contextual tuples with
+/// the same identity the last one wins. Nothing is written to the underlying store.
+pub(crate) struct Layered<'a, B: ?Sized> {
+    base: Option<&'a B>,
+    extra: &'a [Tuple],
+}
+
+impl<'a, B: ?Sized> Layered<'a, B> {
+    /// `None` when there is nothing to read: no store and no contextual tuple.
+    pub(crate) fn new(base: Option<&'a B>, extra: &'a [Tuple]) -> Option<Self> {
+        (base.is_some() || !extra.is_empty()).then_some(Self { base, extra })
+    }
+
+    /// The contextual tuples of `(object, relation)`, one per subject (the last wins).
+    fn layer<'t>(&'t self, object: &ObjectRef, relation: &str) -> Vec<&'t Tuple> {
+        let mut out: Vec<&Tuple> = Vec::new();
+        for tuple in self
+            .extra
+            .iter()
+            .filter(|t| &t.object == object && t.relation == relation)
+        {
+            match out.iter_mut().find(|t| t.subject == tuple.subject) {
+                Some(slot) => *slot = tuple,
+                None => out.push(tuple),
+            }
+        }
+        out
+    }
+}
+
+impl<B: TupleStore + ?Sized> TupleStore for Layered<'_, B> {
+    fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject)) {
+        let layer = self.layer(object, relation);
+        if let Some(base) = self.base {
+            base.visit(object, relation, &mut |s| {
+                if !layer.iter().any(|t| &t.subject == s) {
+                    visitor(s);
+                }
+            });
+        }
+        layer.iter().for_each(|t| visitor(&t.subject));
+    }
+
+    fn try_visit(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject),
+    ) -> Result<(), TupleStoreError> {
+        let layer = self.layer(object, relation);
+        if let Some(base) = self.base {
+            base.try_visit(object, relation, &mut |s| {
+                if !layer.iter().any(|t| &t.subject == s) {
+                    visitor(s);
+                }
+            })?;
+        }
+        layer.iter().for_each(|t| visitor(&t.subject));
+        Ok(())
+    }
+
+    fn try_visit_guarded(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject, Option<&TupleCaveat>),
+    ) -> Result<(), TupleStoreError> {
+        let layer = self.layer(object, relation);
+        if let Some(base) = self.base {
+            base.try_visit_guarded(object, relation, &mut |s, caveat| {
+                if !layer.iter().any(|t| &t.subject == s) {
+                    visitor(s, caveat);
+                }
+            })?;
+        }
+        layer
+            .iter()
+            .for_each(|t| visitor(&t.subject, (!t.caveat.is_empty()).then_some(&t.caveat)));
+        Ok(())
+    }
+}
+
+impl<B: TupleIndex + ?Sized> TupleIndex for Layered<'_, B> {
+    fn visit_objects(&self, kind: &str, visitor: &mut dyn FnMut(&ObjectRef)) {
+        if let Some(base) = self.base {
+            base.visit_objects(kind, visitor);
+        }
+        self.extra
+            .iter()
+            .filter(|t| t.object.kind == kind)
+            .for_each(|t| visitor(&t.object));
+    }
+
+    fn visit_subjects(&self, object: &ObjectRef, visitor: &mut dyn FnMut(&str, &TupleSubject)) {
+        if let Some(base) = self.base {
+            base.visit_subjects(object, &mut |relation, s| {
+                let replaced = self
+                    .extra
+                    .iter()
+                    .any(|t| &t.object == object && t.relation == relation && &t.subject == s);
+                if !replaced {
+                    visitor(relation, s);
+                }
+            });
+        }
+        let mut seen: Vec<(&str, &TupleSubject)> = Vec::new();
+        for t in self.extra.iter().filter(|t| &t.object == object) {
+            if !seen.contains(&(t.relation.as_str(), &t.subject)) {
+                seen.push((t.relation.as_str(), &t.subject));
+                visitor(&t.relation, &t.subject);
+            }
+        }
+    }
+}
+
 /// How a relation is derived from others (Zanzibar's userset rewrite).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "rewrite", rename_all = "snake_case")]

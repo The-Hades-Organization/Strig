@@ -207,7 +207,12 @@ fn run(reg: &mut Registry, op: &str, input: &Value) -> BindingResult<Value> {
             )
         }),
         "whoCan" => with_engine(reg, input, |e, c| {
-            Ok(e.who_can(c, text(input, "permission")?, now_of(input)?))
+            e.who_can(
+                c,
+                text(input, "permission")?,
+                now_of(input)?,
+                optional(input, "options"),
+            )
         }),
         "catalog" => engine_only(reg, input, |e| Ok(e.catalog())),
         "apply" => engine_only(reg, input, |e| e.apply(input_of(input)?, clock_of(input))),

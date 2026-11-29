@@ -348,9 +348,18 @@ pub(crate) struct RequestInput {
     /// The field the question is about; absent asks about the resource as a whole.
     #[serde(default)]
     pub(crate) field: Option<String>,
+    /// Relation tuples that hold for this request only: read like stored tuples, never written and
+    /// never seen by another request.
+    #[serde(default, rename = "contextualTuples")]
+    pub(crate) contextual_tuples: Vec<Tuple>,
 }
 
 impl RequestInput {
+    /// The context of the request: the shared `Context` plus the contextual tuples of this request.
+    pub(crate) fn context<'a>(&'a self, ctx: &'a ContextData, now: Option<u64>) -> Context<'a> {
+        ctx.context_at(now).with_contextual_tuples(&self.contextual_tuples)
+    }
+
     pub(crate) fn request(&self) -> Request<'_> {
         let request = Request::new(&self.subject, &self.permission, &self.resource);
         match &self.field {
@@ -748,6 +757,25 @@ struct ListOptions {
     /// Recursos a avaliar contra o filtro, para devolver os ids permitidos.
     #[serde(default)]
     resources: Option<Vec<Resource>>,
+    /// Relation tuples that hold for this listing only.
+    #[serde(default)]
+    contextual_tuples: Vec<Tuple>,
+}
+
+/// The `options` of the reverse queries: `{ contextualTuples?: Tuple[] }`, tuples that hold for the
+/// one call. Anything else in it is an error, never ignored.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct QueryOptions {
+    #[serde(default)]
+    contextual_tuples: Vec<Tuple>,
+}
+
+fn query_options(options: Option<Value>) -> BindingResult<QueryOptions> {
+    match options {
+        Some(v) if !v.is_null() => parse("options", v),
+        _ => Ok(QueryOptions::default()),
+    }
 }
 
 pub struct EngineHandle {
@@ -841,7 +869,7 @@ impl EngineHandle {
     ) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let request = input.request();
-        Ok(to_value(&self.engine.decide(&ctx.context_at(now), &request)))
+        Ok(to_value(&self.engine.decide(&input.context(ctx, now), &request)))
     }
 
     pub fn check(&self, ctx: &ContextData, request: Value, now: Option<u64>) -> BindingResult<bool> {
@@ -853,7 +881,7 @@ impl EngineHandle {
     pub(crate) fn check_input(&self, ctx: &ContextData, input: &RequestInput, now: Option<u64>) -> BindingResult<bool> {
         host::forbid_reentry()?;
         let request = input.request();
-        Ok(self.engine.check(&ctx.context_at(now), &request))
+        Ok(self.engine.check(&input.context(ctx, now), &request))
     }
 
     /// `check` of every request, in order, against one `Context` and one instant: one crossing of
@@ -871,10 +899,9 @@ impl EngineHandle {
         now: Option<u64>,
     ) -> BindingResult<Vec<bool>> {
         host::forbid_reentry()?;
-        let ctx = ctx.context_at(now);
         Ok(inputs
             .iter()
-            .map(|input| self.engine.check(&ctx, &input.request()))
+            .map(|input| self.engine.check(&input.context(ctx, now), &input.request()))
             .collect())
     }
 
@@ -892,7 +919,7 @@ impl EngineHandle {
     ) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let request = input.request();
-        Ok(to_value(&self.engine.explain(&ctx.context_at(now), &request)))
+        Ok(to_value(&self.engine.explain(&input.context(ctx, now), &request)))
     }
 
     /// `explain` of every request, in order, in one crossing.
@@ -908,11 +935,10 @@ impl EngineHandle {
         now: Option<u64>,
     ) -> BindingResult<Value> {
         host::forbid_reentry()?;
-        let ctx = ctx.context_at(now);
         Ok(Value::Array(
             inputs
                 .iter()
-                .map(|input| to_value(&self.engine.explain(&ctx, &input.request())))
+                .map(|input| to_value(&self.engine.explain(&input.context(ctx, now), &input.request())))
                 .collect(),
         ))
     }
@@ -931,7 +957,7 @@ impl EngineHandle {
         let options = self.why_not_options(ctx, options)?;
         host::forbid_reentry()?;
         Ok(to_value(&self.engine.why_not(
-            &ctx.context_at(now),
+            &input.context(ctx, now),
             &input.request(),
             &options,
         )))
@@ -975,7 +1001,7 @@ impl EngineHandle {
         let input: RequestInput = parse("request", request)?;
         host::forbid_reentry()?;
         Ok(to_value(&self.engine.allowed_fields(
-            &ctx.context_at(now),
+            &input.context(ctx, now),
             &input.subject,
             &input.permission,
             &input.resource,
@@ -988,7 +1014,7 @@ impl EngineHandle {
         let input: RequestInput = parse("request", request)?;
         host::forbid_reentry()?;
         Ok(to_value(&self.engine.explain_fields(
-            &ctx.context_at(now),
+            &input.context(ctx, now),
             &input.subject,
             &input.permission,
             &input.resource,
@@ -1048,7 +1074,9 @@ impl EngineHandle {
         for step in options.layout.iter().filter(|step| step.as_str() != kind) {
             layout = layout.within(step.as_str());
         }
-        let query = ctx.query_context(now);
+        let query = ctx
+            .query_context(now)
+            .with_contextual_tuples(&options.contextual_tuples);
         let filter = self.engine.list(&query, &subject, permission, kind);
         let ids = options
             .resources
@@ -1067,9 +1095,19 @@ impl EngineHandle {
     }
 
     /// Partes nomeadas por um grant allow da permissão, em qualquer lugar.
-    pub fn who_can(&self, ctx: &ContextData, permission: &str, now: Option<u64>) -> Value {
-        let parties = self.engine.who_can(&ctx.query_context(now), permission);
-        Value::Array(parties.iter().map(subject_ref_json).collect())
+    pub fn who_can(
+        &self,
+        ctx: &ContextData,
+        permission: &str,
+        now: Option<u64>,
+        options: Option<Value>,
+    ) -> BindingResult<Value> {
+        let options = query_options(options)?;
+        let query = ctx
+            .query_context(now)
+            .with_contextual_tuples(&options.contextual_tuples);
+        let parties = self.engine.who_can(&query, permission);
+        Ok(Value::Array(parties.iter().map(subject_ref_json).collect()))
     }
 
     /// Quem tem a permissão sobre o recurso, com o caminho de cada parte.
@@ -1082,10 +1120,15 @@ impl EngineHandle {
         permission: &str,
         resource: Value,
         now: Option<u64>,
+        options: Option<Value>,
     ) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let resource: Resource = parse("resource", resource)?;
-        let who = self.engine.who_can_on(&ctx.query_context(now), permission, &resource)?;
+        let options = query_options(options)?;
+        let query = ctx
+            .query_context(now)
+            .with_contextual_tuples(&options.contextual_tuples);
+        let who = self.engine.who_can_on(&query, permission, &resource)?;
         let entries: Vec<Value> = who
             .entries
             .iter()
@@ -1103,10 +1146,20 @@ impl EngineHandle {
     ///
     /// # Errors
     /// `QUERY_LIMIT_EXCEEDED` e `RELATION_DEPTH_EXCEEDED`.
-    pub fn access_of(&self, ctx: &ContextData, resource: Value, now: Option<u64>) -> BindingResult<Value> {
+    pub fn access_of(
+        &self,
+        ctx: &ContextData,
+        resource: Value,
+        now: Option<u64>,
+        options: Option<Value>,
+    ) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let resource: Resource = parse("resource", resource)?;
-        let parties = self.engine.access_of(&ctx.query_context(now), &resource)?;
+        let options = query_options(options)?;
+        let query = ctx
+            .query_context(now)
+            .with_contextual_tuples(&options.contextual_tuples);
+        let parties = self.engine.access_of(&query, &resource)?;
         Ok(Value::Array(
             parties
                 .iter()
@@ -1118,6 +1171,7 @@ impl EngineHandle {
     /// A decisão para um sujeito nomeado por referência, com o caminho que decidiu. `subjects`
     /// são os sujeitos que o resolvedor conhece (`user` e `object` por id); uma referência fora
     /// dele falha com `UNKNOWN_SUBJECT`, nunca responde como um sujeito inventado.
+    #[allow(clippy::too_many_arguments)] // mirrors the positional JS signature
     pub fn check_for(
         &self,
         ctx: &ContextData,
@@ -1126,17 +1180,24 @@ impl EngineHandle {
         resource: Value,
         subjects: Value,
         now: Option<u64>,
+        options: Option<Value>,
     ) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let reference = parse_subject_ref(subject_ref)?;
+        let options = query_options(options)?;
         let resource: Resource = parse("resource", resource)?;
         let subjects: Vec<Subject> = parse("subjects", subjects)?;
         let resolver = subjects
             .into_iter()
             .fold(InMemorySubjects::new(), |known, subject| known.with(subject));
-        let answer = self
-            .engine
-            .check_for(&ctx.query_context(now), &resolver, &reference, permission, &resource)?;
+        let answer = self.engine.check_for(
+            &ctx.query_context(now)
+                .with_contextual_tuples(&options.contextual_tuples),
+            &resolver,
+            &reference,
+            permission,
+            &resource,
+        )?;
         Ok(out!({
             "subject": subject_ref_json(&answer.subject),
             "allowed": answer.is_allowed(),
@@ -2318,12 +2379,14 @@ mod tests {
         let mut ctx = ContextData::new(Some(json!({"grants": grants}))).unwrap();
         ctx.set_now(json!(T0)).unwrap();
         assert_eq!(
-            engine.who_can(&ctx, "project.view", None),
+            engine.who_can(&ctx, "project.view", None, None).unwrap(),
             json!([{"type": "user", "id": "ana"}])
         );
-        let on = engine.who_can_on(&ctx, "project.view", project("p1"), None).unwrap();
+        let on = engine
+            .who_can_on(&ctx, "project.view", project("p1"), None, None)
+            .unwrap();
         assert_eq!(on["entries"][0]["via"]["type"], "grant");
-        let access = engine.access_of(&ctx, project("p1"), None).unwrap();
+        let access = engine.access_of(&ctx, project("p1"), None, None).unwrap();
         assert_eq!(access[0]["permissions"], json!(["project.view"]));
         let checked = engine
             .check_for(
@@ -2332,6 +2395,7 @@ mod tests {
                 "project.view",
                 project("p1"),
                 json!([{"kind": "user", "id": "ana"}]),
+                None,
                 None,
             )
             .unwrap();
@@ -2344,6 +2408,7 @@ mod tests {
                 project("p1"),
                 json!([]),
                 None,
+                None,
             )
             .unwrap_err();
         assert_eq!(unknown.code, "UNKNOWN_SUBJECT");
@@ -2351,7 +2416,7 @@ mod tests {
         ctx.set_limits(json!({"maxParties": 0})).unwrap();
         assert_eq!(
             engine
-                .who_can_on(&ctx, "project.view", project("p1"), None)
+                .who_can_on(&ctx, "project.view", project("p1"), None, None)
                 .unwrap_err()
                 .code,
             "QUERY_LIMIT_EXCEEDED"

@@ -37,7 +37,8 @@ type Context struct {
 }
 
 type options struct {
-	now *uint64
+	now        *uint64
+	contextual any
 }
 
 // Option changes one call.
@@ -48,6 +49,14 @@ type Option func(*options)
 func WithNow(t time.Time) Option {
 	ms := uint64(t.UnixMilli())
 	return func(o *options) { o.now = &ms }
+}
+
+// WithContextualTuples gives List and WhoCan relation tuples that hold for that one call: read like
+// stored tuples (condition and expiry included), never written, never seen by another call. A tuple
+// with the identity of a stored one replaces it, caveat included; among these the last one wins.
+// Check, Explain and CheckMany read them from the request instead: put a "contextualTuples" list in it.
+func WithContextualTuples(tuples any) Option {
+	return func(o *options) { o.contextual = tuples }
 }
 
 type engineOptions struct {
@@ -232,6 +241,14 @@ func applyOptions(args map[string]any, opts []Option) {
 	}
 	if o.now != nil {
 		args["now"] = *o.now
+	}
+	if o.contextual != nil {
+		merged := map[string]any{}
+		if raw, err := json.Marshal(args["options"]); err == nil && args["options"] != nil {
+			_ = json.Unmarshal(raw, &merged)
+		}
+		merged["contextualTuples"] = o.contextual
+		args["options"] = merged
 	}
 }
 

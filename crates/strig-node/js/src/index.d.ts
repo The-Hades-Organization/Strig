@@ -301,6 +301,12 @@ export interface DecisionRequest<P extends string = string> {
   resource: Resource;
   /** Asks about one field of the resource. Absent: the resource as a whole. */
   field?: string;
+  /**
+   * Relation tuples that hold for this request only, read like stored tuples (condition and expiry
+   * included) and never written. One with the identity of a stored tuple replaces it, caveat
+   * included; among these, the last one wins.
+   */
+  contextualTuples?: unknown[];
 }
 
 export interface RoleAssignment {
@@ -534,6 +540,14 @@ export interface ListOptions {
   layout?: string[];
   /** Resources to evaluate against the filter, to get back the allowed ids. */
   resources?: Resource[];
+  /** Relation tuples that hold for this listing only (see `DecisionRequest.contextualTuples`). */
+  contextualTuples?: unknown[];
+}
+
+/** Options of `whoCan`, `whoCanOn`, `accessOf` and `checkFor`. */
+export interface QueryOptions {
+  /** Relation tuples that hold for this call only (see `DecisionRequest.contextualTuples`). */
+  contextualTuples?: unknown[];
 }
 
 export interface ListResult {
@@ -1312,13 +1326,13 @@ export declare class Engine<P extends string = string> {
   /** The filter of what `subject` holds `permission` on, among `kind` resources. */
   list(context: Context, subject: Subject, permission: PermissionArg<P>, kind: string, options?: ListOptions, now?: number | bigint): ListResult;
   /** Parties named by an allow grant of the permission, anywhere. */
-  whoCan(context: Context, permission: PermissionArg<P>, now?: number | bigint): SubjectRef[];
+  whoCan(context: Context, permission: PermissionArg<P>, now?: number | bigint, options?: QueryOptions): SubjectRef[];
   /** Who holds the permission on the resource, and how. */
-  whoCanOn(context: Context, permission: PermissionArg<P>, resource: Resource, now?: number | bigint): WhoCanOnResult;
+  whoCanOn(context: Context, permission: PermissionArg<P>, resource: Resource, now?: number | bigint, options?: QueryOptions): WhoCanOnResult;
   /** What each party can do on the resource. */
-  accessOf(context: Context, resource: Resource, now?: number | bigint): Array<{ subject: SubjectRef; permissions: string[] }>;
+  accessOf(context: Context, resource: Resource, now?: number | bigint, options?: QueryOptions): Array<{ subject: SubjectRef; permissions: string[] }>;
   /** The decision for a named party; `subjects` are those the resolver knows. An unknown one throws `UNKNOWN_SUBJECT`. */
-  checkFor(context: Context, subject: SubjectRef, permission: PermissionArg<P>, resource: Resource, subjects: Subject[], now?: number | bigint): CheckForResult;
+  checkFor(context: Context, subject: SubjectRef, permission: PermissionArg<P>, resource: Resource, subjects: Subject[], now?: number | bigint, options?: QueryOptions): CheckForResult;
 }
 
 /**
