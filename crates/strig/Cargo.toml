@@ -91,6 +91,10 @@ required-features = ["import"]
 name = "dsl_hardening"
 required-features = ["dsl"]
 
+[[test]]
+name = "agents_recipes"
+required-features = ["dsl"]
+
 [[bench]]
 name = "listing"
 harness = false
