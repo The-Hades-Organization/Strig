@@ -27,13 +27,13 @@ otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", 
 
 [dependencies]
 strig = { workspace = true, features = ["dsl", "dsl-fs"] }
-strig-server = { path = "../strig-server", version = "1.0.0", default-features = false, features = ["tracing"] }
-strig-redis = { path = "../strig-redis", version = "1.0.0", default-features = false, features = ["store"] }
+strig-server = { path = "../strig-server", version = "1.0.1", default-features = false, features = ["tracing"] }
+strig-redis = { path = "../strig-redis", version = "1.0.1", default-features = false, features = ["store"] }
 strig-sync.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 tokio-postgres-rustls = "0.13"
-strig-postgres = { path = "../strig-postgres", version = "1.0.0", default-features = false }
+strig-postgres = { path = "../strig-postgres", version = "1.0.1", default-features = false }
 async-trait.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio", "query"] }
 clap = { version = "4", features = ["derive", "env"] }

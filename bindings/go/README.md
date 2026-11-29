@@ -6,7 +6,7 @@ The [Strig](https://github.com/The-Hades-Organization/Strig) authorization engin
 > Experimental: this binding has no semver guarantee yet and can change in a minor version. See [what 1.0 guarantees](https://github.com/The-Hades-Organization/Strig/blob/main/docs/versioning.md#what-10-guarantees-and-what-is-experimental).
 
 ```sh
-go get github.com/The-Hades-Organization/Strig/bindings/go@v1.0.0
+go get github.com/The-Hades-Organization/Strig/bindings/go@v1.0.1
 ```
 
 The module lives in a subdirectory of the repository, so Go resolves its versions from tags prefixed with that path: each release creates `bindings/go/vX.Y.Z` next to `vX.Y.Z`. Use the same `X.Y.Z` as the other packages; `@latest` finds the newest tag.

@@ -4,7 +4,7 @@ members = ["crates/strig", "crates/strig-sync", "crates/strig-redis", "crates/st
 default-members = ["crates/strig", "crates/strig-sync", "crates/strig-redis", "crates/strig-postgres", "crates/strig-axum", "crates/strig-node", "crates/strig-cli", "crates/strig-lsp"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -13,8 +13,8 @@ homepage = "https://strig.vercel.app"
 authors = ["Hadson Ramalho"]
 
 [workspace.dependencies]
-strig = { path = "crates/strig", version = "1.0.0" }
-strig-sync = { path = "crates/strig-sync", version = "1.0.0" }
+strig = { path = "crates/strig", version = "1.0.1" }
+strig-sync = { path = "crates/strig-sync", version = "1.0.1" }
 async-trait = "0.1"
 tracing = "0.1"
 metrics = "0.24"
