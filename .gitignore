@@ -15,3 +15,5 @@ crates/strig-node/js/README.md
 /crates/strig-python/python/strig/*.so
 /crates/strig-python/python/strig/*.pyd
 __pycache__/
+/packages/strig-mcp/node_modules/
+/packages/strig-mcp/dist/

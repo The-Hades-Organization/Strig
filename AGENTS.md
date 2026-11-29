@@ -15,6 +15,7 @@ Two parts: [working in this repository](#working-in-this-repository) and [using 
 | `crates/strig-python`, `crates/strig-wasi`, `bindings/go`, `bindings/jvm` | Python package, the C-ABI WebAssembly module, and the Go and JVM bindings that run it |
 | `crates/strig-serverd`, `deploy/` | The deployable `strig-server` binary (TOML config, authn, write API, reload), its Dockerfile, compose example and Helm chart |
 | `crates/strig-cli`, `strig-lsp`, `strig-inspect` | `strig test`, the language server, the inspector |
+| `packages/strig-mcp` | The MCP server (`@the-hades-organization/strig-mcp`), built on the Node binding |
 | `docs/` | Versioning and deprecation policy, migration, audit format, benchmarks |
 | `fuzz/`, `playground/`, `editors/`, `examples/` | Fuzz targets, the browser playground, the VS Code extension, runnable examples |
 
@@ -192,6 +193,8 @@ try (Engine engine = new Engine(spec); Context ctx = engine.newContext(Map.of("g
 
 ### Where to read more
 
+- [docs/agents](docs/agents/README.md): five recipes from question to code (multi-tenant, document sharing, admin per organization, temporary access, deny overrides), each tested.
+- [packages/strig-mcp](packages/strig-mcp/README.md): an MCP server that answers `check`, `explain`, `why_not` and `lint` from a policy file.
 - Documentation: <https://strig.vercel.app/docs>, and the page for AI agents, <https://strig.vercel.app/docs/for-ai-agents>.
 - Every docs page as markdown at `/docs/<page>.md`; the index at <https://strig.vercel.app/llms.txt> and the full text at <https://strig.vercel.app/llms-full.txt>.
 - Rust API: <https://docs.rs/strig>.

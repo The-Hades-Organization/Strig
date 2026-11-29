@@ -1,0 +1,46 @@
+// Tenants: every project belongs to an organization, and a role held in one organization means nothing in another.
+language blocks
+
+target_kinds = [project]
+broad_targets = [org]
+
+permission project.view {
+  targets = [project]
+}
+
+permission project.edit {
+  targets = [project]
+}
+
+role member {
+}
+
+role maintainer {
+  inherits = [member]
+}
+
+subject user:ana {
+  assign maintainer {
+    scope = org:acme
+  }
+}
+
+subject user:bruno {
+  assign member {
+    scope = org:globex
+  }
+}
+
+grant member-views {
+  effect = allow
+  subject = role member
+  permission = project.view
+  target = project
+}
+
+grant maintainer-edits {
+  effect = allow
+  subject = role maintainer
+  permission = project.edit
+  target = project
+}
