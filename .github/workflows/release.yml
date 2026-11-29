@@ -175,21 +175,24 @@ jobs:
     name: go module tag
     needs: [verify, wasi]
     runs-on: ubuntu-latest
-    # The Go module is in bindings/go, so the proxy only serves it from a tag with that prefix.
+    # The Go module is in bindings/go, so the proxy only serves it from a tag with that prefix. Only admins can
+    # create release tags (the protect-release-tags ruleset), so the maintainer pushes bindings/go/vX.Y.Z with
+    # vX.Y.Z; this job only checks that it points at the release commit.
     permissions:
-      contents: write
+      contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Tag bindings/go at the release commit
+      - name: bindings/go tag points at the release commit
+        env:
+          REPO: ${{ github.server_url }}/${{ github.repository }}
         run: |
           tag="bindings/go/$GITHUB_REF_NAME"
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-            echo "$tag already exists"
-            test "$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)" = "$GITHUB_SHA"
-          else
-            git tag "$tag" "$GITHUB_SHA"
-            git push origin "refs/tags/$tag"
+          sha="$(git ls-remote --tags "$REPO" "refs/tags/$tag^{}" "refs/tags/$tag" | cut -f1 | head -1)"
+          if [ -z "$sha" ]; then
+            echo "::error::$tag does not exist. Push it at the release commit: git tag $tag $GITHUB_SHA && git push origin $tag"
+            exit 1
           fi
+          echo "$tag -> $sha"
+          test "$sha" = "$GITHUB_SHA"
 
   sbom:
     name: SBOM
