@@ -4,6 +4,36 @@
 //! pass Rust closures. Everything the spec builds can be extended later in code:
 //! [`EngineSpec::builder`] returns the [`EngineBuilder`] to add condition functions,
 //! custom overrides or another strategy.
+//!
+//! Start with [`EngineSpec`]: parse it with `serde`, then call [`EngineSpec::build`]. Governance
+//! invariants have the declarative form [`InvariantSpec`], which collects into a
+//! [`Governance`].
+//!
+//! # Examples
+//!
+//! ```
+//! use strig::{Context, EngineSpec, Request, Resource, Subject};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let spec: EngineSpec = serde_json::from_str(
+//!     r#"{
+//!         "catalog": {
+//!             "targetKinds": ["project"],
+//!             "permissions": [{"key": "project.view", "targets": ["project"]}]
+//!         },
+//!         "strategy": "deny_overrides"
+//!     }"#,
+//! )?;
+//! let engine = spec.build()?;
+//!
+//! let ana = Subject::user("ana");
+//! let project = Resource::new("project", "p1");
+//! // No grant applies, so the answer is deny.
+//! let grants: Vec<strig::Grant> = Vec::new();
+//! assert!(!engine.check(&Context::new(&grants), &Request::new(&ana, "project.view", &project)));
+//! # Ok(())
+//! # }
+//! ```
 
 use serde::{Deserialize, Serialize};
 
@@ -22,77 +52,113 @@ use crate::separation::SeparationOfDuties;
 use crate::strategy::{DenyOverrides, FirstApplicable, MostSpecific, PermitOverrides};
 use crate::subject::{RoleAssignment, Subject};
 
+/// Why an [`EngineSpec`] could not become an engine.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SpecError {
+    /// The catalog is invalid.
     #[error(transparent)]
     Catalog(#[from] CatalogErrors),
+    /// The role inheritance has a cycle.
     #[error(transparent)]
     Roles(#[from] RbacError),
+    /// The engine refused its configuration, such as an override exception naming a permission
+    /// outside the catalog.
     #[error(transparent)]
     Engine(#[from] EngineError),
 }
 
+/// The policy of an engine as data: catalog, roles, relations, strategy and overrides.
+///
+/// Unknown fields are rejected when deserializing, so a misspelled key is an error rather than a
+/// silently ignored setting. Grants, tuples and invariants are not part of it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct EngineSpec {
+    /// The permission catalog.
     pub catalog: CatalogExport,
+    /// Role inheritance, one entry per role. Empty when absent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<RoleSpec>,
     /// `None` turns ReBAC off; `Some(vec![])` turns it on with every relation holding only its own
     /// tuples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relations: Option<Vec<RelationSpec>>,
+    /// How the deciding grant is picked; [`StrategySpec::DenyOverrides`] when absent.
     #[serde(default)]
     pub strategy: StrategySpec,
+    /// Built-in overrides to install. See [`EngineBuilder::override_except`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<OverrideSpec>,
+    /// Deepest relation chain a check follows; the engine's default when `None`. See
+    /// [`EngineBuilder::max_relation_depth`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_relation_depth: Option<usize>,
 }
 
+/// Inheritance of one role: it also has everything the roles in `inherits` have.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RoleSpec {
+    /// The inheriting role.
     pub role: String,
+    /// The roles it inherits from. A cycle across entries is refused as [`SpecError::Roles`].
     pub inherits: Vec<String>,
 }
 
+/// How one relation of a resource kind is derived: part of the ReBAC schema.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RelationSpec {
+    /// Resource kind the relation belongs to.
     pub kind: String,
+    /// Relation name, such as `viewer`.
     pub relation: String,
+    /// What the relation includes besides its own stored tuples.
     pub rewrite: Rewrite,
 }
 
+/// The strategy that picks the deciding grant, by name.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StrategySpec {
+    /// [`MostSpecific`]: the most specific step with any grant decides. Opt-in.
     MostSpecific,
+    /// [`DenyOverrides`]: any applicable deny wins, at any step. The default.
     #[default]
     DenyOverrides,
+    /// [`PermitOverrides`]: any applicable allow wins over a deny.
     PermitOverrides,
+    /// [`FirstApplicable`]: the first applicable grant, in source order, decides.
     FirstApplicable,
 }
 
+/// Which built-in override an [`OverrideSpec`] installs. In JSON the variant is the `kind` field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum OverrideRule {
     /// [`ResourceOwner`]: the subject's id is in the resource's `attr` attribute.
-    ResourceOwner { attr: String },
+    ResourceOwner {
+        /// Name of the resource attribute that holds the owner's subject id.
+        attr: String,
+    },
     /// [`PermissionHolder`]: the subject has `permission` on the resource.
-    PermissionHolder { permission: String },
+    PermissionHolder {
+        /// Key of the permission that confers the override.
+        permission: String,
+    },
 }
 
+/// An override of the engine in declarative form: a rule and the permissions it leaves alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OverrideSpec {
+    /// The rule; its fields sit beside `except` in JSON.
     #[serde(flatten)]
     pub rule: OverrideRule,
     /// Permissions (and the ones they grant) outside the reach of this override.
@@ -101,6 +167,7 @@ pub struct OverrideSpec {
 }
 
 impl OverrideSpec {
+    /// An override of `rule` with no exceptions.
     pub fn new(rule: OverrideRule) -> Self {
         Self {
             rule,
@@ -108,6 +175,8 @@ impl OverrideSpec {
         }
     }
 
+    /// Sets the permissions outside the reach of the override. An unknown permission is refused when
+    /// the engine is built.
     #[must_use]
     pub fn with_except(mut self, except: Vec<String>) -> Self {
         self.except = except;
@@ -116,6 +185,13 @@ impl OverrideSpec {
 }
 
 impl EngineSpec {
+    /// An [`EngineBuilder`] configured from the spec, to add what JSON cannot carry (condition
+    /// functions, custom overrides) before building.
+    ///
+    /// # Errors
+    ///
+    /// [`SpecError::Catalog`] for an invalid catalog, [`SpecError::Roles`] for an inheritance cycle,
+    /// [`SpecError::Engine`] for an override exception outside the catalog.
     pub fn builder(&self) -> Result<EngineBuilder, SpecError> {
         let catalog = Catalog::from_export(self.catalog.clone())?;
         let mut roles = RoleGraph::builder();
@@ -152,6 +228,11 @@ impl EngineSpec {
         Ok(builder)
     }
 
+    /// Builds the [`Engine`] the spec describes.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`EngineSpec::builder`].
     pub fn build(&self) -> Result<Engine, SpecError> {
         Ok(self.builder()?.build()?)
     }
@@ -161,6 +242,11 @@ impl EngineSpec {
     /// relations and overrides is part of the policy). Strings are escaped as `serde_json` does and
     /// numbers are written in their shortest form. Absent optional fields are omitted, as in the
     /// serialization of the spec. The same spec gives the same bytes on every platform.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: the spec holds only strings, numbers, booleans and maps with string keys,
+    /// which always serialize.
     pub fn canonical_json(&self) -> String {
         let value = serde_json::to_value(self).expect("EngineSpec always serializes");
         let mut out = String::new();
@@ -183,6 +269,10 @@ impl EngineSpec {
 
     /// Like [`EngineSpec::builder`], and the engine stamps each decision with this spec's
     /// [`policy hash`](EngineSpec::policy_hash) and, when given, the application's `version`.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`EngineSpec::builder`].
     #[cfg(feature = "audit")]
     pub fn stamped_builder(&self, version: Option<&str>) -> Result<EngineBuilder, SpecError> {
         let mut builder = self.builder()?.policy_hash(self.policy_hash());
@@ -229,15 +319,24 @@ fn write_canonical(value: &serde_json::Value, out: &mut String) {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum InvariantSpec {
+    /// [`CatalogConformance`]: every grant must be valid against the catalog.
     CatalogConformance,
+    /// [`NoSelfManagement`]: an actor does not change their own access.
     NoSelfManagement,
+    /// [`RequirePermission`]: the actor must hold `permission` on `resource` before the change.
     RequirePermission {
+        /// Key of the required permission.
         permission: String,
+        /// Resource the permission is checked on.
         resource: Resource,
     },
+    /// [`NoLockout`]: after a change, `members` can still exercise `permissions` on `resource`.
     NoLockout {
+        /// Critical permissions.
         permissions: Vec<String>,
+        /// Members that must still be able to exercise them.
         members: Vec<Subject>,
+        /// Resource the permissions are checked on.
         resource: Resource,
         /// Reserve whose administrator-role assignment the refusal proposes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,24 +346,31 @@ pub enum InvariantSpec {
     Prerequisites,
     /// [`NonDelegable`]: only whoever holds `manager` grants a non-delegable permission.
     NonDelegable {
+        /// Key of the management permission that allows delegating.
         manager: String,
     },
     /// [`ManagementOnly`]: management-only permissions go only to the listed roles.
     ManagementOnly {
+        /// The management roles.
         roles: Vec<String>,
     },
     /// [`NoEscalation`]: the actor only grants what they hold, unless they hold the bypass.
     NoEscalation {
+        /// Permission that exempts its holder; `None` for no exemption.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bypass: Option<Bypass>,
     },
+    /// [`Forbid`]: `permissions` are never granted to `subject`.
     Forbid {
+        /// Who is barred.
         subject: SubjectMatcher,
+        /// The permissions they may not receive.
         permissions: Vec<String>,
     },
     /// [`SeparationOfDuties`]: nobody accumulates two members of a set the catalog declares
     /// `mutually_exclusive`. `subjects` are the known subjects an added grant is also judged against.
     SeparationOfDuties {
+        /// Known subjects an added grant is also judged against.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         subjects: Vec<Subject>,
     },
@@ -275,11 +381,14 @@ pub enum InvariantSpec {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ReserveSpec {
+    /// The administrator role assignment a refusal proposes.
     pub admin_role: RoleAssignment,
+    /// Subjects that may receive it.
     pub subjects: Vec<Subject>,
 }
 
 impl InvariantSpec {
+    /// Returns `governance` with the invariant this spec describes added.
     pub fn add_to(&self, governance: Governance) -> Governance {
         match self.clone() {
             InvariantSpec::CatalogConformance => governance.with(CatalogConformance),

@@ -79,11 +79,14 @@ pub enum Placement {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NoteAnchor {
+    /// Id of the element, as built by the functions of [`ids`] (`grant:g1`, `permission:org.read`).
     pub element: String,
+    /// Which side of the element the comment sits on.
     pub placement: Placement,
 }
 
 impl NoteAnchor {
+    /// An anchor on `element` (an id from [`ids`]) at `placement`.
     pub fn new(element: impl Into<String>, placement: Placement) -> Self {
         Self {
             element: element.into(),
@@ -96,9 +99,13 @@ impl NoteAnchor {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NoteOrigin {
+    /// The name of the source, as given to [`parse`](crate::dsl::parse).
     pub file: String,
+    /// The syntax the source was written in.
     pub language: Language,
+    /// Line of the comment, 1-based.
     pub line: u32,
+    /// Column of the comment, 1-based, counted in characters.
     pub column: u32,
     /// The field of the element the comment was written next to (`when`, `label`), if it was
     /// next to one: a hint for the printer to put it back in the same place. The anchor does not
@@ -108,6 +115,7 @@ pub struct NoteOrigin {
 }
 
 impl NoteOrigin {
+    /// The origin of a comment at `line` and `column` of `file`, with no field.
     pub fn new(file: impl Into<String>, language: Language, line: u32, column: u32) -> Self {
         Self {
             file: file.into(),
@@ -118,6 +126,7 @@ impl NoteOrigin {
         }
     }
 
+    /// Records the field of the element the comment was written next to.
     #[must_use]
     pub fn with_field(mut self, field: impl Into<String>) -> Self {
         self.field = Some(field.into());
@@ -129,12 +138,16 @@ impl NoteOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Note {
+    /// The text of the comment, without the comment marker.
     pub text: String,
+    /// The element the comment belongs to and its side.
     pub anchor: NoteAnchor,
+    /// Where it was read; ignored by [`Policy::equivalent`].
     pub origin: NoteOrigin,
 }
 
 impl Note {
+    /// A comment with `text`, attached at `anchor` and read at `origin`.
     pub fn new(text: impl Into<String>, anchor: NoteAnchor, origin: NoteOrigin) -> Self {
         Self {
             text: text.into(),
@@ -146,30 +159,79 @@ impl Note {
 
 /// A whole policy: the engine spec, the facts and rules around it, and the notes. It serializes to
 /// the canonical JSON, the same for every syntax.
+///
+/// [`dsl::parse`](crate::dsl::parse) produces one; [`Policy::engine_spec`] gives the part the engine
+/// is built from, and the grants, subjects and tuples are the data a decision runs over.
+///
+/// # Examples
+///
+/// ```
+/// use strig::dsl::parse;
+/// use strig::{Context, Request, Resource, Subject};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let source = "language blocks
+///
+/// target_kinds = [project]
+///
+/// permission project.view {
+///   targets = [project]
+/// }
+///
+/// role member {
+/// }
+///
+/// grant g1 {
+///   effect = allow
+///   subject = role member
+///   permission = project.view
+///   target = project
+/// }
+/// ";
+/// let policy = parse("policy.strig", source)?.policy;
+/// let engine = policy.engine_spec().build()?;
+///
+/// let ana = Subject::user("ana").with_role("member");
+/// let project = Resource::new("project", "p1");
+/// let ctx = Context::new(&policy.grants);
+/// assert!(engine.check(&ctx, &Request::new(&ana, "project.view", &project)));
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Policy {
+    /// Permissions, target kinds and separation-of-duties rules.
     pub catalog: CatalogExport,
+    /// Roles and what each inherits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<RoleSpec>,
     /// `Some` only when the source has a `relation` block, as in [`EngineSpec`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relations: Option<Vec<RelationSpec>>,
+    /// How the deciding grant is picked among the applicable ones.
     #[serde(default)]
     pub strategy: StrategySpec,
+    /// Overrides that apply before grants (resource owner, permission holder).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<OverrideSpec>,
+    /// Depth limit of a relation check; `None` keeps the engine default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_relation_depth: Option<usize>,
+    /// Subjects declared in the source, with their roles and attributes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subjects: Vec<Subject>,
+    /// The grants. They are data for a [`Context`](crate::Context), not part of the engine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<Grant>,
+    /// Relation tuples declared in the source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tuples: Vec<Tuple>,
+    /// Rules a change to the grants must keep, as governance enforces them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invariants: Vec<InvariantSpec>,
+    /// The comments of the source, kept so the text can be printed back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Note>,
 }
@@ -196,12 +258,17 @@ impl Policy {
         }
     }
 
-    /// The canonical JSON of the policy. A policy that names a time zone in some condition starts
-    /// with `"schema": 3`, so that a reader of schema 2 refuses it instead of ignoring the zone;
-    /// one that names fields in a grant or a permission starts with `"schema": 4`, so that an older
-    /// reader refuses it instead of reading a field-restricted grant as a whole-resource one; one
-    /// that declares separation of duties starts with `"schema": 5`; any
-    /// other policy carries no `schema`.
+    /// The canonical JSON of the policy.
+    ///
+    /// A policy that names a time zone in some condition starts with `"schema": 3`, so that a reader
+    /// of schema 2 refuses it instead of ignoring the zone. One that names fields in a grant or a
+    /// permission starts with `"schema": 4`, so that an older reader refuses it instead of reading a
+    /// field-restricted grant as a whole-resource one. One that declares separation of duties starts
+    /// with `"schema": 5`. Any other policy carries no `schema`.
+    ///
+    /// # Errors
+    ///
+    /// [`serde_json::Error`] when serialization fails.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         let json = serde_json::to_string_pretty(self)?;
         let needs_zones = self
@@ -233,6 +300,11 @@ impl Policy {
 
     /// Reads the canonical JSON, with or without `schema`; a `schema` above what this reader knows
     /// is an error. It does not validate: call [`Policy::validate`].
+    ///
+    /// # Errors
+    ///
+    /// [`serde_json::Error`] when the text is not JSON, has an unknown field, does not fit the policy
+    /// shape, or carries a `schema` newer than [`DSL_SCHEMA`](crate::dsl::DSL_SCHEMA).
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         use serde::de::Error as _;
         let mut document: serde_json::Value = serde_json::from_str(json)?;
@@ -259,10 +331,11 @@ impl Policy {
         self.clone().canonical().canonical_value() == other.clone().canonical().canonical_value()
     }
 
-    /// The policy with what has no meaning in its order put in a fixed one: the kinds, the roles
-    /// (and what each inherits), the relations, the subjects and the tuples are sorted, and the
-    /// notes are grouped by anchor with the comments of one anchor in the order they were written.
-    /// Every syntax reads into this order, so the same policy has the same JSON in all of them.
+    /// The policy with every order that carries no meaning put in a fixed one.
+    ///
+    /// The kinds, the roles (and what each inherits), the relations, the subjects and the tuples are
+    /// sorted, and the notes are grouped by anchor with the comments of one anchor in the order they
+    /// were written. Every syntax reads into this order, so the same policy has the same JSON in all of them.
     #[must_use]
     pub fn canonical(mut self) -> Policy {
         self.catalog.target_kinds.sort();
@@ -300,47 +373,66 @@ fn json_key<T: Serialize>(item: &T) -> String {
 }
 
 /// Element ids: the stable names notes are anchored with, and the keys of [`Origins`].
+///
+/// An id is a plain string: `permission:org.read`, `grant:g1`, `subject:user:ana/assign:editor`. A
+/// field of an element is the element id, a slash and the field name (`grant:g1/when`).
 pub mod ids {
+    /// The `language` header.
     pub const LANGUAGE: &str = "language";
+    /// The `target_kinds` list.
     pub const TARGET_KINDS: &str = "target_kinds";
+    /// The `broad_targets` list.
     pub const BROAD_TARGETS: &str = "broad_targets";
+    /// The `strategy` setting.
     pub const STRATEGY: &str = "strategy";
+    /// The `max_depth` setting.
     pub const MAX_DEPTH: &str = "max_depth";
+    /// The section that lists the tuples.
     pub const TUPLES: &str = "tuples";
+    /// The section that lists the relations.
     pub const RELATIONS: &str = "relations";
 
+    /// Id of the permission `key`: `permission:<key>`.
     pub fn permission(key: &str) -> String {
         format!("permission:{key}")
     }
 
+    /// Id of the role `name`: `role:<name>`.
     pub fn role(name: &str) -> String {
         format!("role:{name}")
     }
 
+    /// Id of a subject: `subject:<kind>:<id>`.
     pub fn subject(kind: &str, id: &str) -> String {
         format!("subject:{kind}:{id}")
     }
 
+    /// Id of a role assignment under a subject id: `<subject>/assign:<role>`.
     pub fn assign(subject: &str, role: &str) -> String {
         format!("{subject}/assign:{role}")
     }
 
+    /// Id of the grant `id`: `grant:<id>`.
     pub fn grant(id: &str) -> String {
         format!("grant:{id}")
     }
 
+    /// Id of a relation: `relation:<kind>#<relation>`.
     pub fn relation(kind: &str, relation: &str) -> String {
         format!("relation:{kind}#{relation}")
     }
 
+    /// Id of a tuple from its text (`object#relation@subject`): `tuple:<text>`.
     pub fn tuple(text: &str) -> String {
         format!("tuple:{text}")
     }
 
+    /// Id of the resource-owner override on the attribute `attr`.
     pub fn override_owner(attr: &str) -> String {
         format!("override:resource_owner:{attr}")
     }
 
+    /// Id of the permission-holder override for `permission`.
     pub fn override_holder(permission: &str) -> String {
         format!("override:permission_holder:{permission}")
     }
@@ -350,15 +442,19 @@ pub mod ids {
         format!("separation:{name}")
     }
 
+    /// Id of an invariant: `invariant:<kind>:<ordinal>`, where `ordinal` counts the invariants of
+    /// that kind in the policy.
     pub fn invariant(kind: &str, ordinal: usize) -> String {
         format!("invariant:{kind}:{ordinal}")
     }
 
+    /// Id of a field of an element: `<element>/<field>`.
     pub fn field(element: &str, field: &str) -> String {
         format!("{element}/{field}")
     }
 
-    /// Splits the id of an extent into its element and the field under it, if any:
+    /// Splits an id into its element and the field under it, if any.
+    ///
     /// `grant:g/when` is the element `grant:g` and the field `when`, while a role assignment
     /// (`subject:user:a/assign:r`) is an element of its own.
     pub fn split(id: &str) -> (&str, Option<&str>) {
@@ -419,6 +515,7 @@ impl Origins {
         self.0.get(id)
     }
 
+    /// Every recorded id and its position, ordered by id.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Location)> {
         self.0.iter().map(|(id, at)| (id.as_str(), at))
     }

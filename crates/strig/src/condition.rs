@@ -1,3 +1,9 @@
+//! Conditions that narrow a grant: attribute comparisons, time windows, network ranges and
+//! relations.
+//!
+//! A [`Condition`] is evaluated against an [`EvalContext`]. One that cannot be evaluated (a missing
+//! attribute, a type mismatch, no instant for a time condition) never opens access.
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
@@ -19,175 +25,275 @@ use crate::subject::Subject;
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum Operand {
-    Attr { attr: String },
+    /// An attribute path such as `subject.department`, resolved at decision time. A path that
+    /// resolves to nothing makes the condition fail with [`ConditionError::MissingAttribute`].
+    Attr {
+        /// The path, `<root>.<name>`.
+        attr: String,
+    },
+    /// A literal value. In JSON it is the bare value, with no wrapper.
     Lit(Value),
 }
 
 impl Operand {
+    /// An attribute operand for `path` (`subject.id`, `resource.owner`, `env.ip`, `tuple.level`).
     pub fn attr(path: impl Into<String>) -> Self {
         Self::Attr { attr: path.into() }
     }
 
+    /// A literal operand.
     pub fn lit(value: impl Into<Value>) -> Self {
         Self::Lit(value.into())
     }
 }
 
 /// Serializable ABAC condition, stored together with the grant.
+///
+/// A condition evaluates to `Ok(true)`, `Ok(false)` or an error. Inside the engine an error never
+/// opens access: it drops an `allow` and keeps a `deny`. In JSON the variant is the `op` field in
+/// snake_case.
+///
+/// # Examples
+///
+/// ```
+/// use strig::{Attributes, Condition, ConditionRegistry, EvalContext, Operand, Resource, Subject};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let condition = Condition::eq(Operand::attr("subject.department"), Operand::attr("resource.department"));
+///
+/// let ana = Subject::user("ana").with_attr("department", "sales");
+/// let report = Resource::new("report", "r1").with_attr("department", "sales");
+/// let env = Attributes::new();
+/// let ctx = EvalContext::new(&ana, &report, &env);
+/// assert!(condition.evaluate(&ctx, &ConditionRegistry::new())?);
+///
+/// // A missing attribute is an error, never `true`.
+/// let other = Resource::new("report", "r2");
+/// let ctx = EvalContext::new(&ana, &other, &env);
+/// assert!(condition.evaluate(&ctx, &ConditionRegistry::new()).is_err());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Condition {
+    /// `left` equals `right`; an integer equals the float of the same value.
     Eq {
+        /// Left side.
         left: Operand,
+        /// Right side.
         right: Operand,
     },
+    /// `left` differs from `right`; the negation of [`Condition::Eq`].
     Ne {
+        /// Left side.
         left: Operand,
+        /// Right side.
         right: Operand,
     },
+    /// `left` is less than `right`. Numbers, text and booleans compare within their own type;
+    /// other pairings fail with [`ConditionError::TypeMismatch`].
     Lt {
+        /// Left side.
         left: Operand,
+        /// Right side.
         right: Operand,
     },
+    /// `left` is less than or equal to `right`; see [`Condition::Lt`].
     Le {
+        /// Left side.
         left: Operand,
+        /// Right side.
         right: Operand,
     },
+    /// `left` is greater than `right`; see [`Condition::Lt`].
     Gt {
+        /// Left side.
         left: Operand,
+        /// Right side.
         right: Operand,
     },
+    /// `left` is greater than or equal to `right`; see [`Condition::Lt`].
     Ge {
+        /// Left side.
         left: Operand,
+        /// Right side.
         right: Operand,
     },
-    /// `item` belongs to the list `set`.
+    /// `item` belongs to the list `set`. A `set` that is not a list fails with
+    /// [`ConditionError::TypeMismatch`].
     In {
+        /// The value looked up.
         item: Operand,
+        /// The list searched.
         set: Operand,
     },
     /// Text `left` starts with text `right`.
     StartsWith {
+        /// The text tested.
         left: Operand,
+        /// The prefix.
         right: Operand,
     },
     /// Text `left` ends with text `right`.
     EndsWith {
+        /// The text tested.
         left: Operand,
+        /// The suffix.
         right: Operand,
     },
     /// Text `left` contains text `right` as a substring, or list `left` has `right` as an element.
     Contains {
+        /// The text or list searched.
         left: Operand,
+        /// The substring or element looked for.
         right: Operand,
     },
     /// The list `left` has at least one element that belongs to the list `right`.
     AnyIn {
+        /// The list whose elements are looked up.
         left: Operand,
+        /// The list searched.
         right: Operand,
     },
     /// Every element of the list `left` belongs to the list `right`; an empty `left` holds.
     AllIn {
+        /// The list whose elements are looked up.
         left: Operand,
+        /// The list searched.
         right: Operand,
     },
     /// The IPv4 or IPv6 address `item` lies inside the CIDR `set`, or inside one of the CIDRs of
     /// the list `set`. An address without a prefix length stands for a single host.
     IpIn {
+        /// The address, as text.
         item: Operand,
+        /// A CIDR as text, or a list of them.
         set: Operand,
     },
     /// The time of day of the decision instant is in `[from, until)`, both as `HH:MM`. A window
     /// with `from` after `until` crosses midnight; equal bounds make an empty window. The clock is
     /// UTC, or the wall clock of the IANA zone `tz` (`America/Sao_Paulo`); see [`Condition::in_tz`].
     TimeBetween {
+        /// Start of the window (inclusive), `HH:MM`.
         from: String,
+        /// End of the window (exclusive), `HH:MM`.
         until: String,
+        /// IANA zone name; `None` reads the clock in UTC.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tz: Option<String>,
     },
     /// The weekday of the decision instant is one of `days` (`mon` to `sun`), in UTC or in the
     /// zone `tz`.
     WeekdayIn {
+        /// Weekday abbreviations, `mon` to `sun`.
         days: Vec<String>,
+        /// IANA zone name; `None` reads the calendar in UTC.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tz: Option<String>,
     },
     /// The attribute exists.
     Exists {
+        /// The attribute path tested.
         attr: String,
     },
+    /// Every condition in `of` holds, checked in order; stops at the first `false` or error. An
+    /// empty list holds.
     All {
+        /// The conditions.
         of: Vec<Condition>,
     },
+    /// At least one condition in `of` holds, checked in order; stops at the first `true` or error.
+    /// An empty list does not hold.
     Any {
+        /// The conditions.
         of: Vec<Condition>,
     },
+    /// The condition does not hold. An error in it stays an error.
     Not {
+        /// The negated condition.
         cond: Box<Condition>,
     },
     /// Function registered in the engine's [`ConditionRegistry`].
     Call {
+        /// Name the function is registered under. An unregistered name fails with
+        /// [`ConditionError::UnknownFunction`].
         func: String,
+        /// Arguments, resolved before the call.
         #[serde(default)]
         args: Vec<Operand>,
     },
 }
 
 impl Condition {
+    /// Builds [`Condition::Eq`].
     pub fn eq(left: Operand, right: Operand) -> Self {
         Self::Eq { left, right }
     }
 
+    /// Builds [`Condition::Ne`].
     pub fn ne(left: Operand, right: Operand) -> Self {
         Self::Ne { left, right }
     }
 
+    /// Builds [`Condition::Lt`].
     pub fn lt(left: Operand, right: Operand) -> Self {
         Self::Lt { left, right }
     }
 
+    /// Builds [`Condition::Le`].
     pub fn le(left: Operand, right: Operand) -> Self {
         Self::Le { left, right }
     }
 
+    /// Builds [`Condition::Gt`].
     pub fn gt(left: Operand, right: Operand) -> Self {
         Self::Gt { left, right }
     }
 
+    /// Builds [`Condition::Ge`].
     pub fn ge(left: Operand, right: Operand) -> Self {
         Self::Ge { left, right }
     }
 
+    /// Builds [`Condition::In`].
     pub fn is_in(item: Operand, set: Operand) -> Self {
         Self::In { item, set }
     }
 
+    /// Builds [`Condition::StartsWith`].
     pub fn starts_with(left: Operand, right: Operand) -> Self {
         Self::StartsWith { left, right }
     }
 
+    /// Builds [`Condition::EndsWith`].
     pub fn ends_with(left: Operand, right: Operand) -> Self {
         Self::EndsWith { left, right }
     }
 
+    /// Builds [`Condition::Contains`].
     pub fn contains(left: Operand, right: Operand) -> Self {
         Self::Contains { left, right }
     }
 
+    /// Builds [`Condition::AnyIn`].
     pub fn any_in(left: Operand, right: Operand) -> Self {
         Self::AnyIn { left, right }
     }
 
+    /// Builds [`Condition::AllIn`].
     pub fn all_in(left: Operand, right: Operand) -> Self {
         Self::AllIn { left, right }
     }
 
+    /// Builds [`Condition::IpIn`].
     pub fn ip_in(item: Operand, set: Operand) -> Self {
         Self::IpIn { item, set }
     }
 
+    /// Builds a UTC [`Condition::TimeBetween`] over `[from, until)`, both `HH:MM`. Chain
+    /// [`Condition::in_tz`] for a local clock.
     pub fn time_between(from: impl Into<String>, until: impl Into<String>) -> Self {
         Self::TimeBetween {
             from: from.into(),
@@ -196,6 +302,8 @@ impl Condition {
         }
     }
 
+    /// Builds a UTC [`Condition::WeekdayIn`] over `days` (`mon` to `sun`). Chain [`Condition::in_tz`]
+    /// for a local calendar.
     pub fn weekday_in<S: Into<String>>(days: impl IntoIterator<Item = S>) -> Self {
         Self::WeekdayIn {
             days: days.into_iter().map(Into::into).collect(),
@@ -228,27 +336,32 @@ impl Condition {
         self
     }
 
+    /// Builds [`Condition::Exists`].
     pub fn exists(attr: impl Into<String>) -> Self {
         Self::Exists { attr: attr.into() }
     }
 
+    /// Builds [`Condition::All`].
     pub fn all(of: impl IntoIterator<Item = Condition>) -> Self {
         Self::All {
             of: of.into_iter().collect(),
         }
     }
 
+    /// Builds [`Condition::Any`].
     pub fn any(of: impl IntoIterator<Item = Condition>) -> Self {
         Self::Any {
             of: of.into_iter().collect(),
         }
     }
 
+    /// Builds [`Condition::Not`].
     #[allow(clippy::should_implement_trait)]
     pub fn not(cond: Condition) -> Self {
         Self::Not { cond: Box::new(cond) }
     }
 
+    /// Builds [`Condition::Call`].
     pub fn call(func: impl Into<String>, args: impl IntoIterator<Item = Operand>) -> Self {
         Self::Call {
             func: func.into(),
@@ -273,6 +386,10 @@ impl Condition {
     }
 
     /// Evaluates without a decision instant: the time conditions fail with a missing `now`.
+    ///
+    /// # Errors
+    ///
+    /// A [`ConditionError`]: the same cases as [`Condition::evaluate_at`].
     pub fn evaluate(&self, ctx: &EvalContext<'_>, registry: &ConditionRegistry) -> Result<bool, ConditionError> {
         self.evaluate_at(ctx, registry, None)
     }
@@ -280,6 +397,17 @@ impl Condition {
     /// Evaluates at `now`, in milliseconds since the Unix epoch, the instant that `time_between` and
     /// `weekday_in` read, always in UTC. The core reads no clock; without an instant those two fail
     /// with [`ConditionError::MissingAttribute`], so an `allow` they guard does not apply.
+    ///
+    /// # Errors
+    ///
+    /// - [`ConditionError::MissingAttribute`]: an operand resolves to nothing, or a time condition has
+    ///   no `now`.
+    /// - [`ConditionError::BadPath`]: an attribute path has no known root or no dot.
+    /// - [`ConditionError::TypeMismatch`]: operands of the wrong type, an unparsable time, weekday or
+    ///   CIDR, or values that cannot be ordered.
+    /// - [`ConditionError::UnknownFunction`]: a [`Condition::Call`] names a function the registry does
+    ///   not hold.
+    /// - [`ConditionError::Function`]: a registered function failed, or a time zone name is unknown.
     pub fn evaluate_at(
         &self,
         ctx: &EvalContext<'_>,
@@ -403,27 +531,40 @@ impl Condition {
     }
 }
 
+/// Why a [`Condition`] could not be evaluated. The engine treats every variant as "does not hold"
+/// for an `allow` and "holds" for a `deny`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConditionError {
+    /// An attribute is absent; carries its path. Also raised for a time condition without `now`.
     #[error("atributo ausente: {0}")]
     MissingAttribute(String),
+    /// An attribute path has no `.` or a root other than `subject`, `resource`, `env` or `tuple`.
     #[error("invalid attribute path: {0}")]
     BadPath(String),
+    /// Operands of the wrong type for the operator, or text that does not parse; carries the detail.
     #[error("incompatible types: {0}")]
     TypeMismatch(String),
+    /// A [`Condition::Call`] names a function missing from the [`ConditionRegistry`].
     #[error("unregistered function: {0}")]
     UnknownFunction(String),
+    /// A registered function reported its own failure, or a time zone could not be resolved.
     #[error("{0}")]
     Function(String),
 }
 
 /// What a condition sees during the decision.
+///
+/// Build one with [`EvalContext::new`] and pass it to [`Condition::evaluate`].
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct EvalContext<'a> {
+    /// The subject; read as `subject.<name>`.
     pub subject: &'a Subject,
+    /// The resource; read as `resource.<name>`.
     pub resource: &'a Resource,
+    /// Environment attributes the caller supplies (request IP, `now`, tenant flags); read as
+    /// `env.<name>`.
     pub env: &'a Attributes,
     /// Parameters stored with a relationship tuple, read as `tuple.<name>`. Only the condition of a
     /// tuple sees them; elsewhere the root `tuple` resolves to nothing.
@@ -431,6 +572,7 @@ pub struct EvalContext<'a> {
 }
 
 impl<'a> EvalContext<'a> {
+    /// A context with no tuple parameters.
     pub fn new(subject: &'a Subject, resource: &'a Resource, env: &'a Attributes) -> Self {
         Self {
             subject,
@@ -448,6 +590,16 @@ impl<'a> EvalContext<'a> {
 }
 
 impl EvalContext<'_> {
+    /// Resolves an attribute path to its value, or `None` when the attribute is absent.
+    ///
+    /// `subject.id`, `subject.kind`, `resource.id` and `resource.kind` come from the identity;
+    /// `resource.id` and `resource.kind` read the most specific step of the resource path. Other
+    /// names come from the attribute maps.
+    ///
+    /// # Errors
+    ///
+    /// [`ConditionError::BadPath`] when `path` has no `.` or its root is not `subject`, `resource`,
+    /// `env` or `tuple`.
     pub fn resolve(&self, path: &str) -> Result<Option<Value>, ConditionError> {
         let (root, name) = path
             .split_once('.')
@@ -685,19 +837,44 @@ fn local_time(now: Option<u64>, tz: Option<&str>) -> Result<LocalTime, Condition
     })
 }
 
+/// A function callable from [`Condition::Call`]: takes the resolved arguments and returns whether the
+/// condition holds, or an error that fails the condition closed.
 pub type ConditionFn = Arc<dyn Fn(&[Value]) -> Result<bool, ConditionError> + Send + Sync>;
 
 /// Functions that conditions can call by name. ABAC extension point.
+///
+/// Register application code here and refer to it from [`Condition::Call`]. Give it to the engine
+/// with [`EngineBuilder::conditions`](crate::EngineBuilder::conditions), or pass it to
+/// [`Condition::evaluate`] directly.
+///
+/// # Examples
+///
+/// ```
+/// use strig::{Attributes, Condition, ConditionRegistry, EvalContext, Operand, Resource, Subject, Value};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let registry = ConditionRegistry::new().register("is_even", |args| {
+///     Ok(matches!(args, [Value::Int(n)] if n % 2 == 0))
+/// });
+/// let condition = Condition::call("is_even", [Operand::lit(4)]);
+///
+/// let (ana, doc, env) = (Subject::user("ana"), Resource::new("doc", "d1"), Attributes::new());
+/// assert!(condition.evaluate(&EvalContext::new(&ana, &doc, &env), &registry)?);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Default)]
 pub struct ConditionRegistry {
     fns: HashMap<String, ConditionFn>,
 }
 
 impl ConditionRegistry {
+    /// An empty registry.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Registers `f` under `name`, replacing an earlier function of that name.
     pub fn register(
         mut self,
         name: impl Into<String>,
@@ -707,10 +884,12 @@ impl ConditionRegistry {
         self
     }
 
+    /// The function registered under `name`, if any.
     pub fn get(&self, name: &str) -> Option<&ConditionFn> {
         self.fns.get(name)
     }
 
+    /// Is a function registered under `name`?
     pub fn contains(&self, name: &str) -> bool {
         self.fns.contains_key(name)
     }

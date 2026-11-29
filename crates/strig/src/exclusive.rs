@@ -47,8 +47,11 @@ pub const DEFAULT_PREEMPT_PERMISSION: &str = "exclusive.preempt";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Lease {
+    /// The resource that is held.
     pub resource: ObjectRef,
+    /// Who holds it.
     pub holder: ObjectRef,
+    /// Priority the holder claimed with; a later claim preempts only with a strictly higher one.
     pub priority: i64,
     /// Milliseconds since the Unix epoch.
     pub acquired_at: u64,
@@ -57,6 +60,7 @@ pub struct Lease {
 }
 
 impl Lease {
+    /// A lease with every field given. Use [`Lease::granted`] to build the one a [`Claim`] creates.
     pub fn new(resource: ObjectRef, holder: ObjectRef, priority: i64, acquired_at: u64, expires_at: u64) -> Self {
         Self {
             resource,
@@ -69,6 +73,7 @@ impl Lease {
 }
 
 impl Lease {
+    /// True while `now` (milliseconds since the Unix epoch) is before [`expires_at`](Lease::expires_at).
     pub fn is_active(&self, now: u64) -> bool {
         now < self.expires_at
     }
@@ -106,6 +111,9 @@ pub struct Terms {
 }
 
 impl Terms {
+    /// Terms with `priority` and a lifetime of `ttl_ms` milliseconds.
+    ///
+    /// A zero lifetime is accepted here and refused by the registry with [`ExclusiveError::ZeroTtl`].
     #[must_use]
     pub fn new(priority: i64, ttl_ms: u64) -> Self {
         Self { priority, ttl_ms }
@@ -116,12 +124,16 @@ impl Terms {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Claim {
+    /// The resource to own.
     pub resource: ObjectRef,
+    /// Who would own it.
     pub holder: ObjectRef,
+    /// Priority and lifetime asked for.
     pub terms: Terms,
 }
 
 impl Claim {
+    /// A claim by `holder` on `resource` with `terms`.
     #[must_use]
     pub fn new(resource: ObjectRef, holder: ObjectRef, terms: Terms) -> Self {
         Self {
@@ -136,7 +148,9 @@ impl Claim {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Preemption {
+    /// A held resource stays with its holder, whatever the priorities.
     Forbidden,
+    /// A claim with a strictly higher priority than the holder's takes the resource.
     Allowed,
 }
 
@@ -148,9 +162,15 @@ pub enum Acquisition {
     /// already held it (the lease is replaced).
     Granted,
     /// The claimant took the resource from `previous`, whose holder the application should tell.
-    Preempted { previous: Lease },
+    Preempted {
+        /// The lease that was taken over, with its holder and priority.
+        previous: Lease,
+    },
     /// Someone else holds it and the claimant cannot take it.
-    Busy { holder: Lease },
+    Busy {
+        /// The lease that blocks the claim.
+        holder: Lease,
+    },
 }
 
 impl Acquisition {
@@ -180,7 +200,10 @@ pub enum OwnedChange {
     /// There is no active lease on the resource.
     NotHeld,
     /// Another holder has it.
-    NotHolder { holder: ObjectRef },
+    NotHolder {
+        /// The holder that has the lease.
+        holder: ObjectRef,
+    },
 }
 
 impl OwnedChange {
@@ -200,25 +223,43 @@ impl OwnedChange {
 #[error("exclusive ownership store failure: {0}")]
 pub struct StoreError(pub String);
 
+/// Why an operation of [`ExclusiveRegistry`] failed.
+///
+/// A refused claim is not an error: it is [`Acquisition::Busy`]. Errors are misuse, a missing
+/// permission or a store that failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExclusiveError {
+    /// The lifetime asked for is zero.
     #[error("the ownership deadline must be greater than zero")]
     ZeroTtl,
+    /// Release or renewal on a resource with no active lease.
     #[error("resource {0} is not under exclusive ownership")]
     NotHeld(ObjectRef),
+    /// Release or renewal by someone who is not the holder.
     #[error("resource {resource} belongs to {holder}")]
-    NotHolder { resource: ObjectRef, holder: ObjectRef },
+    NotHolder {
+        /// The resource that was addressed.
+        resource: ObjectRef,
+        /// Its actual holder.
+        holder: ObjectRef,
+    },
+    /// The subject of a checked acquisition has no id.
     #[error("the subject has no id and cannot hold ownership")]
     AnonymousSubject,
+    /// The path of the resource has no step with both kind and id.
     #[error("the resource has no identified step (kind:id) to be exclusive")]
     UnidentifiedResource,
+    /// The lifetime is above the cap set with [`ExclusiveRegistry::with_max_ttl`] (the value).
     #[error("the ownership deadline exceeds the maximum of {0} ms")]
     TtlTooLong(u64),
+    /// The engine denied the hold or the preemption permission (the reason).
     #[error("permission denied: {0}")]
     Denied(String),
+    /// A permission is not in the catalog (its key); see [`ExclusiveRegistry::validate`].
     #[error("permission outside the catalog: {0}")]
     UnknownPermission(String),
+    /// The store failed to read or write.
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The change was applied but its audit record could not be written.
@@ -228,16 +269,41 @@ pub enum ExclusiveError {
 }
 
 /// Persistence of the leases, one per resource.
+///
+/// The four required methods are plain reads and writes. The other methods are the units that must be
+/// atomic; see the module documentation for what a shared store has to override.
 pub trait ExclusiveStore {
+    /// The lease on `resource`, expired or not.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store cannot be read.
     fn get(&self, resource: &ObjectRef) -> Result<Option<Lease>, StoreError>;
     /// Writes the lease, replacing the one on the same resource.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store cannot be written.
     fn put(&mut self, lease: Lease) -> Result<(), StoreError>;
+    /// Deletes the lease on `resource` and returns it; `None` when there was none.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store cannot be written.
     fn remove(&mut self, resource: &ObjectRef) -> Result<Option<Lease>, StoreError>;
     /// Every stored lease, expired or not, ordered by resource.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store cannot be read.
     fn leases(&self) -> Result<Vec<Lease>, StoreError>;
 
     /// Decides and writes a claim as one step ([`Acquisition::decide`]). A store shared between
     /// processes overrides it with one atomic operation; the default reads, decides and writes.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store cannot be read or written.
     fn acquire_lease(&mut self, claim: &Claim, now: u64, preemption: Preemption) -> Result<Acquisition, StoreError> {
         let outcome = Acquisition::decide(self.get(&claim.resource)?, claim, now, preemption);
         if !matches!(outcome, Acquisition::Busy { .. }) {
@@ -247,6 +313,10 @@ pub trait ExclusiveStore {
     }
 
     /// Extends the lease of `holder` to `now + ttl_ms` as one step ([`OwnedChange::decide`]).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store cannot be read or written.
     fn renew_lease(
         &mut self,
         resource: &ObjectRef,
@@ -264,6 +334,10 @@ pub trait ExclusiveStore {
     }
 
     /// Removes the lease of `holder` as one step ([`OwnedChange::decide`]).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store cannot be read or written.
     fn release_lease(&mut self, resource: &ObjectRef, holder: &ObjectRef, now: u64) -> Result<OwnedChange, StoreError> {
         let change = OwnedChange::decide(self.get(resource)?, holder, now);
         if matches!(change, OwnedChange::Applied(_)) {
@@ -274,6 +348,10 @@ pub trait ExclusiveStore {
 
     /// Removes and returns the leases that ran out at `now`, ordered by resource, so a lease
     /// renewed or taken meanwhile by another process is never removed.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store cannot be read or written.
     fn remove_expired(&mut self, now: u64) -> Result<Vec<Lease>, StoreError> {
         let mut expired = Vec::new();
         for lease in self.leases()? {
@@ -293,6 +371,7 @@ pub struct MemoryExclusiveStore {
 }
 
 impl MemoryExclusiveStore {
+    /// An empty store.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -323,11 +402,15 @@ impl ExclusiveStore for MemoryExclusiveStore {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExclusivePermissions {
+    /// Required to hold a resource. [`DEFAULT_HOLD_PERMISSION`] by default.
     pub hold: String,
+    /// Required, on top of `hold`, to take a resource from a lower-priority holder.
+    /// [`DEFAULT_PREEMPT_PERMISSION`] by default.
     pub preempt: String,
 }
 
 impl ExclusivePermissions {
+    /// Permission keys `hold` and `preempt`; both must exist in the catalog.
     pub fn new(hold: impl Into<String>, preempt: impl Into<String>) -> Self {
         Self {
             hold: hold.into(),
@@ -356,6 +439,30 @@ pub fn priority_from_attr(subject: &Subject, key: &str) -> Option<i64> {
 }
 
 /// Exclusive ownership of resources over a store.
+///
+/// # Examples
+///
+/// Without the engine, with a lifetime of one minute and a higher priority that may preempt:
+///
+/// ```
+/// use strig::{Acquisition, Claim, ExclusiveRegistry, ObjectRef, Preemption, Terms};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut registry = ExclusiveRegistry::default();
+/// let room = ObjectRef::new("room", "r1");
+/// let (ana, bo) = (ObjectRef::new("user", "ana"), ObjectRef::new("user", "bo"));
+///
+/// let first = Claim::new(room.clone(), ana, Terms::new(1, 60_000));
+/// assert_eq!(registry.acquire(&first, 0, Preemption::Allowed)?, Acquisition::Granted);
+///
+/// let second = Claim::new(room, bo, Terms::new(5, 60_000));
+/// assert!(matches!(
+///     registry.acquire(&second, 10, Preemption::Allowed)?,
+///     Acquisition::Preempted { .. }
+/// ));
+/// # Ok(())
+/// # }
+/// ```
 pub struct ExclusiveRegistry<S = MemoryExclusiveStore> {
     store: S,
     permissions: ExclusivePermissions,
@@ -371,6 +478,7 @@ impl Default for ExclusiveRegistry<MemoryExclusiveStore> {
 }
 
 impl<S: ExclusiveStore> ExclusiveRegistry<S> {
+    /// A registry over `store` with the default permission names and no cap on lifetimes.
     #[must_use]
     pub fn new(store: S) -> Self {
         Self {
@@ -416,10 +524,12 @@ impl<S: ExclusiveStore> ExclusiveRegistry<S> {
         self
     }
 
+    /// The permission names [`ExclusiveRegistry::acquire_checked`] asks for.
     pub fn permissions(&self) -> &ExclusivePermissions {
         &self.permissions
     }
 
+    /// The underlying store, for reads.
     pub fn store(&self) -> &S {
         &self.store
     }
@@ -445,13 +555,15 @@ impl<S: ExclusiveStore> ExclusiveRegistry<S> {
         Ok(self.store.get(resource)?.filter(|lease| lease.is_active(now)))
     }
 
-    /// Acquires the resource without consulting the engine. Preemption happens only when
-    /// `preemption` is [`Preemption::Allowed`] and the claim's priority is strictly higher than the
-    /// holder's; an equal priority never preempts. Use [`ExclusiveRegistry::acquire_checked`] when
+    /// Acquires the resource without consulting the engine.
+    ///
+    /// Preemption happens only when `preemption` is [`Preemption::Allowed`] and the claim's priority
+    /// is strictly higher than the holder's; an equal priority never preempts. Use [`ExclusiveRegistry::acquire_checked`] when
     /// the claimant is a subject whose permissions matter.
     ///
     /// # Errors
-    /// [`ExclusiveError::ZeroTtl`], or [`ExclusiveError::Store`] / [`ExclusiveError::Audit`].
+    /// [`ExclusiveError::ZeroTtl`], [`ExclusiveError::TtlTooLong`], or [`ExclusiveError::Store`] /
+    /// [`ExclusiveError::Audit`].
     pub fn acquire(&mut self, claim: &Claim, now: u64, preemption: Preemption) -> Result<Acquisition, ExclusiveError> {
         self.check_ttl(claim.terms.ttl_ms)?;
         let outcome = self.store.acquire_lease(claim, now, preemption)?;
@@ -521,8 +633,8 @@ impl<S: ExclusiveStore> ExclusiveRegistry<S> {
     /// hold the resource. Use [`ExclusiveRegistry::renew_checked`] to have the engine decide.
     ///
     /// # Errors
-    /// [`ExclusiveError::ZeroTtl`], [`ExclusiveError::TtlTooLong`], [`ExclusiveError::NotHeld`] (including when the lease already
-    /// ran out), [`ExclusiveError::NotHolder`].
+    /// [`ExclusiveError::ZeroTtl`], [`ExclusiveError::TtlTooLong`], [`ExclusiveError::NotHeld`]
+    /// (including when the lease already ran out), [`ExclusiveError::NotHolder`].
     pub fn renew(
         &mut self,
         resource: &ObjectRef,
@@ -534,9 +646,10 @@ impl<S: ExclusiveStore> ExclusiveRegistry<S> {
         Self::applied(resource, self.store.renew_lease(resource, holder, now, ttl_ms)?)
     }
 
-    /// Renews the lease of `subject` on `resource` after asking the engine: the ownership
-    /// permission must still hold at `now` (the instant of `ctx` is replaced by it), so a holder who
-    /// lost it cannot keep the resource by renewing. Preemption is not involved: the lease keeps
+    /// Renews the lease of `subject` on `resource` after asking the engine.
+    ///
+    /// The ownership permission must still hold at `now` (the instant of `ctx` is replaced by it), so
+    /// a holder who lost it cannot keep the resource by renewing. Preemption is not involved: the lease keeps
     /// its priority. Like [`ExclusiveRegistry::renew`] it writes no audit record, and a refusal
     /// leaves the lease as it was.
     ///

@@ -9,7 +9,7 @@
 //!   the distinct prefixes keep a leaf from passing as a node.
 //! - The tree of `n > 1` leaves splits at `k`, the largest power of two smaller than `n`.
 //! - The root of an empty tree is `SHA-256("")`.
-//! - The data of a record leaf is the canonical JSON of the record **as written**, `hash` included
+//! - The data of a record leaf is the canonical JSON of the record as written, `hash` included
 //!   ([`record_leaf_data`]), so the leaf commits to the chain as well as to the content.
 
 use std::fmt;
@@ -30,7 +30,12 @@ const NODE_PREFIX: u8 = 0x01;
 pub enum MerkleError {
     /// The index is not inside the tree.
     #[error("leaf index {index} is outside a tree of {size} leaves")]
-    IndexOutOfRange { index: u64, size: u64 },
+    IndexOutOfRange {
+        /// The leaf index that was asked for, from 0.
+        index: u64,
+        /// Number of leaves of the tree.
+        size: u64,
+    },
     /// The proof has more or fewer hashes than the tree shape needs.
     #[error("the proof has the wrong length")]
     ProofLength,
@@ -39,7 +44,12 @@ pub enum MerkleError {
     RootMismatch,
     /// The first tree is larger than the second, or empty where a proof is meaningless.
     #[error("invalid tree sizes: first {first}, second {second}")]
-    Sizes { first: u64, second: u64 },
+    Sizes {
+        /// Size of the older tree.
+        first: u64,
+        /// Size of the newer tree.
+        second: u64,
+    },
 }
 
 /// `SHA-256(0x00 || data)`.
@@ -60,11 +70,19 @@ pub fn node_hash(left: &Hash, right: &Hash) -> Hash {
 }
 
 /// The bytes a record contributes as a leaf: its canonical JSON, with `hash`.
+///
+/// # Errors
+///
+/// Fails with [`AuditError::Json`] if a record cannot be serialized.
 pub fn record_leaf_data(record: &AuditRecord) -> Result<Vec<u8>, AuditError> {
     Ok(serde_json::to_vec(record)?)
 }
 
 /// The leaf hash of a record.
+///
+/// # Errors
+///
+/// Fails with [`AuditError::Json`] if a record cannot be serialized.
 pub fn record_leaf(record: &AuditRecord) -> Result<Hash, AuditError> {
     Ok(leaf_hash(&record_leaf_data(record)?))
 }
@@ -111,6 +129,10 @@ pub fn root(leaves: &[Hash]) -> Hash {
 }
 
 /// The leaf hashes of a stretch of records, in order.
+///
+/// # Errors
+///
+/// Fails with [`AuditError::Json`] if a record cannot be serialized.
 pub fn record_leaves(records: &[AuditRecord]) -> Result<Vec<Hash>, AuditError> {
     records.iter().map(record_leaf).collect()
 }
@@ -142,6 +164,12 @@ pub fn inclusion_proof(leaves: &[Hash], index: usize) -> Option<Vec<Hash>> {
 
 /// Checks that `leaf` is the leaf `index` of a tree of `size` leaves with root `expected`
 /// (RFC 9162 §2.1.3.2).
+///
+/// # Errors
+///
+/// [`MerkleError::IndexOutOfRange`] when `index` is not below `size`, [`MerkleError::ProofLength`]
+/// when the proof has more or fewer hashes than the tree shape needs, and [`MerkleError::RootMismatch`]
+/// when it leads to another root.
 pub fn verify_inclusion(
     leaf: &Hash,
     index: u64,
@@ -214,6 +242,11 @@ pub fn consistency_proof(leaves: &[Hash], first: usize) -> Option<Vec<Hash>> {
 /// Checks that the tree of `second` leaves with root `second_root` extends the tree of `first`
 /// leaves with root `first_root`: nothing before `first` was changed or removed (RFC 9162
 /// §2.1.4.2).
+///
+/// # Errors
+///
+/// [`MerkleError::Sizes`] unless `0 < first <= second`, [`MerkleError::ProofLength`] when the proof does
+/// not fit the two sizes, and [`MerkleError::RootMismatch`] when it does not lead to both roots.
 pub fn verify_consistency(
     first: u64,
     second: u64,
@@ -278,6 +311,27 @@ pub fn verify_consistency(
 }
 
 /// A tree kept in memory, for building proofs over a stretch of the trail.
+///
+/// # Examples
+///
+/// Prove that a leaf belongs to a tree, and that a later tree extends an earlier one:
+///
+/// ```
+/// use strig::merkle::{MerkleTree, leaf_hash, verify_consistency, verify_inclusion};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let leaves: Vec<_> = ["a", "b", "c"].iter().map(|data| leaf_hash(data.as_bytes())).collect();
+/// let tree = MerkleTree::new(leaves.clone());
+///
+/// let proof = tree.inclusion_proof(1).ok_or("index outside the tree")?;
+/// verify_inclusion(&leaves[1], 1, tree.size() as u64, &proof, &tree.root())?;
+///
+/// let published = tree.root_at(2).ok_or("tree smaller than 2")?;
+/// let proof = tree.consistency_proof(2).ok_or("tree smaller than 2")?;
+/// verify_consistency(2, 3, &published, &tree.root(), &proof)?;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct MerkleTree {
     leaves: Vec<Hash>,
@@ -296,6 +350,10 @@ impl MerkleTree {
     }
 
     /// A tree over the records, in the order they were written.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`AuditError::Json`] if a record cannot be serialized.
     pub fn from_records(records: &[AuditRecord]) -> Result<Self, AuditError> {
         Ok(Self::new(record_leaves(records)?))
     }

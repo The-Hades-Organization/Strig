@@ -1,7 +1,7 @@
 //! Conformance battery for [`ExclusiveStore`] implementations.
 //!
 //! Every store must give the same answers as [`crate::MemoryExclusiveStore`]. An adapter crate calls
-//! [`run`] with a closure that returns a store over an empty namespace, once per scenario, and gets the
+//! [`run`](crate::exclusive_conformance::run) with a closure that returns a store over an empty namespace, once per scenario, and gets the
 //! scenarios the in-memory store passes. The scenarios panic on the first difference.
 
 use crate::exclusive::{

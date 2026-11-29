@@ -9,7 +9,7 @@
 //!
 //! OpenFGA conditions are translated from a subset of CEL (`==`, `!=`, `<`, `<=`, `>`, `>=`, `in`
 //! over a list, `&&`, `||`, `!`, parentheses, and integer, float, string and boolean literals).
-//! A tuple that carries a condition gets a [`TupleCaveat`](crate::TupleCaveat): a parameter the
+//! A tuple that carries a condition gets a [`TupleCaveat`]: a parameter the
 //! tuple's `context` sets is read as `tuple.<name>` (stored with the tuple), any other parameter as
 //! `env.<name>` (the request's context). Anything else in CEL (member access, method calls,
 //! arithmetic, timestamps, durations, maps) is an error with its position, never a condition read
@@ -39,12 +39,14 @@ pub struct Options {
 }
 
 impl Options {
+    /// Sets the name of the model shown in positions (`model.fga` by default).
     #[must_use]
     pub fn with_model_file(mut self, model_file: impl Into<String>) -> Self {
         self.model_file = model_file.into();
         self
     }
 
+    /// Sets the name of the tuples shown in positions (`tuples` by default).
     #[must_use]
     pub fn with_tuples_file(mut self, tuples_file: impl Into<String>) -> Self {
         self.tuples_file = tuples_file.into();
@@ -93,9 +95,10 @@ impl OpenFgaImport {
             .map(String::as_str)
     }
 
-    /// The Strig request that answers the OpenFGA check `user`, `relation`, `object`
-    /// (`user:anne`, `viewer`, `document:roadmap`): the subject, the permission key and the resource.
-    /// `None` when `object` is not `type:id`, `user` is not an object (`type:id`) or the relation
+    /// The Strig request that answers an OpenFGA check.
+    ///
+    /// The check is `user`, `relation`, `object` (`user:anne`, `viewer`, `document:roadmap`), and the
+    /// request is the subject, the permission key and the resource. `None` when `object` is not `type:id`, `user` is not an object (`type:id`) or the relation
     /// does not exist on the type.
     pub fn request(&self, user: &str, relation: &str, object: &str) -> Option<(Subject, String, Resource)> {
         let (kind, id) = object.split_once(':')?;
@@ -114,11 +117,37 @@ impl OpenFgaImport {
 /// The model is the JSON when it starts with `{`, otherwise the DSL. The tuples are JSON (an array,
 /// or an object with `tuples`, `tuple_keys` or `writes.tuple_keys`), CSV with the header of the
 /// OpenFGA CLI (`user_type,user_id,user_relation,relation,object_type,object_id`), a YAML list of
-/// `user`/`relation`/`object`, or one `object#relation@user` per line. An empty `tuples` is fine.
+/// `user`/`relation`/`object`, or one `object#relation@user` per line. An empty `tuples` text is accepted.
 ///
 /// # Errors
 /// [`ImportError`] when the model or a tuple is malformed or has no faithful translation (a
-/// condition, a module, an operator mix without parentheses), each with its position and reason.
+/// condition outside the supported CEL subset, a module, an operator mix without parentheses),
+/// each with its position and reason.
+///
+/// # Examples
+///
+/// ```
+/// use strig::import::openfga;
+/// use strig::rebac::InMemoryTuples;
+/// use strig::{Context, Request};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let model = "model\n  schema 1.1\n\ntype user\n\ntype document\n  relations\n    define viewer: [user]\n";
+/// let imported = openfga::import(model, "document:roadmap#viewer@user:anne\n", &openfga::Options::default())?;
+///
+/// let policy = imported.policy();
+/// let engine = policy.engine_spec().build()?;
+/// let store: InMemoryTuples = policy.tuples.iter().cloned().collect();
+/// let grants = policy.grants.clone();
+/// let ctx = Context::new(&grants).with_tuples(&store);
+///
+/// let (subject, permission, resource) = imported
+///     .request("user:anne", "viewer", "document:roadmap")
+///     .ok_or("the model has no such relation")?;
+/// assert!(engine.check(&ctx, &Request::new(&subject, &permission, &resource)));
+/// # Ok(())
+/// # }
+/// ```
 pub fn import(model: &str, tuples: &str, options: &Options) -> Result<OpenFgaImport, ImportError> {
     let mut report = Report::default();
     let mut conditions = Conditions::new();

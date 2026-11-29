@@ -1,3 +1,15 @@
+//! Rules over who may change grants and roles, and the engine that applies a change only if they pass.
+//!
+//! [`Governance`] holds a list of [`Invariant`]s. [`Governance::apply`] takes a [`Mutation`] (add or
+//! remove a grant, assign or revoke a role), judges it as an actor, and returns the grant set after
+//! the change or every [`Violation`]. It writes nothing: the application persists the result on `Ok`.
+//! The invariants shipped here are [`CatalogConformance`], [`NoSelfManagement`],
+//! [`RequirePermission`], [`NoLockout`], [`Forbid`], [`Prerequisites`], [`NonDelegable`],
+//! [`ManagementOnly`] and [`NoEscalation`]; [`SeparationOfDuties`](crate::SeparationOfDuties) lives
+//! in [`crate::separation`]. A change that needs a second person goes through [`crate::pending`].
+//!
+//! Without a clock the crate judges at no instant; [`Governance::at`] fixes one.
+
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
@@ -23,19 +35,26 @@ use crate::subject::{RoleAssignment, Subject};
 #[serde(rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum Mutation {
+    /// Adds the grant. Its id must not exist yet.
     Add(Grant),
+    /// Removes a grant.
     Remove {
+        /// Id of the grant to remove. It must exist.
         id: String,
     },
     /// Gives `role` to `subject`. The grant set does not change; whoever stores the subject's roles
     /// writes [`Mutation::subject_after`].
     AssignRole {
+        /// The subject as stored today. It must have an id and must not hold `role` yet.
         subject: Subject,
+        /// The role, with its scope and validity window if any.
         role: RoleAssignment,
     },
     /// Takes `role` from `subject`, comparing role and scope.
     RevokeRole {
+        /// The subject as stored today. It must have an id and must hold `role`.
         subject: Subject,
+        /// The assignment to take away.
         role: RoleAssignment,
     },
 }
@@ -74,13 +93,18 @@ impl Mutation {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum MutationKind {
+    /// [`Mutation::Add`].
     Add,
+    /// [`Mutation::Remove`].
     Remove,
+    /// [`Mutation::AssignRole`].
     AssignRole,
+    /// [`Mutation::RevokeRole`].
     RevokeRole,
 }
 
 impl MutationKind {
+    /// Every kind, in declaration order.
     pub const ALL: [MutationKind; 4] = [
         MutationKind::Add,
         MutationKind::Remove,
@@ -139,10 +163,15 @@ fn role_label(role: &RoleAssignment) -> String {
 /// [`Proposal::subject_after`].
 #[non_exhaustive]
 pub struct Proposal<'a> {
+    /// Whoever asks for the change.
     pub actor: &'a Subject,
+    /// The change.
     pub mutation: &'a Mutation,
+    /// The grants before the change.
     pub before: &'a [Grant],
+    /// The grants after the change. The same set as `before` for a role change.
     pub after: &'a [Grant],
+    /// The ReBAC tuples that relation grants read. Without them a relation grant matches nobody.
     pub tuples: Option<&'a dyn TupleStore>,
     /// The instant the change is judged at, in milliseconds since the Unix epoch; see
     /// [`Governance::at`]. Without it, grants and roles with a validity window fail closed, as in
@@ -151,6 +180,7 @@ pub struct Proposal<'a> {
 }
 
 impl<'a> Proposal<'a> {
+    /// A proposal with no tuples and no instant.
     pub fn new(actor: &'a Subject, mutation: &'a Mutation, before: &'a [Grant], after: &'a [Grant]) -> Self {
         Self {
             actor,
@@ -162,12 +192,14 @@ impl<'a> Proposal<'a> {
         }
     }
 
+    /// Reads relation tuples from `tuples`.
     #[must_use]
     pub fn with_tuples(mut self, tuples: &'a dyn TupleStore) -> Self {
         self.tuples = Some(tuples);
         self
     }
 
+    /// Judges at `now`, in milliseconds since the Unix epoch.
     #[must_use]
     pub fn with_now(mut self, now: u64) -> Self {
         self.now = Some(now);
@@ -196,10 +228,12 @@ impl<'a> Proposal<'a> {
         }
     }
 
+    /// A [`Context`] over [`Proposal::before`], with the tuples and the instant of the proposal.
     pub fn before_context(&self) -> Context<'_> {
         self.context(&self.before)
     }
 
+    /// A [`Context`] over [`Proposal::after`], with the tuples and the instant of the proposal.
     pub fn after_context(&self) -> Context<'_> {
         self.context(&self.after)
     }
@@ -225,8 +259,20 @@ impl<'a> Proposal<'a> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Suggestion {
-    AssignRole { subject_id: String, role: RoleAssignment },
-    RevokeRole { subject_id: String, role: RoleAssignment },
+    /// Give a role to a subject.
+    AssignRole {
+        /// Id of the subject to give the role to.
+        subject_id: String,
+        /// The role to give.
+        role: RoleAssignment,
+    },
+    /// Take a role from a subject.
+    RevokeRole {
+        /// Id of the subject to take the role from.
+        subject_id: String,
+        /// The role to take.
+        role: RoleAssignment,
+    },
 }
 
 impl Suggestion {
@@ -250,6 +296,7 @@ impl Suggestion {
         }
     }
 
+    /// Id of the subject the suggestion names.
     pub fn subject_id(&self) -> &str {
         match self {
             Suggestion::AssignRole { subject_id, .. } | Suggestion::RevokeRole { subject_id, .. } => subject_id,
@@ -257,10 +304,16 @@ impl Suggestion {
     }
 }
 
+/// Why a change was refused.
+///
+/// `invariant` is the [`Invariant::name`] of the rule that refused it, or `mutation` for a
+/// malformed change and `audit` for an audit record that could not be written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Violation {
+    /// Name of the rule that refused the change.
     pub invariant: String,
+    /// What was wrong, in prose for a person to read.
     pub message: String,
     /// Change that would let the refused one through, set by [`Governance`] only when it was
     /// checked: the invariant's [`Invariant::remedy`] passes every invariant, with the same actor.
@@ -269,6 +322,7 @@ pub struct Violation {
 }
 
 impl Violation {
+    /// A violation with no suggestion.
     pub fn new(invariant: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             invariant: invariant.into(),
@@ -286,7 +340,15 @@ impl fmt::Display for Violation {
 
 /// Rule that every grant or role change must respect.
 pub trait Invariant: Send + Sync {
+    /// Stable name of the rule, kept in [`Violation::invariant`] and in the audit trail.
     fn name(&self) -> &str;
+
+    /// Accepts the proposal, or refuses it with a [`Violation`]. An implementation that cannot tell
+    /// whether the change is safe should refuse it.
+    ///
+    /// # Errors
+    ///
+    /// A [`Violation`] naming this invariant, with a message that says what the change would break.
     fn check(&self, engine: &Engine, proposal: &Proposal<'_>) -> Result<(), Violation>;
 
     /// The change that would let a refused proposal through, called only after `check` refused it.
@@ -317,6 +379,7 @@ type Applied = Result<(Vec<Grant>, Option<Impact>), Vec<Violation>>;
 pub struct AppliedWithImpact {
     /// The grants after the change, as [`Governance::apply`] returns them.
     pub grants: Vec<Grant>,
+    /// What the change does to access.
     pub impact: Impact,
     /// The revision the change was given, when the governance has a [`RevisionSource`].
     pub revision: Option<Revision>,
@@ -324,6 +387,56 @@ pub struct AppliedWithImpact {
 
 /// Applies grant and role changes only after they pass every invariant and, with the
 /// `audit` feature, after recording the decision.
+///
+/// It is the way to change grants under rules. It holds no grants itself: each call takes the
+/// current set and returns the new one, and the application persists it on `Ok`. For a role change
+/// the set comes back unchanged and the roles to store come from [`Mutation::subject_after`].
+///
+/// # Examples
+///
+/// ```
+/// use strig::*;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder()
+///     .target_kinds(["project"])
+///     .broad_target("org")
+///     .permission(PermissionDef::new("project.view").targets(["project"]))
+///     .permission(PermissionDef::new("org.manage").targets(["org"]))
+///     .build()?;
+/// let engine = Engine::builder(catalog).build()?;
+///
+/// // Only whoever holds `org.manage` on the organization may change grants.
+/// let org = Resource::new("org", "acme");
+/// let governance = Governance::new()
+///     .with(CatalogConformance)
+///     .with(RequirePermission::new("org.manage", org));
+/// let current = vec![Grant::allow(
+///     "admins",
+///     SubjectMatcher::role("admin"),
+///     "org.manage",
+///     TargetSelector::exact("org", "acme"),
+/// )];
+/// let change = Mutation::Add(Grant::allow(
+///     "members-view",
+///     SubjectMatcher::role("member"),
+///     "project.view",
+///     TargetSelector::kind("project"),
+/// ));
+///
+/// let root = Subject::user("root").with_role("admin");
+/// let next = governance
+///     .apply(&engine, &root, &current, &change, None)
+///     .map_err(|violations| format!("{violations:?}"))?;
+/// assert_eq!(next.len(), 2); // persist `next`
+///
+/// // Someone without the permission is refused, and the violation says which rule refused.
+/// let eve = Subject::user("eve");
+/// let refused = governance.apply(&engine, &eve, &current, &change, None).unwrap_err();
+/// assert_eq!(refused[0].invariant, "require_permission");
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Default)]
 pub struct Governance {
     invariants: Vec<Box<dyn Invariant>>,
@@ -333,10 +446,14 @@ pub struct Governance {
 }
 
 impl Governance {
+    /// A governance with no invariants: it accepts every well-formed change until [`Governance::with`]
+    /// adds rules.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Adds an invariant. Every change is judged by all of them, and all the violations come back
+    /// together.
     pub fn with(mut self, invariant: impl Invariant + 'static) -> Self {
         self.invariants.push(Box::new(invariant));
         self
@@ -365,6 +482,10 @@ impl Governance {
 
     /// [`Governance::apply`] with the revision the accepted change was given. `None` without a
     /// [`Governance::with_revisions`] source.
+    ///
+    /// # Errors
+    ///
+    /// As [`Governance::apply`]: the [`Violation`]s that refused the change.
     pub fn apply_revised(
         &self,
         engine: &Engine,
@@ -384,10 +505,12 @@ impl Governance {
         self.auditor.as_ref()
     }
 
+    /// How many invariants the governance has.
     pub fn len(&self) -> usize {
         self.invariants.len()
     }
 
+    /// Whether the governance has no invariants.
     pub fn is_empty(&self) -> bool {
         self.invariants.is_empty()
     }
@@ -395,6 +518,15 @@ impl Governance {
     /// Returns the grant set after the change, or all the violations. Persistence
     /// is up to the application, which writes only on `Ok`. For a role change the set comes back unchanged
     /// and the subject to write comes from [`Mutation::subject_after`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Violation`]s that refused the change, and applies nothing. There is one per
+    /// invariant that rejects it. A change that is malformed (an `Add` of an id that exists, a
+    /// `Remove` of one that does not, a role change for a subject without an id, a role already held
+    /// or not held, a role with a bad validity window) gets a single violation named `mutation`
+    /// before any invariant runs. With the `audit` feature and an auditor, an audit record that
+    /// cannot be written refuses the change with a violation named `audit`.
     pub fn apply(
         &self,
         engine: &Engine,
@@ -421,6 +553,10 @@ impl Governance {
 
     /// Like [`Governance::apply`], with request metadata (ip, request id, reason) that goes
     /// to the audit from the `detailed` level upward.
+    ///
+    /// # Errors
+    ///
+    /// As [`Governance::apply`]: the [`Violation`]s that refused the change.
     pub fn apply_with(
         &self,
         engine: &Engine,
@@ -437,6 +573,10 @@ impl Governance {
     /// invariants judge the change first, as in [`Governance::apply`], and refuse it with their
     /// violations; nothing is recorded and nothing changes. See [`crate::impact`] for where the
     /// subjects and resources come from and what the answer promises.
+    ///
+    /// # Errors
+    ///
+    /// The [`Violation`]s that refuse the change, exactly as [`Governance::apply`] would.
     pub fn impact(
         &self,
         engine: &Engine,
@@ -456,6 +596,10 @@ impl Governance {
     /// [`Governance::apply_with`] that also computes the impact before applying and returns it. With an
     /// auditor at `detailed` or `forensic`, the record of the change carries a summary of it (counts and
     /// a few examples). A refused change records no impact.
+    ///
+    /// # Errors
+    ///
+    /// As [`Governance::apply`]: the [`Violation`]s that refused the change.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_with_impact(
         &self,
@@ -700,6 +844,10 @@ impl GovernanceAt<'_> {
     }
 
     /// Like [`Governance::apply`], at the instant.
+    ///
+    /// # Errors
+    ///
+    /// As [`Governance::apply`]: the [`Violation`]s that refused the change.
     pub fn apply(
         &self,
         engine: &Engine,
@@ -712,6 +860,10 @@ impl GovernanceAt<'_> {
     }
 
     /// Like [`Governance::impact`], at the instant.
+    ///
+    /// # Errors
+    ///
+    /// The [`Violation`]s that refuse the change, as in [`Governance::impact`].
     pub fn impact(
         &self,
         engine: &Engine,
@@ -728,6 +880,10 @@ impl GovernanceAt<'_> {
     }
 
     /// Like [`Governance::apply_with_impact`], at the instant.
+    ///
+    /// # Errors
+    ///
+    /// As [`Governance::apply`]: the [`Violation`]s that refused the change.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_with_impact(
         &self,
@@ -761,6 +917,10 @@ impl GovernanceAt<'_> {
     }
 
     /// Like [`Governance::apply_revised`], at the instant.
+    ///
+    /// # Errors
+    ///
+    /// As [`Governance::apply`]: the [`Violation`]s that refused the change.
     pub fn apply_revised(
         &self,
         engine: &Engine,
@@ -775,6 +935,10 @@ impl GovernanceAt<'_> {
     }
 
     /// Like [`Governance::apply_with`], at the instant.
+    ///
+    /// # Errors
+    ///
+    /// As [`Governance::apply`]: the [`Violation`]s that refused the change.
     pub fn apply_with(
         &self,
         engine: &Engine,
@@ -902,6 +1066,7 @@ pub struct RequirePermission {
 }
 
 impl RequirePermission {
+    /// Requires the actor to hold permission `key` on `resource`.
     pub fn new(key: impl Into<String>, resource: Resource) -> Self {
         Self {
             key: key.into(),
@@ -946,6 +1111,8 @@ struct Reserve {
 }
 
 impl NoLockout {
+    /// Keeps each permission in `critical` exercisable by at least one of `members` on `resource`.
+    /// `members` are the subjects as stored, with their roles.
     pub fn new<I, S>(critical: I, members: Vec<Subject>, resource: Resource) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -1050,6 +1217,7 @@ pub struct Forbid {
 }
 
 impl Forbid {
+    /// Forbids `allow` on each of `permissions` (and on whatever implies them) to `subject`.
     pub fn new<I, S>(subject: SubjectMatcher, permissions: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -1437,6 +1605,8 @@ pub struct NonDelegable {
 }
 
 impl NonDelegable {
+    /// Only an actor holding the permission `manager` on the resource may grant a non-delegable
+    /// permission.
     pub fn new(manager: impl Into<String>) -> Self {
         Self {
             manager: manager.into(),
@@ -1479,6 +1649,7 @@ pub struct ManagementOnly {
 }
 
 impl ManagementOnly {
+    /// `roles` are the names of the management roles that may receive a management-only permission.
     pub fn new<I, S>(roles: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -1527,11 +1698,14 @@ impl Invariant for ManagementOnly {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Bypass {
+    /// The permission that exempts its holder.
     pub permission: String,
+    /// The resource the holder must hold it on.
     pub resource: Resource,
 }
 
 impl Bypass {
+    /// Exempts whoever holds `permission` on `resource`.
     pub fn new(permission: impl Into<String>, resource: Resource) -> Self {
         Self {
             permission: permission.into(),
@@ -1564,10 +1738,12 @@ pub struct NoEscalation {
 }
 
 impl NoEscalation {
+    /// The rule with no bypass: nobody is exempt.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Exempts whoever holds the [`Bypass`] permission.
     #[must_use]
     pub fn bypass(mut self, bypass: Bypass) -> Self {
         self.bypass = Some(bypass);

@@ -1,3 +1,11 @@
+//! The decision engine and the data a decision runs on.
+//!
+//! Build an [`Engine`] once from a [`Catalog`] with [`Engine::builder`], then ask it questions
+//! with a [`Context`] (the grants and, optionally, relation tuples, environment attributes and the
+//! instant) and a [`Request`]: [`Engine::decide`] and [`Engine::check`] answer, [`Engine::explain`]
+//! gives the trace, and [`Engine::capabilities`] preloads a subject's grants. Grants are checked
+//! against the catalog with [`Engine::validate_grant`] before they are stored.
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -48,13 +56,50 @@ const OTHER_FIELD: &str = "\0other";
 
 /// Data of a decision: grants, ReBAC tuples, environment attributes and the current instant. The
 /// [`Engine`] only holds configuration; the data arrives with each call.
+///
+/// A context borrows everything it carries and is [`Copy`], so building one per request is cheap.
+/// Start from [`Context::new`] and add what the policy needs with the `with_*` methods and
+/// [`Context::at`].
+///
+/// # Examples
+///
+/// A grant with a validity window holds only when the context carries an instant:
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use strig::*;
+///
+/// let catalog = Catalog::builder()
+///     .target_kinds(["project"])
+///     .permission(PermissionDef::new("project.view").targets(["project"]))
+///     .build()?;
+/// let engine = Engine::builder(catalog).build()?;
+///
+/// let grants = vec![
+///     Grant::allow("temp", SubjectMatcher::user("ana"), "project.view", TargetSelector::kind("project"))
+///         .valid_between(1_000, 2_000),
+/// ];
+/// let ana = Subject::user("ana");
+/// let project = Resource::new("project", "p1");
+/// let request = Request::new(&ana, "project.view", &project);
+///
+/// assert!(engine.check(&Context::new(&grants).at(1_500), &request));
+/// assert!(!engine.check(&Context::new(&grants).at(2_000), &request)); // end is exclusive
+/// assert!(!engine.check(&Context::new(&grants), &request)); // no instant: fails closed
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct Context<'a> {
+    /// Where the grants of the decision come from.
     pub grants: &'a dyn GrantSource,
+    /// Stored relation tuples, for grants whose subject is a relation. `None` leaves such grants
+    /// unresolved (see [`Context::with_tuples`]).
     pub tuples: Option<&'a dyn TupleStore>,
     /// Tuples that hold for this decision only (see [`Context::with_contextual_tuples`]).
     pub contextual: &'a [Tuple],
+    /// Attributes of the environment that conditions read as `env.<name>`. Empty by default.
     pub env: &'a Attributes,
     /// Instant of the decision, in milliseconds since the Unix epoch. It decides which validity
     /// windows are open (see [`crate::validity`]). `None` fails closed.
@@ -62,6 +107,9 @@ pub struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    /// A context over `grants`, with no tuples, an empty environment and no instant.
+    ///
+    /// `grants` is a `&Vec<Grant>`, a slice or any [`GrantSource`], such as one backed by a database.
     pub fn new(grants: &'a dyn GrantSource) -> Self {
         Self {
             grants,
@@ -72,6 +120,11 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// Reads relation tuples from `tuples`, for grants whose subject is a
+    /// [`SubjectMatcher::Relation`].
+    ///
+    /// Without a store, or without a [`RelationSchema`] in the engine, such a grant is unresolved: a
+    /// `deny` still applies and an `allow` does not.
     pub fn with_tuples(mut self, tuples: &'a dyn TupleStore) -> Self {
         self.tuples = Some(tuples);
         self
@@ -93,6 +146,11 @@ impl<'a> Context<'a> {
         self
     }
 
+    /// Sets the environment attributes that conditions read as `env.<name>`, such as a request IP
+    /// or a deployment zone.
+    ///
+    /// An attribute a condition needs and `env` lacks makes the condition unevaluable: the grant
+    /// then does not apply if it is an `allow`.
     pub fn with_env(mut self, env: &'a Attributes) -> Self {
         self.env = env;
         self
@@ -111,36 +169,64 @@ impl<'a> Context<'a> {
     }
 }
 
+/// Why an [`EngineBuilder`] refused to build.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum EngineError {
+    /// An exception passed to [`EngineBuilder::override_except`] names a key that is not in the
+    /// catalog. Carries that key.
     #[error("override exception names a permission outside the catalog: {0}")]
     UnknownPermission(String),
 }
 
+/// Why [`Engine::validate_grant`] refused a grant.
+///
+/// Decisions never call the validation: it belongs on the write path, so a grant that cannot do
+/// what its author meant is refused before it is stored.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum GrantError {
+    /// The grant id is empty or only whitespace.
     #[error("grant without an id")]
     EmptyId,
+    /// The grant names a permission that is not in the catalog. Carries the key.
     #[error("unknown permission: {0}")]
     UnknownPermission(String),
+    /// The target kind is not one the catalog registered. Carries the kind.
     #[error("unregistered target kind: {0}")]
     UnknownTargetKind(String),
+    /// The target kind exists, but the permission is not declared for it.
     #[error("permission {permission} does not accept target {target}")]
-    TargetNotAllowed { permission: String, target: String },
+    TargetNotAllowed {
+        /// The permission key of the grant.
+        permission: String,
+        /// The target kind of the grant.
+        target: String,
+    },
+    /// The permission is `override_only`: only an override can allow it. Carries the key.
     #[error("permission {0} applies only through an override and cannot be named in a grant")]
     OverrideOnly(String),
+    /// The grant's subject is a relation and the engine has no [`RelationSchema`].
     #[error("a relation grant needs a RelationSchema in the engine")]
     RelationsDisabled,
+    /// The condition calls a function missing from the engine's [`ConditionRegistry`]. Carries the
+    /// function name.
     #[error("condition calls an unregistered function: {0}")]
     UnknownFunction(String),
+    /// The validity window ends before it starts.
     #[error("invalid validity window: {0}")]
     InvalidWindow(#[from] ValidityError),
+    /// A field name is not made of dot-separated identifier segments. Carries the field.
     #[error("invalid field '{0}': use dot-separated segments of [A-Za-z_][A-Za-z0-9_]*")]
     InvalidField(String),
+    /// The permission declares its fields and the grant names one outside that list.
     #[error("permission {permission} does not declare the field {field}")]
-    UnknownField { permission: String, field: String },
+    UnknownField {
+        /// The permission key of the grant.
+        permission: String,
+        /// The field the catalog does not declare.
+        field: String,
+    },
 }
 
 pub(crate) struct OverrideEntry {
@@ -148,7 +234,47 @@ pub(crate) struct OverrideEntry {
     pub(crate) except: Vec<String>,
 }
 
-/// Decision engine. Immutable and shareable between threads once built.
+/// Decision engine: a catalog plus the configuration of how to read it. Immutable and shareable
+/// between threads once built.
+///
+/// The engine holds no grants. Each call receives them through a [`Context`], so one engine serves
+/// every request. Deny is the default: without an applicable grant, the answer is a denial, and a
+/// condition or relation the engine cannot evaluate never opens access.
+///
+/// # Examples
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use strig::*;
+///
+/// let catalog = Catalog::builder()
+///     .target_kinds(["project"])
+///     .broad_target("org")
+///     .permission(PermissionDef::new("project.view").targets(["project"]))
+///     .permission(PermissionDef::new("project.edit").targets(["project"]))
+///     .build()?;
+/// let roles = RoleGraph::builder().inherit("admin", "member").build()?;
+/// let engine = Engine::builder(catalog).roles(roles).build()?;
+///
+/// let grants = vec![
+///     Grant::allow("view", SubjectMatcher::role("member"), "project.view", TargetSelector::kind("project")),
+///     Grant::allow("edit", SubjectMatcher::role("admin"), "project.edit", TargetSelector::kind("project")),
+///     Grant::deny("freeze", SubjectMatcher::Any, "project.edit", TargetSelector::exact("project", "frozen")),
+/// ];
+/// let ctx = Context::new(&grants);
+/// let admin = Subject::user("ana").with_role("admin");
+///
+/// let open = Resource::new("project", "p1").within("org", "acme");
+/// let frozen = Resource::new("project", "frozen").within("org", "acme");
+///
+/// // `admin` inherits `member`, so it may view; its own grant lets it edit.
+/// assert!(engine.check(&ctx, &Request::new(&admin, "project.view", &open)));
+/// assert!(engine.check(&ctx, &Request::new(&admin, "project.edit", &open)));
+/// // The default strategy lets an applicable deny win.
+/// assert!(!engine.check(&ctx, &Request::new(&admin, "project.edit", &frozen)));
+/// # Ok(())
+/// # }
+/// ```
 pub struct Engine {
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) roles: RoleGraph,
@@ -162,31 +288,44 @@ pub struct Engine {
     pub(crate) policy_version: Option<String>,
 }
 
+/// Builder of an [`Engine`], started with [`Engine::builder`].
+///
+/// Every setting is optional. Without any, the engine has no role inheritance, no relations, no
+/// custom condition functions, no overrides and the [`DenyOverrides`] strategy.
 pub struct EngineBuilder {
     engine: Engine,
 }
 
 impl EngineBuilder {
+    /// Sets the role inheritance. The default graph has no inheritance.
     pub fn roles(mut self, roles: RoleGraph) -> Self {
         self.engine.roles = roles;
         self
     }
 
+    /// Enables ReBAC with this schema. Without one, a grant whose subject is a relation is refused by
+    /// [`Engine::validate_grant`] and never applies in a decision.
     pub fn relations(mut self, schema: RelationSchema) -> Self {
         self.engine.relations = Some(schema);
         self
     }
 
+    /// Registers the custom functions that conditions may call (`Condition::Call`). A grant calling
+    /// a function missing from here is refused by [`Engine::validate_grant`].
     pub fn conditions(mut self, registry: ConditionRegistry) -> Self {
         self.engine.conditions = registry;
         self
     }
 
+    /// Sets how applicable grants combine into a decision. The default is [`DenyOverrides`]; see
+    /// [`crate::strategy`] for the others.
     pub fn strategy(mut self, strategy: impl Strategy + 'static) -> Self {
         self.engine.strategy = Arc::new(strategy);
         self
     }
 
+    /// Adds an [`Override`] with no exceptions. Overrides are consulted in the order they were added,
+    /// before any grant, and the first one that rules decides.
     pub fn override_with(self, rule: impl Override + 'static) -> Self {
         self.override_except(rule, std::iter::empty::<String>())
     }
@@ -235,6 +374,12 @@ impl EngineBuilder {
         self
     }
 
+    /// Finishes the engine.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::UnknownPermission`] when an exception given to
+    /// [`EngineBuilder::override_except`] is not a permission of the catalog.
     pub fn build(self) -> Result<Engine, EngineError> {
         let engine = self.engine;
         for key in engine.overrides.iter().flat_map(|o| &o.except) {
@@ -247,6 +392,10 @@ impl EngineBuilder {
 }
 
 impl Engine {
+    /// Starts an [`EngineBuilder`] over `catalog`.
+    ///
+    /// The catalog's action conflicts (separation of duties) are installed as overrides ahead of any
+    /// override added later.
     pub fn builder(catalog: impl Into<Arc<Catalog>>) -> EngineBuilder {
         let catalog = catalog.into();
         let separation = catalog
@@ -273,10 +422,12 @@ impl Engine {
         }
     }
 
+    /// The catalog the engine decides against.
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
     }
 
+    /// The role inheritance the engine expands roles with.
     pub fn roles(&self) -> &RoleGraph {
         &self.roles
     }
@@ -291,10 +442,42 @@ impl Engine {
         self.policy_version.as_deref()
     }
 
+    /// Whether `request` is allowed. Shorthand for `decide(..).is_allowed()`.
+    ///
+    /// Anything the engine cannot decide is a `false`, so there is no error to handle.
     pub fn check(&self, ctx: &Context<'_>, request: &Request<'_>) -> bool {
         self.decide(ctx, request).is_allowed()
     }
 
+    /// Decides `request` and returns the effect with its [`Reason`].
+    ///
+    /// The steps are: overrides in order, then the grants that apply (by permission, scope, target,
+    /// subject and condition), then the strategy's pick, then the prerequisite check for an `allow`.
+    /// With no applicable grant the result is a denial. The cost grows with the number of grants the
+    /// source delivers for the subject and resource.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use strig::*;
+    ///
+    /// let catalog = Catalog::builder()
+    ///     .target_kinds(["doc"])
+    ///     .permission(PermissionDef::new("doc.read").targets(["doc"]))
+    ///     .build()?;
+    /// let engine = Engine::builder(catalog).build()?;
+    /// let grants = vec![Grant::allow("g1", SubjectMatcher::Any, "doc.read", TargetSelector::kind("doc"))];
+    ///
+    /// let visitor = Subject::anonymous();
+    /// let doc = Resource::new("doc", "d1");
+    /// let decision = engine.decide(&Context::new(&grants), &Request::new(&visitor, "doc.read", &doc));
+    ///
+    /// assert_eq!(decision.effect, Effect::Allow);
+    /// assert_eq!(decision.matched, ["g1"]);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn decide(&self, ctx: &Context<'_>, request: &Request<'_>) -> Decision {
         crate::obs::decision(
             "decide",
@@ -304,7 +487,8 @@ impl Engine {
         )
     }
 
-    /// Decision by the grants only, without overrides. Used by overrides that depend on a permission.
+    /// Decision by the grants only, without overrides. Used by overrides that depend on a permission
+    /// ([`PermissionHolder`](crate::PermissionHolder)), which is why it does not recurse into them.
     pub fn decide_without_overrides(&self, ctx: &Context<'_>, request: &Request<'_>) -> Decision {
         self.decide_inner(ctx, request, false, None)
     }
@@ -324,6 +508,36 @@ impl Engine {
 
     /// The same decision as [`Engine::decide`], with the trace of each override and of each grant
     /// delivered by the source. More expensive: it evaluates the condition tree and clones the grants.
+    ///
+    /// Use it to show why an access came out the way it did, not on the hot path.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use strig::*;
+    ///
+    /// let catalog = Catalog::builder()
+    ///     .target_kinds(["doc"])
+    ///     .permission(PermissionDef::new("doc.read").targets(["doc"]))
+    ///     .build()?;
+    /// let engine = Engine::builder(catalog).build()?;
+    /// let grants = vec![
+    ///     Grant::allow("readers", SubjectMatcher::role("reader"), "doc.read", TargetSelector::kind("doc")),
+    ///     Grant::deny("legal-hold", SubjectMatcher::Any, "doc.read", TargetSelector::exact("doc", "d9")),
+    /// ];
+    /// let bob = Subject::user("bob").with_role("reader");
+    /// let held = Resource::new("doc", "d9");
+    ///
+    /// let explanation = engine.explain(&Context::new(&grants), &Request::new(&bob, "doc.read", &held));
+    ///
+    /// assert!(!explanation.decision.is_allowed());
+    /// // The deny decided; the allow was a candidate that lost.
+    /// assert_eq!(explanation.decisive().map(|t| t.grant.id.as_str()), Some("legal-hold"));
+    /// assert_eq!(explanation.candidates().count(), 2);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn explain(&self, ctx: &Context<'_>, request: &Request<'_>) -> Explanation {
         self.explain_with(ctx, request, true)
     }
@@ -879,6 +1093,43 @@ impl Engine {
     }
 
     /// Checks a grant against the catalog and the engine configuration before writing it.
+    ///
+    /// Call it wherever grants enter the system. The check covers the id, the validity window, the
+    /// permission, its target kind, the fields, relation support and the functions a condition
+    /// calls. It does not evaluate the condition.
+    ///
+    /// # Errors
+    ///
+    /// The first problem found, as a [`GrantError`]: [`GrantError::EmptyId`],
+    /// [`GrantError::InvalidWindow`], [`GrantError::UnknownPermission`],
+    /// [`GrantError::OverrideOnly`], [`GrantError::UnknownTargetKind`],
+    /// [`GrantError::TargetNotAllowed`], [`GrantError::InvalidField`],
+    /// [`GrantError::UnknownField`], [`GrantError::RelationsDisabled`] or
+    /// [`GrantError::UnknownFunction`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use strig::*;
+    ///
+    /// let catalog = Catalog::builder()
+    ///     .target_kinds(["project"])
+    ///     .permission(PermissionDef::new("project.view").targets(["project"]))
+    ///     .build()?;
+    /// let engine = Engine::builder(catalog).build()?;
+    ///
+    /// let good = Grant::allow("g1", SubjectMatcher::Any, "project.view", TargetSelector::kind("project"));
+    /// assert!(engine.validate_grant(&good).is_ok());
+    ///
+    /// let typo = Grant::allow("g2", SubjectMatcher::Any, "project.vew", TargetSelector::kind("project"));
+    /// assert_eq!(
+    ///     engine.validate_grant(&typo),
+    ///     Err(GrantError::UnknownPermission("project.vew".into()))
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn validate_grant(&self, grant: &Grant) -> Result<(), GrantError> {
         if grant.id.trim().is_empty() {
             return Err(GrantError::EmptyId);
@@ -951,7 +1202,7 @@ impl Engine {
     }
 }
 
-/// Preloaded grants of a subject.
+/// Preloaded grants of a subject, as built by [`Engine::capabilities`].
 ///
 /// On the wire (`serde`), a set whose grants include field-restricted ones is written twice: the
 /// `grants` key holds a form every reader decides safely (see [`crate::query`]: a field-restricted
@@ -963,11 +1214,14 @@ impl Engine {
 #[serde(from = "CapabilityWire", into = "CapabilityWire")]
 #[non_exhaustive]
 pub struct CapabilitySet {
+    /// The subject the set was computed for.
     pub subject: Subject,
+    /// The grants that may hold for the subject within the preloaded scope, in source order.
     pub grants: Vec<Grant>,
 }
 
 impl CapabilitySet {
+    /// Builds a set from grants obtained elsewhere, such as deserialized from a server response.
     pub fn new(subject: Subject, grants: Vec<Grant>) -> Self {
         Self { subject, grants }
     }

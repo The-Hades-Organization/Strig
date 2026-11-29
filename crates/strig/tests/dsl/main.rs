@@ -15,12 +15,12 @@ mod separation;
 
 use strig::dsl::Language;
 
-pub const LANGUAGES: [Language; 3] = [Language::Blocks, Language::Rules, Language::Actors];
+pub(crate) const LANGUAGES: [Language; 3] = [Language::Blocks, Language::Rules, Language::Actors];
 
 /// The scenarios. The Rules and Actors files of the first six were written by `convert` from their
 /// Blocks file and then checked; the last four were written by hand in all three syntaxes, and
 /// `separation` was converted again from its Blocks file.
-pub const SCENARIOS: [&str; 11] = [
+pub(crate) const SCENARIOS: [&str; 11] = [
     "roles",
     "conditions",
     "validity",
@@ -34,7 +34,7 @@ pub const SCENARIOS: [&str; 11] = [
     "separation",
 ];
 
-pub fn source(scenario: &str, language: Language) -> String {
+pub(crate) fn source(scenario: &str, language: Language) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/dsl/corpus")
         .join(format!("{scenario}.{language}.strig"));
@@ -42,7 +42,7 @@ pub fn source(scenario: &str, language: Language) -> String {
 }
 
 /// The canonical JSON without where each note was written: the origin is not part of the policy.
-pub fn canonical(policy: &strig::dsl::Policy) -> serde_json::Value {
+pub(crate) fn canonical(policy: &strig::dsl::Policy) -> serde_json::Value {
     let mut json: serde_json::Value = serde_json::from_str(&policy.to_json().unwrap()).unwrap();
     if let Some(notes) = json.get_mut("notes").and_then(|notes| notes.as_array_mut()) {
         for note in notes {

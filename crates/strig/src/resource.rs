@@ -1,3 +1,9 @@
+//! What a decision is about: the [`Resource`] and the path of [`Anchor`] steps that locate it.
+//!
+//! A resource is a path from the most specific step to the broadest, such as
+//! `project:p1/org:acme`. [`Resource::new`] starts it and [`Resource::within`] adds each broader
+//! step.
+
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -15,11 +21,14 @@ static GLOBAL_ANCHOR: LazyLock<Anchor> = LazyLock::new(Anchor::global);
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ObjectRef {
+    /// Kind of the object, such as `document`.
     pub kind: String,
+    /// Identifier within the kind.
     pub id: String,
 }
 
 impl ObjectRef {
+    /// Builds a reference to the object `kind:id`.
     pub fn new(kind: impl Into<String>, id: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
@@ -41,12 +50,15 @@ impl fmt::Display for ObjectRef {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Anchor {
+    /// Kind of the step. It is a target kind of the catalog, or [`GLOBAL`].
     pub kind: String,
+    /// Instance of the kind. `None` stands for the whole kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
 
 impl Anchor {
+    /// A step for the instance `kind:id`.
     pub fn new(kind: impl Into<String>, id: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
@@ -54,6 +66,7 @@ impl Anchor {
         }
     }
 
+    /// A step for the whole kind, with no instance.
     pub fn kind_only(kind: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
@@ -61,14 +74,17 @@ impl Anchor {
         }
     }
 
+    /// The implicit `global` step.
     pub fn global() -> Self {
         Self::kind_only(GLOBAL)
     }
 
+    /// Whether this is the `global` step.
     pub fn is_global(&self) -> bool {
         self.kind == GLOBAL
     }
 
+    /// The step as an object for relation checks, or `None` when it has no instance.
     pub fn object_ref(&self) -> Option<ObjectRef> {
         self.id.as_ref().map(|id| ObjectRef::new(self.kind.clone(), id.clone()))
     }
@@ -89,15 +105,40 @@ impl fmt::Display for Anchor {
 /// `[document:7, doc_type:invoice, project:42, org:9]`. The `global` is implicit at the end. The
 /// position in the path is the specificity used by the combination strategy: lower index, more
 /// specific target.
+///
+/// # Examples
+///
+/// ```
+/// use strig::{Resource, TargetSelector};
+///
+/// let doc = Resource::new("document", "d1")
+///     .within("project", "p1")
+///     .within("org", "acme")
+///     .with_attr("owner", "ana");
+///
+/// // The first step gives the resource's own kind and id.
+/// assert_eq!(doc.primary().map(|a| a.to_string()), Some("document:d1".to_string()));
+///
+/// // A target selector matches a step; its position is the rank (0 is the most specific).
+/// let (rank, step) = doc.locate(&TargetSelector::kind("org")).unwrap();
+/// assert_eq!((rank, step.to_string()), (2, "org:acme".to_string()));
+///
+/// // `global` is implicit and always last.
+/// assert_eq!(doc.locate(&TargetSelector::global()).map(|(rank, _)| rank), Some(3));
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Resource {
+    /// Steps from the most specific to the broadest, without the implicit `global`.
     pub path: Vec<Anchor>,
+    /// Attributes that conditions read as `resource.<name>`, and that [`ResourceOwner`](crate::ResourceOwner)
+    /// compares with the subject's id.
     #[serde(default, skip_serializing_if = "Attributes::is_empty")]
     pub attrs: Attributes,
 }
 
 impl Resource {
+    /// A resource whose only step is `kind:id`. Add broader steps with [`Resource::within`].
     pub fn new(kind: impl Into<String>, id: impl Into<String>) -> Self {
         Self {
             path: vec![Anchor::new(kind, id)],
@@ -124,6 +165,7 @@ impl Resource {
         self
     }
 
+    /// Sets an attribute that conditions read as `resource.<key>`, replacing an earlier value.
     pub fn with_attr(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.attrs.insert(key.into(), value.into());
         self
@@ -134,6 +176,7 @@ impl Resource {
         self.path.first()
     }
 
+    /// Whether the path goes through `anchor`. The `global` step is in every path.
     pub fn contains(&self, anchor: &Anchor) -> bool {
         anchor.is_global() || self.path.iter().any(|a| a == anchor)
     }
