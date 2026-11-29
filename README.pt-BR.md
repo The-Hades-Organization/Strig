@@ -13,7 +13,7 @@
 
 [English](README.md) · **Português (Brasil)**
 
-Strig was previously named Themis. (A Strig se chamava Themis.)
+O Strig se chamava Themis.
 
 Strig é uma biblioteca de autorização e motor de políticas para Rust, Node, Bun, navegador, Python, Go e JVM, com um só motor de decisão para RBAC, ABAC e ReBAC. Você declara um catálogo de permissões, entrega seus grants ao motor e pergunta se um sujeito pode fazer algo num recurso. RBAC, ABAC e ReBAC são avaliados sobre os mesmos grants. As mudanças nos grants passam por regras de governança, ficam na auditoria e podem chegar em tempo real às outras instâncias e ao navegador.
 
