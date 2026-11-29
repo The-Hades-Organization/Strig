@@ -197,6 +197,23 @@ jobs:
       - name: Run the playground smoke test
         run: npm test --prefix playground
 
+  mcp:
+    name: mcp server
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      # The server runs on the published binding (the version pinned in package.json), so no Rust build is needed.
+      - name: Install the dependencies
+        working-directory: packages/strig-mcp
+        run: npm ci
+      - name: Build and run the tests
+        working-directory: packages/strig-mcp
+        run: npm test
+
   vscode:
     name: vscode extension
     runs-on: ubuntu-latest
