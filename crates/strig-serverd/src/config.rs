@@ -346,6 +346,7 @@ pub struct ReloadSection {
 /// A git repository polled for the policy. The checkout lives under `workdir`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(dead_code, reason = "read by the GitSource reload source, added next")]
 pub struct GitSource {
     pub url: String,
     #[serde(default = "default_ref")]
@@ -361,6 +362,7 @@ pub struct GitSource {
 /// An S3 object polled for the policy; the ETag says when it changed.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(dead_code, reason = "read by the S3Source reload source, added next")]
 pub struct S3Source {
     pub bucket: String,
     pub key: String,

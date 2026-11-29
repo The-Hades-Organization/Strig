@@ -20,13 +20,12 @@ use serde::Deserialize;
 use serde_json::json;
 use strig::{Grant, Mutation, RoleAssignment, Subject, Tuple};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 use tokio_rustls::TlsAcceptor;
 
 use crate::auth::{Authenticator, Guard, Principal, Scope, require};
 use crate::config::{Config, TlsSection};
 use crate::source::{REVISION_SCOPE, Source};
-use crate::store::Op;
+use crate::store::{Data, Op, Refused, WriteError};
 
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     let body = json!({ "error": { "code": code, "message": message.into() } });
@@ -82,8 +81,6 @@ pub fn ops_router(ops: Ops, guard: Option<Guard>) -> Router {
 #[derive(Clone)]
 struct Admin {
     source: Arc<Source>,
-    /// Governed writes read, judge and write: one at a time in this process.
-    lock: Arc<Mutex<()>>,
 }
 
 #[derive(Deserialize)]
@@ -102,36 +99,38 @@ fn now_ms() -> u64 {
 /// Judges `op` (grants and roles go through the governance of the policy), writes it and refreshes
 /// the snapshot, so the answer already carries the revision a following check can require.
 async fn write(admin: &Admin, principal: &Principal, op: Op) -> Response {
-    let _guard = admin.lock.lock().await;
     let Some(policy) = admin.source.policy().get() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "not_ready", "no policy loaded");
     };
     let backend = admin.source.backend();
-    if let Op::Mutation(mutation) = &op {
-        let data = match backend.load().await {
-            Ok(data) => data,
-            Err(e) => return store_failed(&e),
-        };
-        let tuples: strig::InMemoryTuples = data.tuples.into_iter().collect();
-        let actor = Subject::user(principal.0.clone());
-        let judged =
-            policy
-                .governance
-                .at(now_ms())
-                .apply(&policy.engine, &actor, &data.grants, mutation, Some(&tuples));
-        if let Err(violations) = judged {
+    let actor = Subject::user(principal.0.clone());
+    // The store calls this over the data as it is when the write lands, inside its own lock
+    // (advisory lock, WATCH or mutex), so concurrent writers cannot each pass on stale data.
+    let judge = |data: &Data| -> Result<(), Refused> {
+        let Op::Mutation(mutation) = &op else { return Ok(()) };
+        let tuples: strig::InMemoryTuples = data.tuples.iter().cloned().collect();
+        policy
+            .governance
+            .at(now_ms())
+            .apply(&policy.engine, &actor, &data.grants, mutation, Some(&tuples))
+            .map(|_| ())
+            .map_err(|violations| {
+                Refused(
+                    violations
+                        .iter()
+                        .map(|v| json!({ "invariant": v.invariant, "message": v.message }))
+                        .collect(),
+                )
+            })
+    };
+    let applied = match backend.commit(&op, &judge).await {
+        Ok(change) => change.is_some(),
+        Err(WriteError::Refused(Refused(list))) => {
             metrics::counter!("strig_write_total", "outcome" => "refused").increment(1);
-            let list: Vec<_> = violations
-                .iter()
-                .map(|v| json!({ "invariant": v.invariant, "message": v.message }))
-                .collect();
             let body = json!({ "error": { "code": "refused", "message": "governance refused the change", "violations": list } });
             return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
         }
-    }
-    let applied = match backend.commit(&op).await {
-        Ok(change) => change.is_some(),
-        Err(e) => return store_failed(&e),
+        Err(WriteError::Store(e)) => return store_failed(&e),
     };
     if let Err(e) = admin.source.refresh(true).await {
         return store_failed(&e);
@@ -207,10 +206,7 @@ async fn roles_of(State(a): State<Admin>, Path((kind, id)): Path<(String, String
 
 /// The write routes, behind the `write` credentials.
 pub fn admin_router(source: Arc<Source>, auth: Arc<Authenticator>) -> Router {
-    let admin = Admin {
-        source,
-        lock: Arc::new(Mutex::new(())),
-    };
+    let admin = Admin { source };
     Router::new()
         .route("/admin/v1/grants", post(put_grant))
         .route("/admin/v1/grants/{id}", delete(delete_grant))

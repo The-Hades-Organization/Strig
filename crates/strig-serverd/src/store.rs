@@ -32,6 +32,26 @@ pub enum Op {
     DeleteTuple(Tuple),
 }
 
+/// What a judge refused with: one entry per violated rule.
+#[derive(Debug, Clone)]
+pub struct Refused(pub Vec<serde_json::Value>);
+
+/// Why a write did not happen.
+#[derive(Debug, Clone)]
+pub enum WriteError {
+    Refused(Refused),
+    Store(String),
+}
+
+impl From<String> for WriteError {
+    fn from(message: String) -> Self {
+        Self::Store(message)
+    }
+}
+
+/// Decides, from the data as the store holds it at the moment of the write, whether a change may go in.
+pub type Judge<'a> = &'a (dyn Fn(&Data) -> Result<(), Refused> + Send + Sync);
+
 #[async_trait]
 pub trait Backend: Send + Sync {
     fn name(&self) -> &'static str;
@@ -39,8 +59,11 @@ pub trait Backend: Send + Sync {
     async fn load(&self) -> Result<Data, String>;
     /// The write counter alone, cheap enough to poll.
     async fn revision(&self) -> Result<u64, String>;
-    /// Writes an accepted change and returns the notice to publish, `None` when nothing changed.
-    async fn commit(&self, op: &Op) -> Result<Option<Change>, String>;
+    /// Judges a change with `judge` over the data as it is at that moment, and writes it only if the
+    /// judge accepts, as one step no other writer (of this process or another) can interleave with:
+    /// two writes that are each fine alone and together break a rule cannot both pass. Returns the
+    /// notice to publish, `None` when nothing changed. Tuple writes are not judged.
+    async fn commit(&self, op: &Op, judge: Judge<'_>) -> Result<Option<Change>, WriteError>;
     async fn roles_of(&self, kind: &str, id: &str) -> Result<Vec<RoleAssignment>, String>;
     /// Fills an empty store with the data of the policy files. A store that has data is left alone.
     async fn seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String>;
@@ -90,8 +113,16 @@ impl Backend for MemoryBackend {
         Ok(self.lock().revision)
     }
 
-    async fn commit(&self, op: &Op) -> Result<Option<Change>, String> {
+    async fn commit(&self, op: &Op, judge: Judge<'_>) -> Result<Option<Change>, WriteError> {
         let mut state = self.lock();
+        if matches!(op, Op::Mutation(_)) {
+            judge(&Data {
+                revision: state.revision,
+                grants: state.grants.clone(),
+                tuples: state.tuples.clone(),
+            })
+            .map_err(WriteError::Refused)?;
+        }
         let change = match op {
             Op::Mutation(Mutation::Add(grant)) => {
                 state.grants.retain(|g| g.id != grant.id);
@@ -273,10 +304,26 @@ impl Backend for PostgresBackend {
             .value())
     }
 
-    async fn commit(&self, op: &Op) -> Result<Option<Change>, String> {
+    async fn commit(&self, op: &Op, judge: Judge<'_>) -> Result<Option<Change>, WriteError> {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(|e| e.to_string())?;
+        // Every governed writer of every instance queues here, so what is read next is what is there
+        // when this transaction writes. A refusal drops the transaction and releases the lock.
         self.tables.lock_governance(&tx).await.map_err(|e| e.to_string())?;
+        if matches!(op, Op::Mutation(_)) {
+            let revision = strig_postgres::current_revision(&tx, &self.sequence, "strig")
+                .await
+                .map_err(|e| e.to_string())?
+                .value();
+            let grants = self.tables.all_grants(&tx).await.map_err(|e| e.to_string())?;
+            let tuples = self.tables.all_tuples(&tx).await.map_err(|e| e.to_string())?;
+            judge(&Data {
+                revision,
+                grants,
+                tuples,
+            })
+            .map_err(WriteError::Refused)?;
+        }
         let change = match op {
             Op::Mutation(mutation) => self
                 .tables
@@ -382,11 +429,25 @@ impl Backend for RedisBackend {
         self.store.revision().await.map_err(|e| e.to_string())
     }
 
-    async fn commit(&self, op: &Op) -> Result<Option<Change>, String> {
+    async fn commit(&self, op: &Op, judge: Judge<'_>) -> Result<Option<Change>, WriteError> {
+        use strig_redis::GuardedError;
         use strig_sync::Transport as _;
-        let _guard = self.write.lock().await;
         let change = match op {
-            Op::Mutation(mutation) => self.store.commit_mutation(mutation).await.map_err(|e| e.to_string())?,
+            // WATCH on the revision: judged against the snapshot the write lands on, or retried.
+            Op::Mutation(mutation) => self
+                .store
+                .commit_mutation_guarded(mutation, |snapshot| {
+                    judge(&Data {
+                        revision: snapshot.revision,
+                        grants: snapshot.grants.clone(),
+                        tuples: snapshot.tuples.clone(),
+                    })
+                })
+                .await
+                .map_err(|e| match e {
+                    GuardedError::Refused(refused) => WriteError::Refused(refused),
+                    GuardedError::Store(e) => WriteError::Store(e.to_string()),
+                })?,
             Op::PutTuple(tuple) => {
                 self.store.put_tuple(tuple).await.map_err(|e| e.to_string())?;
                 Some(tuple_change(tuple))

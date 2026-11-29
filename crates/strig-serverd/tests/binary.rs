@@ -35,9 +35,13 @@ fn free_port() -> u16 {
 }
 
 fn start(tag: &str, extra: &str, envs: &[(&str, String)]) -> Server {
+    start_with(tag, POLICY, extra, envs)
+}
+
+fn start_with(tag: &str, policy: &str, extra: &str, envs: &[(&str, String)]) -> Server {
     let dir = std::env::temp_dir().join(format!("strig-serverd-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("policy.strig"), POLICY).unwrap();
+    std::fs::write(dir.join("policy.strig"), policy).unwrap();
     let port = free_port();
     let config = format!(
         "[server]\nlisten = \"127.0.0.1:{port}\"\nshutdown_grace_secs = 2\n\
@@ -247,17 +251,27 @@ async fn it_refuses_to_start_without_authentication_unless_told() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A database of its own, since the migration ledger is one per database.
+async fn fresh_database(url: &str, name: &str) -> String {
+    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    let name = format!("{name}_{}", std::process::id());
+    client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {name}"))
+        .await
+        .unwrap();
+    client.batch_execute(&format!("CREATE DATABASE {name}")).await.unwrap();
+    let base = url.rsplit_once('/').unwrap().0;
+    format!("{base}/{name}")
+}
+
+const PG_STORE: &str = "[store]\nkind = \"postgres\"\n[store.postgres]\npoll_ms = 200\n";
+
 #[tokio::test]
 async fn it_runs_over_postgres() {
     let Ok(url) = std::env::var("STRIG_PG_URL") else { return };
-    let schema = format!("t_{}", std::process::id());
-    let server = start(
-        "pg",
-        &format!(
-            "[store]\nkind = \"postgres\"\n[store.postgres]\ngrants_table = \"{schema}_g\"\ntuples_table = \"{schema}_t\"\nrevision_sequence = \"{schema}_rev\"\npoll_ms = 200\n"
-        ),
-        &[("STRIG_DATABASE_URL", url)],
-    );
+    let url = fresh_database(&url, "serverd_basic").await;
+    let server = start("pg", PG_STORE, &[("STRIG_DATABASE_URL", url)]);
     wait_ready(&server).await;
     assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
     let (_, body) = check(&server, Some(DECIDE_KEY), "project.view").await;
@@ -281,4 +295,72 @@ async fn it_runs_over_redis() {
     assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
     let (_, body) = check(&server, Some(DECIDE_KEY), "project.view").await;
     assert_eq!(body["decision"]["effect"].as_str(), Some("allow"));
+}
+
+/// Viewing and editing may not meet in one subject. Each grant alone is fine; together they are not.
+const EXCLUSIVE_POLICY: &str = "language blocks\n\ntarget_kinds = [project]\n\npermission project.view {\n  targets = [project]\n}\n\npermission project.edit {\n  targets = [project]\n}\n\nmutually_exclusive view_or_edit {\n  of = permissions\n  members = [project.view, project.edit]\n}\n\ninvariant separation_of_duties {\n  subjects = [user:ana]\n}\n";
+
+fn ana_grant(id: &str, permission: &str) -> Value {
+    json!({"id": id, "subject": {"kind": "user", "id": "ana"}, "permission": permission,
+           "target": {"kind": "project"}, "effect": "allow"})
+}
+
+async fn post_grant(server: &Server, body: &Value) -> u16 {
+    reqwest::Client::new()
+        .post(format!("{}/admin/v1/grants", server.base))
+        .bearer_auth(WRITE_KEY)
+        .json(body)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// Two instances on one store take two writes that together break a rule, at the same moment: one
+/// passes and one is refused, every round. Judging outside the store's lock would let both through.
+async fn only_one_of_two_racing_writes_passes(tag: &str, extra: &str, envs: &[(&str, String)]) {
+    let a = start_with(&format!("{tag}-a"), EXCLUSIVE_POLICY, extra, envs);
+    let b = start_with(&format!("{tag}-b"), EXCLUSIVE_POLICY, extra, envs);
+    wait_ready(&a).await;
+    wait_ready(&b).await;
+    for round in 0..12 {
+        let view = ana_grant(&format!("r{round}-view"), "project.view");
+        let edit = ana_grant(&format!("r{round}-edit"), "project.edit");
+        let (x, y) = tokio::join!(post_grant(&a, &view), post_grant(&b, &edit));
+        let mut codes = [x, y];
+        codes.sort_unstable();
+        assert_eq!(codes, [200, 422], "round {round}: one write passes and one is refused");
+        let kept = if x == 200 { &view } else { &edit };
+        let response = reqwest::Client::new()
+            .delete(format!("{}/admin/v1/grants/{}", a.base, kept["id"].as_str().unwrap()))
+            .bearer_auth(WRITE_KEY)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+    }
+}
+
+#[tokio::test]
+async fn racing_writes_over_postgres_cannot_both_pass() {
+    let Ok(url) = std::env::var("STRIG_PG_URL") else { return };
+    let url = fresh_database(&url, "serverd_race").await;
+    only_one_of_two_racing_writes_passes("pgrace", PG_STORE, &[("STRIG_DATABASE_URL", url)]).await;
+}
+
+#[tokio::test]
+async fn racing_writes_over_redis_cannot_both_pass() {
+    let Ok(url) = std::env::var("STRIG_REDIS_URL") else {
+        return;
+    };
+    only_one_of_two_racing_writes_passes(
+        "redisrace",
+        &format!(
+            "[store]\nkind = \"redis\"\n[store.redis]\nprefix = \"strig-serverd-race-{}\"\npoll_ms = 200\n",
+            std::process::id()
+        ),
+        &[("STRIG_REDIS_URL", url)],
+    )
+    .await;
 }

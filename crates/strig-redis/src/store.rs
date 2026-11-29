@@ -57,6 +57,18 @@ fn decode(error: impl std::fmt::Display) -> RedisStoreError {
     RedisStoreError::Decode(error.to_string())
 }
 
+/// How many times a guarded write starts over when another writer moves the revision first.
+const GUARDED_ATTEMPTS: usize = 16;
+
+/// Why [`RedisStore::commit_mutation_guarded`] wrote nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardedError<E> {
+    /// The judge refused the change.
+    Refused(E),
+    /// The store failed; the change is not written.
+    Store(RedisStoreError),
+}
+
 /// Everything the store holds at one revision.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -378,6 +390,93 @@ impl RedisStore {
         };
         let field = serde_json::to_string(&[role.role.as_str(), scope_kind, scope_id]).map_err(decode)?;
         Ok((self.roles_key(&subject.kind, id), field))
+    }
+
+    /// Judges and writes `mutation` as one step that no other writer can slip into, even from
+    /// another process: it `WATCH`es the revision on a connection of its own, reads the snapshot, calls
+    /// `judge` on it and runs the write in `MULTI`/`EXEC`. If the revision moved in between, `EXEC`
+    /// aborts and the whole step starts again from a fresh snapshot.
+    ///
+    /// # Errors
+    ///
+    /// [`GuardedError::Refused`] with what `judge` returned (nothing is written);
+    /// [`GuardedError::Store`] when Redis fails, a stored value does not decode, or the revision kept
+    /// moving through every attempt (the write is not done).
+    pub async fn commit_mutation_guarded<E, F>(
+        &self,
+        mutation: &Mutation,
+        judge: F,
+    ) -> Result<Option<Change>, GuardedError<E>>
+    where
+        F: Fn(&StoreSnapshot) -> Result<(), E>,
+    {
+        for _ in 0..GUARDED_ATTEMPTS {
+            let mut con = self
+                .client
+                .get_multiplexed_async_connection()
+                .await
+                .map_err(|e| GuardedError::Store(connection(e)))?;
+            let rev_key = self.key("rev");
+            redis::cmd("WATCH")
+                .arg(&rev_key)
+                .query_async::<()>(&mut con)
+                .await
+                .map_err(|e| GuardedError::Store(connection(e)))?;
+            let snapshot = self.snapshot().await.map_err(GuardedError::Store)?;
+            judge(&snapshot).map_err(GuardedError::Refused)?;
+            let mut pipe = redis::pipe();
+            pipe.atomic();
+            let change = match mutation {
+                Mutation::Add(grant) => {
+                    if grant.id.is_empty() {
+                        return Err(GuardedError::Store(RedisStoreError::Invalid(
+                            "a grant needs an id".into(),
+                        )));
+                    }
+                    let json = serde_json::to_string(grant).map_err(|e| GuardedError::Store(decode(e)))?;
+                    pipe.hset(self.key("grants"), &grant.id, json);
+                    Change::grants(grant_scope(grant)).with_id(grant.id.clone())
+                }
+                Mutation::Remove { id } => {
+                    let Some(grant) = snapshot.grants.iter().find(|g| &g.id == id) else {
+                        return Ok(None);
+                    };
+                    pipe.hdel(self.key("grants"), id);
+                    Change::grants(grant_scope(grant)).with_id(grant.id.clone())
+                }
+                Mutation::AssignRole { subject, role } => {
+                    let (key, field) = self.role_slot(subject, role).map_err(GuardedError::Store)?;
+                    role.check_window()
+                        .map_err(|e| GuardedError::Store(RedisStoreError::Invalid(e.to_string())))?;
+                    let json = serde_json::to_string(role).map_err(|e| GuardedError::Store(decode(e)))?;
+                    pipe.hset(key, field, json);
+                    role_change(subject, role)
+                }
+                Mutation::RevokeRole { subject, role } => {
+                    let (key, field) = self.role_slot(subject, role).map_err(GuardedError::Store)?;
+                    let there: bool = con
+                        .hexists(&key, &field)
+                        .await
+                        .map_err(|e| GuardedError::Store(connection(e)))?;
+                    if !there {
+                        return Ok(None);
+                    }
+                    pipe.hdel(key, field);
+                    role_change(subject, role)
+                }
+            };
+            pipe.incr(&rev_key, 1);
+            let done: Option<redis::Value> = pipe
+                .query_async(&mut con)
+                .await
+                .map_err(|e| GuardedError::Store(connection(e)))?;
+            if done.is_some() {
+                return Ok(Some(change));
+            }
+        }
+        Err(GuardedError::Store(RedisStoreError::Connection(
+            "the revision kept changing: the guarded write was given up".into(),
+        )))
     }
 
     /// Writes what `mutation` changes and returns the notice to publish, or `None` when it touched

@@ -33,14 +33,6 @@ pub enum Origin {
     Dir(PathBuf),
 }
 
-impl Origin {
-    pub fn path(&self) -> &Path {
-        match self {
-            Self::File(path) | Self::Dir(path) => path,
-        }
-    }
-}
-
 /// Reads, validates and builds the policy at `origin`.
 ///
 /// # Errors
@@ -49,7 +41,7 @@ impl Origin {
 /// validation problem. Nothing is half loaded.
 pub fn load(origin: &Origin, version: Option<&str>, auditor: Option<&Arc<Auditor>>) -> Result<LoadedPolicy, String> {
     let (policy, fingerprint) = match origin {
-        Origin::File(path) => (read_file(path)?, fingerprint_of(&[path.clone()])?),
+        Origin::File(path) => (read_file(path)?, fingerprint_of(std::slice::from_ref(path))?),
         Origin::Dir(dir) => {
             let project = dsl_fs::read_dir(dir).map_err(|e| e.to_string())?;
             if project.is_empty() {
