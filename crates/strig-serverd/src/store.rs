@@ -237,8 +237,13 @@ impl PostgresBackend {
             strig_postgres::migrate_with(&client, &tables)
                 .await
                 .map_err(|e| format!("migration: {e}"))?;
+            // `IF NOT EXISTS` alone still collides when instances start together: take a lock first.
             client
-                .batch_execute(&format!("CREATE SEQUENCE IF NOT EXISTS {}", section.revision_sequence))
+                .batch_execute(&format!(
+                    "BEGIN; SELECT pg_advisory_xact_lock(hashtext('strig-serverd-sequence')); \
+                     CREATE SEQUENCE IF NOT EXISTS {}; COMMIT",
+                    section.revision_sequence
+                ))
                 .await
                 .map_err(|e| format!("revision sequence: {e}"))?;
         }
