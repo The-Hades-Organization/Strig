@@ -1,5 +1,5 @@
-//! Precisa de um Postgres em `STRIG_PG_URL` (ex.: `postgres://postgres:pw@127.0.0.1:5432/postgres`);
-//! sem a variável o teste não roda nada.
+//! Needs a Postgres at `STRIG_PG_URL` (e.g. `postgres://postgres:pw@127.0.0.1:5432/postgres`);
+//! without the variable the test does nothing.
 
 use std::time::Duration;
 
@@ -31,7 +31,7 @@ async fn hubs_exchange_changes_and_transactional_notify_reaches_everyone() {
     a.publish(Change::grants(Anchor::new("org", "o1"))).await.unwrap();
     let got = tokio::time::timeout(Duration::from_secs(3), at_b.recv())
         .await
-        .expect("mudança chega pelo Postgres")
+        .expect("change arrives through Postgres")
         .unwrap();
     assert_eq!(got.origin, "a");
     assert_eq!(at_a.recv().await.unwrap().origin, "a");
@@ -43,7 +43,7 @@ async fn hubs_exchange_changes_and_transactional_notify_reaches_everyone() {
         .await
         .unwrap();
     let early = tokio::time::timeout(Duration::from_millis(300), at_b.recv()).await;
-    assert!(early.is_err(), "NOTIFY não pode sair antes do commit");
+    assert!(early.is_err(), "NOTIFY must not go out before the commit");
     tx.commit().await.unwrap();
 
     for rx in [&mut at_a, &mut at_b] {
