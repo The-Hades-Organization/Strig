@@ -870,7 +870,7 @@ impl Invariant for NoSelfManagement {
             return if same_subject(subject, actor) {
                 Err(Violation::new(
                     self.name(),
-                    "não é permitido gerenciar os próprios papéis",
+                    "managing your own roles is not allowed",
                 ))
             } else {
                 Ok(())

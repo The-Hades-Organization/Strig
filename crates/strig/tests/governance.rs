@@ -278,7 +278,7 @@ fn nobody_manages_own_roles() {
         .filter(|v| v.invariant == "no_self_management")
         .collect();
     assert_eq!(ours.len(), 1);
-    assert_eq!(ours[0].message, "não é permitido gerenciar os próprios papéis");
+    assert_eq!(ours[0].message, "managing your own roles is not allowed");
 }
 
 #[test]
@@ -540,7 +540,7 @@ mod audit {
             (AuditLevel::Standard, "no_self_management"),
             (
                 AuditLevel::Detailed,
-                "[no_self_management] não é permitido gerenciar os próprios papéis",
+                "[no_self_management] managing your own roles is not allowed",
             ),
         ] {
             let log = Arc::new(MemoryAuditLog::new());
