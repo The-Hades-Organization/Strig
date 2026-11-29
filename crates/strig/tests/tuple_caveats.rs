@@ -358,3 +358,38 @@ tuples {
         assert!(parse("p.strig", &text).is_err());
     }
 }
+
+#[test]
+fn the_json_spec_path_reads_a_tuple_with_a_caveat_the_way_the_bindings_send_it() {
+    let spec: strig::EngineSpec = serde_json::from_value(serde_json::json!({
+        "catalog": {"targetKinds": ["doc"], "permissions": [{"key": "doc.view", "targets": ["doc"]}]},
+        "relations": []
+    }))
+    .unwrap();
+    let engine = spec.build().unwrap();
+    let grants: Vec<Grant> = serde_json::from_value(serde_json::json!([{
+        "id": "g", "subject": {"kind": "relation", "relation": "viewer"},
+        "permission": "doc.view", "target": {"kind": "doc", "id": "d1"}, "effect": "allow"
+    }]))
+    .unwrap();
+    let tuple: Tuple = serde_json::from_value(serde_json::json!({
+        "object": {"kind": "doc", "id": "d1"}, "relation": "viewer",
+        "subject": {"object": {"kind": "user", "id": "ana"}},
+        "expiresAt": 1000,
+        "params": {"tier": 2},
+        "condition": {"op": "ge", "left": {"attr": "tuple.tier"}, "right": {"attr": "resource.level"}}
+    }))
+    .unwrap();
+    println!("{}", serde_json::to_string(&tuple).unwrap());
+    let store: InMemoryTuples = [tuple].into_iter().collect();
+    let ana = Subject::user("ana");
+    let doc = Resource::new("doc", "d1").with_attr("level", 2);
+    let check = |now: u64| {
+        engine.check(
+            &Context::new(&grants).with_tuples(&store).at(now),
+            &Request::new(&ana, "doc.view", &doc),
+        )
+    };
+    assert!(check(999));
+    assert!(!check(1000));
+}

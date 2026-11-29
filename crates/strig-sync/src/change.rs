@@ -194,6 +194,24 @@ mod tests {
     }
 
     #[test]
+    fn a_tuple_notice_carries_the_condition_and_expiry_and_an_old_one_still_reads() {
+        let tuple = strig::Tuple::new(
+            strig::ObjectRef::new("doc", "d1"),
+            "viewer",
+            strig::ObjectRef::new("user", "ana"),
+        )
+        .with_param("tier", 2)
+        .expires_at(9_000);
+        let back = Change::from_json(&Change::for_tuple(&tuple).to_json()).unwrap().tuple().unwrap();
+        assert_eq!(back, tuple);
+        assert_eq!(back.caveat.expires_at, Some(9_000));
+        // a notice written before tuples had a caveat names the bare fact
+        let old = Change::tuples(Anchor::new("doc", "d1"))
+            .with_id(r#"{"object":{"kind":"doc","id":"d1"},"relation":"viewer","subject":{"object":{"kind":"user","id":"ana"}}}"#);
+        assert!(old.tuple().is_none_or(|t| t.caveat.is_empty()));
+    }
+
+    #[test]
     fn json_round_trip() {
         let change = Change::grants(Anchor::new("org", "o1")).with_id("g1");
         assert_eq!(Change::from_json(&change.to_json()).unwrap(), change);
