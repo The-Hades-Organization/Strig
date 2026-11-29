@@ -1,6 +1,6 @@
-//! Strig: governance and authorization decisions.
+//! Strig: authorization decisions you can explain and audit.
 //!
-//! A single engine resolves three access models over the same permission catalog:
+//! One engine resolves three access models over the same permission catalog:
 //!
 //! - **RBAC**: roles with inheritance ([`RoleGraph`]) and assignment scoped to a resource
 //!   ([`RoleAssignment`]).
@@ -9,20 +9,75 @@
 //! - **ReBAC**: Zanzibar-style relations ([`RelationSchema`], [`TupleStore`]), used as the
 //!   subject of a grant ([`SubjectMatcher::Relation`]).
 //!
+//! The crate does not authenticate anyone: the [`Subject`] you pass is taken as already
+//! established. It does no IO, needs no async runtime, and compiles to WebAssembly.
+//!
+//! # Quick start
+//!
+//! Declare a [`Catalog`] of permissions, build an [`Engine`], hand it grants through a
+//! [`Context`], and ask. A decision comes with its [`Reason`], and
+//! [`Engine::why_not`] says what would turn a denial into an allow.
+//!
+//! ```
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use strig::*;
+//!
+//! let catalog = Catalog::builder()
+//!     .target_kinds(["project"])
+//!     .broad_target("org")
+//!     .permission(PermissionDef::new("project.view").targets(["project"]))
+//!     .permission(PermissionDef::new("project.edit").targets(["project"]))
+//!     .build()?;
+//! let engine = Engine::builder(catalog).build()?;
+//!
+//! // Members may view any project.
+//! let grants = vec![Grant::allow(
+//!     "g1",
+//!     SubjectMatcher::role("member"),
+//!     "project.view",
+//!     TargetSelector::kind("project"),
+//! )];
+//! let ana = Subject::user("ana").with_role("member");
+//! let project = Resource::new("project", "p1").within("org", "acme");
+//! let ctx = Context::new(&grants);
+//!
+//! let view = engine.decide(&ctx, &Request::new(&ana, "project.view", &project));
+//! assert_eq!(view.effect, Effect::Allow);
+//!
+//! // Nothing grants editing: deny is the default.
+//! let edit = Request::new(&ana, "project.edit", &project);
+//! assert_eq!(engine.decide(&ctx, &edit).effect, Effect::Deny);
+//!
+//! // What would allow it?
+//! let remedies = engine.why_not(&ctx, &edit, &WhyNotOptions::default());
+//! assert!(remedies.is_some_and(|r| !r.remedies.is_empty()));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # How a decision is made
+//!
 //! A decision goes through three stages: overrides ([`Override`]), collection of the applicable
-//! grants and combination by a [`Strategy`]. The default strategy ([`DenyOverrides`]) lets any applicable
-//! `deny` win, at any target. [`MostSpecific`] lets the most specific target decide instead and,
-//! within it, `deny` beats `allow`.
+//! grants and combination by a [`Strategy`]. The default strategy ([`DenyOverrides`]) lets any
+//! applicable `deny` win, at any target. [`MostSpecific`] lets the most specific target decide
+//! instead and, within it, `deny` beats `allow`. A condition or relation that cannot be evaluated
+//! never opens access.
 //!
-//! Grant changes and role assignments go through [`Governance`], which applies invariants
-//! (no self-management, no leaving a scope without an administrator, prohibitions) before the
-//! change is persisted and, with the `audit` feature, records each decision in an audit trail
-//! ([`audit`]).
+//! # Where to go
 //!
-//! The crate does no IO and does not depend on an async runtime, and it compiles to WebAssembly.
-//! Real time, caching and transports live in `strig-sync` and the adapters.
+//! - Ask: [`engine`] ([`Engine`], [`Context`]), [`decision`], [`explain`], [`why_not`] and
+//!   [`query`] (listings, `who_can`).
+//! - Describe the policy: [`catalog`], [`grant`], [`subject`], [`resource`], [`rbac`], [`rebac`],
+//!   [`condition`], [`overrides`], [`strategy`], [`field`], [`validity`].
+//! - Change it under rules: [`governance`] ([`Governance`] applies invariants before a change is
+//!   persisted), [`pending`] (approvals), [`recert`] (periodic review), [`impact`] (what a change
+//!   would do), and with the `audit` feature [`audit`], the hash-chained record of each decision.
+//! - Load it from a file: [`spec`] (JSON, TOML, YAML) and, with the `dsl` feature, [`dsl`], the
+//!   policy language.
 //!
-//! See the [repository README](https://github.com/The-Hades-Organization/Strig) for the full guide.
+//! Real time, caching and transports live in `strig-sync` and the adapter crates. The full guide
+//! is at <https://strig.vercel.app/docs> and the
+//! [repository README](https://github.com/The-Hades-Organization/Strig).
 
 mod graph;
 mod obs;

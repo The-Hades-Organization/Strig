@@ -47,7 +47,7 @@ pub fn format(file: &str, text: &str) -> Result<String, FormatError> {
 /// Whether a source is already in the canonical layout, without keeping the rewritten text.
 ///
 /// # Errors
-/// The same as [`format`].
+/// The same as [`fn@format`].
 pub fn is_formatted(file: &str, text: &str) -> Result<bool, FormatError> {
     Ok(format(file, text)? == text)
 }

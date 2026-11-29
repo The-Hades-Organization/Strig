@@ -1,3 +1,9 @@
+//! The party that asks: [`Subject`], its roles ([`RoleAssignment`]) and principals.
+//!
+//! The engine takes a subject as already authenticated. Build one with [`Subject::user`],
+//! [`Subject::anonymous`] or [`Subject::of_kind`], and add roles, principals and attributes with
+//! the `with_*` methods.
+
 use serde::{Deserialize, Serialize};
 
 use crate::attr::{Attributes, Value};
@@ -14,7 +20,10 @@ pub const ANONYMOUS: &str = "anonymous";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RoleAssignment {
+    /// Name of the role. Roles it inherits through the engine's
+    /// [`RoleGraph`](crate::RoleGraph) hold too.
     pub role: String,
+    /// Step the role is restricted to. `None` means the role holds on every resource.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Anchor>,
     /// Start of the validity window, in milliseconds since the Unix epoch (inclusive). Read from
@@ -84,16 +93,46 @@ impl RoleAssignment {
 }
 
 /// Who requests the access.
+///
+/// The engine trusts the subject it is given: authenticating it is the application's job. A subject
+/// has an optional id, [`RoleAssignment`]s, principals (`authenticated`, `anonymous` or custom
+/// ones) and attributes that conditions read as `subject.<name>`.
+///
+/// # Examples
+///
+/// ```
+/// use strig::{Anchor, Resource, Subject};
+///
+/// let ana = Subject::user("ana")
+///     .with_role("member")
+///     .with_role_in("editor", Anchor::new("org", "acme"))
+///     .with_attr("clearance", 3);
+///
+/// let acme = Resource::new("project", "p1").within("org", "acme");
+/// let other = Resource::new("project", "p2").within("org", "globex");
+///
+/// // `editor` holds only where the path goes through `org:acme`.
+/// assert_eq!(ana.roles_for(&acme).collect::<Vec<_>>(), ["member", "editor"]);
+/// assert_eq!(ana.roles_for(&other).collect::<Vec<_>>(), ["member"]);
+/// assert!(ana.has_principal("authenticated"));
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Subject {
+    /// Kind of subject: `"user"` for [`Subject::user`] and [`Subject::anonymous`], or whatever
+    /// [`Subject::of_kind`] was given (a service account, a device).
     pub kind: String,
+    /// Identifier within the kind. `None` for an anonymous visitor, which no `User` matcher and no
+    /// relation tuple can name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Roles the subject holds, each with its own scope and validity window.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<RoleAssignment>,
+    /// Principals the subject carries, matched by [`SubjectMatcher::Principal`](crate::SubjectMatcher::Principal).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub principals: Vec<String>,
+    /// Attributes that conditions read as `subject.<name>`.
     #[serde(default, skip_serializing_if = "Attributes::is_empty")]
     pub attrs: Attributes,
 }
@@ -126,6 +165,7 @@ impl Subject {
         }
     }
 
+    /// Adds a role with no scope and no window: it holds on every resource.
     pub fn with_role(mut self, role: impl Into<String>) -> Self {
         self.roles.push(RoleAssignment::new(role));
         self
@@ -137,21 +177,26 @@ impl Subject {
         self
     }
 
+    /// Adds a role that holds only on resources whose path goes through `scope`.
     pub fn with_role_in(mut self, role: impl Into<String>, scope: Anchor) -> Self {
         self.roles.push(RoleAssignment::in_scope(role, scope));
         self
     }
 
+    /// Adds a principal, such as a custom group name that grants can match with
+    /// [`SubjectMatcher::principal`](crate::SubjectMatcher::principal).
     pub fn with_principal(mut self, principal: impl Into<String>) -> Self {
         self.principals.push(principal.into());
         self
     }
 
+    /// Sets an attribute that conditions read as `subject.<key>`, replacing an earlier value.
     pub fn with_attr(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.attrs.insert(key.into(), value.into());
         self
     }
 
+    /// The subject as an object for relation tuples (`user:ana`), or `None` when it has no id.
     pub fn object_ref(&self) -> Option<ObjectRef> {
         self.id.as_ref().map(|id| ObjectRef::new(self.kind.clone(), id.clone()))
     }
@@ -196,6 +241,7 @@ impl Subject {
             .map(|r| r.role.as_str())
     }
 
+    /// Whether the subject carries the principal `principal`.
     pub fn has_principal(&self, principal: &str) -> bool {
         self.principals.iter().any(|p| p == principal)
     }

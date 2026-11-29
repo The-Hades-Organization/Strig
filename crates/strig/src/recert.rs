@@ -97,17 +97,27 @@ pub enum RecertError {
     /// The rules, the invariants or the audit refused. The campaign stays as it was.
     #[error("refused: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     Refused(Vec<Violation>),
+    /// A campaign with this id is already stored.
     #[error("campaign {0} already exists")]
     Duplicate(String),
+    /// No campaign has this id.
     #[error("campaign {0} does not exist")]
     Unknown(String),
     #[error("item {item} does not exist in campaign {campaign}")]
-    UnknownItem { campaign: String, item: String },
+    /// The campaign has no item with this id.
+    UnknownItem {
+        /// Id of the campaign.
+        campaign: String,
+        /// Id of the item that was not found.
+        item: String,
+    },
+    /// The campaign is closed. Nothing is decided after the closing; a follow-up is a new campaign.
     #[error("campaign {0} was already closed")]
     Closed(String),
     /// Another writer changed the campaign since it was read.
     #[error("campaign {0} changed since it was read")]
     Stale(String),
+    /// The store itself failed; the text says why.
     #[error("campaign store failure: {0}")]
     Store(String),
 }
@@ -125,14 +135,26 @@ impl RecertError {
 #[non_exhaustive]
 pub enum ReviewerRule {
     /// Whoever holds `permission` on `resource`: the owner of the scope.
-    Permission { permission: String, resource: Resource },
+    Permission {
+        /// Permission key the reviewer must hold.
+        permission: String,
+        /// Resource the permission is checked on.
+        resource: Resource,
+    },
     /// Whoever holds `role`, directly or inherited.
-    Role { role: String },
+    Role {
+        /// Role key.
+        role: String,
+    },
     /// One declared subject.
-    Subject { id: String },
+    Subject {
+        /// Id of the subject.
+        id: String,
+    },
 }
 
 impl ReviewerRule {
+    /// Whoever holds `permission` on `resource`.
     pub fn permission(permission: impl Into<String>, resource: Resource) -> Self {
         Self::Permission {
             permission: permission.into(),
@@ -140,10 +162,12 @@ impl ReviewerRule {
         }
     }
 
+    /// Whoever holds `role`, directly or inherited.
     pub fn role(role: impl Into<String>) -> Self {
         Self::Role { role: role.into() }
     }
 
+    /// Only the subject with this `id`.
     pub fn subject(id: impl Into<String>) -> Self {
         Self::Subject { id: id.into() }
     }
@@ -160,6 +184,7 @@ pub struct ReviewerRoute {
     /// Matches the assignments of this role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// Who reviews the matched items instead of the campaign's reviewer.
     pub reviewer: ReviewerRule,
 }
 
@@ -201,8 +226,12 @@ pub struct RecertScope {
     /// Only grants and assignments restricted to exactly this anchor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+    /// Permission keys of the grants to review. Empty means no filter on this axis; setting it alone
+    /// leaves role assignments out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
+    /// Role keys of the assignments to review. Empty means no filter on this axis; setting it alone
+    /// leaves grants out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
     /// The kind of the subject (`user`, `service`, ...) of an assignment; for a grant, the kind of its
@@ -217,12 +246,14 @@ impl RecertScope {
         Self::default()
     }
 
+    /// Restricts the scope to grants and assignments limited to exactly `anchor`.
     #[must_use]
     pub fn anchored(mut self, anchor: Anchor) -> Self {
         self.anchor = Some(anchor);
         self
     }
 
+    /// Reviews only the grants of these permissions (and no role assignment, unless `roles` is set too).
     #[must_use]
     pub fn permissions<I, S>(mut self, permissions: I) -> Self
     where
@@ -233,6 +264,7 @@ impl RecertScope {
         self
     }
 
+    /// Reviews only the assignments of these roles (and no grant, unless `permissions` is set too).
     #[must_use]
     pub fn roles<I, S>(mut self, roles: I) -> Self
     where
@@ -243,6 +275,7 @@ impl RecertScope {
         self
     }
 
+    /// Restricts the scope to these subject kinds (`user`, `service`, ...).
     #[must_use]
     pub fn subject_kinds<I, S>(mut self, kinds: I) -> Self
     where
@@ -299,22 +332,28 @@ impl DefaultAction {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CampaignSpec {
+    /// Id of the campaign. It must not be blank, and it must not be in use in the store.
     pub id: String,
+    /// Display name for reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// What to review. The default reviews everything in force.
     #[serde(default)]
     pub scope: RecertScope,
     /// Who reviews an item no route claims.
     pub reviewer: ReviewerRule,
+    /// Routes tried in order: the first one that matches an item chooses its reviewer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<ReviewerRoute>,
     /// The permission every reviewer (and the delegate) must hold, and on which resource.
     pub reviewer_permission: String,
+    /// Resource the reviewer permission is checked on.
     pub reviewer_resource: Resource,
     /// The deadline, in milliseconds since the Unix epoch. Nobody decides from this instant on.
     pub due_at: u64,
     /// How long a kept item stays certified, in milliseconds.
     pub keep_period_ms: u64,
+    /// What happens to the items nobody reviewed when the campaign closes. Defaults to [`DefaultAction::Expire`].
     #[serde(default)]
     pub default_action: DefaultAction,
     /// Who an `escalate` default hands the items to.
@@ -323,6 +362,11 @@ pub struct CampaignSpec {
 }
 
 impl CampaignSpec {
+    /// A spec with the required parts: no name, everything in force as scope, no routes, [`DefaultAction::Expire`]
+    /// and no escalation reviewer.
+    ///
+    /// `due_at` is the deadline and `keep_period_ms` how long a kept item stays certified, both in milliseconds.
+    /// A period of zero is refused when the campaign opens.
     pub fn new(
         id: impl Into<String>,
         reviewer: ReviewerRule,
@@ -346,30 +390,36 @@ impl CampaignSpec {
         }
     }
 
+    /// Sets the display name.
     #[must_use]
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
+    /// Sets what the campaign reviews.
     #[must_use]
     pub fn scoped(mut self, scope: RecertScope) -> Self {
         self.scope = scope;
         self
     }
 
+    /// Adds a route. Routes are tried in the order they were added.
     #[must_use]
     pub fn routed(mut self, route: ReviewerRoute) -> Self {
         self.routes.push(route);
         self
     }
 
+    /// Sets what happens to the items still open at the closing.
     #[must_use]
     pub fn defaulting_to(mut self, action: DefaultAction) -> Self {
         self.default_action = action;
         self
     }
 
+    /// Sets who an `escalate` default hands the items to. Opening a campaign that defaults to
+    /// [`DefaultAction::Escalate`] without one is refused.
     #[must_use]
     pub fn escalating_to(mut self, reviewer: ReviewerRule) -> Self {
         self.escalate_to = Some(reviewer);
@@ -383,9 +433,17 @@ impl CampaignSpec {
 #[non_exhaustive]
 pub enum RecertTarget {
     /// An `allow` grant.
-    Grant { grant: Grant },
+    Grant {
+        /// The grant under review, as it stood when the campaign opened.
+        grant: Grant,
+    },
     /// `role` held by `subject`, as the subject stood when the campaign opened.
-    Role { subject: Subject, role: RoleAssignment },
+    Role {
+        /// The subject holding the role.
+        subject: Subject,
+        /// The assignment under review.
+        role: RoleAssignment,
+    },
 }
 
 impl RecertTarget {
@@ -419,9 +477,13 @@ impl RecertTarget {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Delegation {
+    /// The reviewer who handed the item over: their id, or their kind when anonymous.
     pub from: String,
+    /// Who received the item, in the same form.
     pub to: String,
+    /// When it was handed over, in milliseconds since the Unix epoch.
     pub at: u64,
+    /// Why the reviewer delegated. A delegation needs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -431,36 +493,50 @@ pub struct Delegation {
 #[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[non_exhaustive]
 pub enum ItemState {
+    /// Waiting for a decision.
     Open,
     /// Certified until `until`.
     Kept {
+        /// The reviewer who certified it.
         by: String,
+        /// When, in milliseconds since the Unix epoch.
         at: u64,
+        /// Instant the certification runs out: `at` plus the campaign's `keep_period_ms`.
         until: u64,
+        /// Why the reviewer kept it, if they said.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     /// Revoked by a reviewer.
     Revoked {
+        /// The reviewer who revoked it.
         by: String,
+        /// When, in milliseconds since the Unix epoch.
         at: u64,
+        /// Why the reviewer revoked it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     /// Revoked at the closing because nobody reviewed it.
     Expired {
+        /// Whoever closed the campaign.
         by: String,
+        /// When, in milliseconds since the Unix epoch.
         at: u64,
     },
     /// Left in place and marked for follow-up: the default action, or an expiry the invariants refused.
     Flagged {
+        /// When, in milliseconds since the Unix epoch.
         at: u64,
+        /// What refused the revocation, when the flag is not the default action itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     /// Handed to the escalation reviewer at the closing.
     Escalated {
+        /// When, in milliseconds since the Unix epoch.
         at: u64,
+        /// The reviewer rule that now owns the item.
         to: ReviewerRule,
     },
 }
@@ -470,7 +546,10 @@ pub enum ItemState {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RecertItem {
+    /// Id of the item within the campaign: `grant:<grant id>` or `role:<role>@<subject>`, with a `#2`,
+    /// `#3`... suffix when the same label repeats.
     pub id: String,
+    /// The access under review.
     pub target: RecertTarget,
     /// The user whose access it is, when the item names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -478,19 +557,23 @@ pub struct RecertItem {
     /// The role whose holders have the access, for a grant by role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder_role: Option<String>,
+    /// Who reviews it: the reviewer of the first matching route, else the campaign's.
     pub reviewer: ReviewerRule,
     /// Set by a delegation: only this subject decides the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
+    /// Every handover of the item, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delegations: Vec<Delegation>,
     /// What revoking it does to access, from [`Recertifications::with_impact`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impact: Option<Impact>,
+    /// Where the item stands.
     pub state: ItemState,
 }
 
 impl RecertItem {
+    /// Whether the item still waits for a decision.
     pub fn is_open(&self) -> bool {
         self.state == ItemState::Open
     }
@@ -501,8 +584,15 @@ impl RecertItem {
 #[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[non_exhaustive]
 pub enum CampaignStatus {
+    /// Open for decisions until it is closed.
     Open,
-    Closed { by: String, at: u64 },
+    /// Closed; nothing is decided any more.
+    Closed {
+        /// Whoever closed it.
+        by: String,
+        /// When, in milliseconds since the Unix epoch.
+        at: u64,
+    },
 }
 
 /// A recertification campaign and its items.
@@ -510,33 +600,51 @@ pub enum CampaignStatus {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Campaign {
+    /// Id of the campaign.
     pub id: String,
+    /// Display name for reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// What the campaign reviews.
     pub scope: RecertScope,
+    /// Who reviews an item no route claims.
     pub reviewer: ReviewerRule,
+    /// Routes that send items to other reviewers, tried in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<ReviewerRoute>,
+    /// Permission every reviewer, and every delegate, must hold.
     pub reviewer_permission: String,
+    /// Resource the reviewer permission is checked on.
     pub reviewer_resource: Resource,
+    /// Who opened the campaign: their id, or their kind when anonymous.
     pub opened_by: String,
+    /// When it was opened, in milliseconds since the Unix epoch.
     pub opened_at: u64,
+    /// The deadline, in milliseconds since the Unix epoch. Nobody decides from this instant on, and the
+    /// campaign can only be closed from it.
     pub due_at: u64,
+    /// How long a kept item stays certified, in milliseconds.
     pub keep_period_ms: u64,
+    /// What happens to the items still open at the closing.
     pub default_action: DefaultAction,
+    /// Who an `escalate` default hands the items to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalate_to: Option<ReviewerRule>,
+    /// Whether the campaign is open or closed.
     pub status: CampaignStatus,
+    /// The accesses to certify, generated when the campaign opened.
     pub items: Vec<RecertItem>,
     /// Counts the writes, so a store can refuse a stale one.
     pub revision: u64,
 }
 
 impl Campaign {
+    /// Whether the campaign still accepts decisions.
     pub fn is_open(&self) -> bool {
         self.status == CampaignStatus::Open
     }
 
+    /// The item with this id, if the campaign has one.
     pub fn item(&self, id: &str) -> Option<&RecertItem> {
         self.items.iter().find(|item| item.id == id)
     }
@@ -610,8 +718,11 @@ impl Campaign {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ReviewerTally {
+    /// Items this reviewer certified.
     pub kept: usize,
+    /// Items this reviewer revoked.
     pub revoked: usize,
+    /// Items this reviewer handed to someone else.
     pub delegated: usize,
 }
 
@@ -620,26 +731,38 @@ pub struct ReviewerTally {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CampaignReport {
+    /// Id of the campaign.
     pub campaign: String,
+    /// Display name of the campaign.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Whether the campaign is open or closed.
     pub status: CampaignStatus,
+    /// Who opened the campaign.
     pub opened_by: String,
+    /// When it was opened, in milliseconds since the Unix epoch.
     pub opened_at: u64,
+    /// The deadline, in milliseconds since the Unix epoch.
     pub due_at: u64,
+    /// What happens to the items still open at the closing.
     pub default_action: DefaultAction,
+    /// Number of items.
     pub total: usize,
     /// Still waiting for a decision.
     pub open: usize,
+    /// Certified by a reviewer.
     pub kept: usize,
     /// Revoked by a reviewer.
     pub revoked: usize,
     /// Revoked at the closing, unreviewed.
     pub expired: usize,
+    /// Left in place and marked for follow-up.
     pub flagged: usize,
+    /// Handed to the escalation reviewer at the closing.
     pub escalated: usize,
     /// Items that changed hands at least once.
     pub delegated: usize,
+    /// What each reviewer did, by reviewer id.
     pub by_reviewer: BTreeMap<String, ReviewerTally>,
     /// The flagged and escalated items: what the closing left for someone to follow up.
     pub unresolved: Vec<String>,
@@ -655,7 +778,10 @@ pub enum RecertDecision {
     /// Take the access away, through the governance.
     Revoke,
     /// Hand the item to `to`, who must hold the campaign's reviewer permission.
-    Delegate { to: Subject },
+    Delegate {
+        /// The new reviewer. They must be identified and hold the campaign's reviewer permission.
+        to: Subject,
+    },
 }
 
 impl RecertDecision {
@@ -681,7 +807,9 @@ pub struct Decided {
     pub revoked_role: Option<Subject>,
     /// The role taken, to apply over the roles the host stores now.
     pub role_delta: Option<RoleDelta>,
+    /// The campaign after the decision, with its revision advanced by one.
     pub campaign: Campaign,
+    /// The item as it stands after the decision.
     pub item: RecertItem,
 }
 
@@ -689,25 +817,46 @@ pub struct Decided {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Closed {
+    /// The grants after the closing: unchanged unless an item expired and was revoked.
     pub grants: Vec<Grant>,
     /// The subjects to write, one per subject whose roles changed, with every role the closing took
     /// from it. As for [`Decided::revoked_role`], it is current only with a source.
     pub revoked_roles: Vec<Subject>,
     /// Every role the closing took, to apply over the roles the host stores now.
     pub role_deltas: Vec<RoleDelta>,
+    /// The closed campaign.
     pub campaign: Campaign,
+    /// The report of the closed campaign.
     pub report: CampaignReport,
 }
 
 /// Where the campaigns are kept. Implementations are shared between threads.
 pub trait RecertStore: Send + Sync {
     /// Stores a new campaign; [`RecertError::Duplicate`] if the id is taken.
+    ///
+    /// # Errors
+    ///
+    /// [`RecertError::Duplicate`] if the id is taken, [`RecertError::Store`] if the store fails.
     fn insert(&self, campaign: Campaign) -> Result<(), RecertError>;
+    /// The campaign with this id, or `None` if there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`RecertError::Store`] if the store fails.
     fn get(&self, id: &str) -> Result<Option<Campaign>, RecertError>;
-    /// Replaces the campaign with the same id. It fails with [`RecertError::Closed`] when the stored one is
-    /// closed, and with [`RecertError::Stale`] unless the stored revision is one behind the new one.
+    /// Replaces the campaign with the same id.
+    ///
+    /// # Errors
+    ///
+    /// [`RecertError::Unknown`] if no campaign has the id, [`RecertError::Closed`] when the stored one is
+    /// closed, [`RecertError::Stale`] unless the stored revision is one behind the new one, and
+    /// [`RecertError::Store`] if the store fails.
     fn update(&self, campaign: Campaign) -> Result<(), RecertError>;
     /// Every campaign, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`RecertError::Store`] if the store fails.
     fn list(&self) -> Result<Vec<Campaign>, RecertError>;
 }
 
@@ -718,6 +867,7 @@ pub struct MemoryRecertStore {
 }
 
 impl MemoryRecertStore {
+    /// An empty store.
     pub fn new() -> Self {
         Self::default()
     }
@@ -765,6 +915,57 @@ impl RecertStore for MemoryRecertStore {
 type Outcome = (ItemState, Option<Vec<Grant>>, Option<RoleDelta>);
 
 /// The recertification flow over a [`Governance`] and a [`RecertStore`].
+///
+/// # Examples
+///
+/// Open a campaign, certify one access and close the campaign at its deadline:
+///
+/// ```
+/// use strig::*;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder()
+///     .target_kinds(["project"])
+///     .broad_target("org")
+///     .permission(PermissionDef::new("project.edit").targets(["project"]))
+///     .permission(PermissionDef::new("project.review").targets(["project"]))
+///     .build()?;
+/// let engine = Engine::builder(catalog).build()?;
+/// let grants = vec![
+///     Grant::allow("lia-review", SubjectMatcher::user("lia"), "project.review", TargetSelector::kind("project")),
+///     Grant::allow("ana-edit", SubjectMatcher::user("ana"), "project.edit", TargetSelector::kind("project")),
+/// ];
+/// let project = Resource::new("project", "p1").within("org", "acme");
+/// let meta = Attributes::new();
+/// let governance = Governance::new();
+/// let store = MemoryRecertStore::new();
+/// let flow = Recertifications::new(&governance, &store);
+///
+/// let (now, due) = (1_000, 61_000);
+/// let review = Review::new(&engine, &grants, now, &meta);
+/// let spec = CampaignSpec::new(
+///     "q4",
+///     ReviewerRule::permission("project.review", project.clone()),
+///     "project.review",
+///     project,
+///     due,
+///     86_400_000,
+/// );
+/// let lia = Subject::user("lia");
+/// flow.open(&review, &lia, spec, &[])?;
+///
+/// // A reviewer cannot decide on access they hold themselves, so Lia certifies Ana's grant.
+/// let decided = flow.decide(&review, &lia, "q4", "grant:ana-edit", RecertDecision::Keep, Some("still on the team"))?;
+/// assert!(matches!(decided.item.state, ItemState::Kept { .. }));
+///
+/// // At the deadline, what nobody reviewed is revoked through the governance.
+/// let closed = flow.close(&review.with_now(due), &lia, "q4")?;
+/// assert_eq!(closed.report.kept, 1);
+/// assert_eq!(closed.report.expired, 1);
+/// assert!(closed.grants.iter().all(|grant| grant.id != "lia-review"));
+/// # Ok(())
+/// # }
+/// ```
 pub struct Recertifications<'a> {
     governance: &'a Governance,
     store: &'a dyn RecertStore,
@@ -775,6 +976,7 @@ pub struct Recertifications<'a> {
 }
 
 impl<'a> Recertifications<'a> {
+    /// A flow over `governance` and `store`, with no impact computation and no source of current subjects.
     pub fn new(governance: &'a Governance, store: &'a dyn RecertStore) -> Self {
         Self {
             governance,
@@ -841,11 +1043,19 @@ impl<'a> Recertifications<'a> {
     }
 
     /// The campaigns still open.
+    ///
+    /// # Errors
+    ///
+    /// [`RecertError::Store`] if the store cannot list the campaigns.
     pub fn open_campaigns(&self) -> Result<Vec<Campaign>, RecertError> {
         Ok(self.store.list()?.into_iter().filter(Campaign::is_open).collect())
     }
 
     /// The report of campaign `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`RecertError::Unknown`] if no campaign has this id, [`RecertError::Store`] if the store fails.
     pub fn report(&self, id: &str) -> Result<CampaignReport, RecertError> {
         Ok(self.load(id)?.report())
     }
@@ -854,6 +1064,12 @@ impl<'a> Recertifications<'a> {
     /// assignment of `subjects` that is inside the scope and has not ended. Refused, and audited, when
     /// the opener is not identified, the deadline is not after `review.now`, the period is zero, the
     /// escalation default has no reviewer or nothing falls inside the scope.
+    ///
+    /// # Errors
+    ///
+    /// [`RecertError::Refused`] with the violations when the opening is refused (and, with an auditor,
+    /// recorded as such), or when the audit record itself cannot be written; [`RecertError::Duplicate`] if
+    /// the id is already stored; [`RecertError::Store`] if the store fails.
     pub fn open(
         &self,
         review: &Review<'_>,
@@ -996,6 +1212,13 @@ impl<'a> Recertifications<'a> {
     /// revocation and a delegation need one. Refused, and audited, when the campaign is closed or past
     /// its deadline, the item is not open, or the reviewer fails the checks in the [module](self); a
     /// revocation also refused when the invariants refuse it.
+    ///
+    /// # Errors
+    ///
+    /// [`RecertError::Unknown`] if the campaign does not exist, [`RecertError::Closed`] if it is closed,
+    /// [`RecertError::UnknownItem`] if it has no such item, [`RecertError::Refused`] with the violations when
+    /// the decision is refused (or its audit record cannot be written), [`RecertError::Stale`] if another
+    /// writer changed the campaign meanwhile, and [`RecertError::Store`] if the store fails.
     pub fn decide(
         &self,
         review: &Review<'_>,
@@ -1117,6 +1340,13 @@ impl<'a> Recertifications<'a> {
     /// default action to every item still open, as `closer`: the opener, or whoever holds the campaign's
     /// reviewer permission. The expiry revokes through the governance with `closer` as the actor; an item the
     /// invariants refuse to revoke is flagged with their reasons.
+    ///
+    /// # Errors
+    ///
+    /// [`RecertError::Unknown`] if the campaign does not exist, [`RecertError::Closed`] if it is already
+    /// closed, [`RecertError::Refused`] when the closer is not identified, lacks the permission, closes before
+    /// the deadline, or an audit record cannot be written; [`RecertError::Stale`] and [`RecertError::Store`].
+    /// On an error the campaign is not stored as closed.
     pub fn close(&self, review: &Review<'_>, closer: &Subject, id: &str) -> Result<Closed, RecertError> {
         let mut campaign = self.load(id)?;
         if !campaign.is_open() {

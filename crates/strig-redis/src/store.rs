@@ -79,7 +79,9 @@ pub struct StoreSnapshot {
     /// The value of the revision counter read *before* the data: a write that lands meanwhile makes
     /// the next [`RedisStore::revision`] differ, so a poller reloads and never misses it.
     pub revision: u64,
+    /// Every grant, in no particular order.
     pub grants: Vec<Grant>,
+    /// Every tuple, in no particular order.
     pub tuples: Vec<Tuple>,
 }
 
@@ -93,6 +95,24 @@ pub struct StoreSnapshot {
 /// [`RedisStore::snapshot`] and write with [`RedisStore::commit_mutation`]. Redis has no advisory
 /// lock here, so serialise governed writes in one process or accept that two instances may judge
 /// against the same set.
+///
+/// # Examples
+///
+/// ```no_run
+/// use strig::{Grant, SubjectMatcher, TargetSelector};
+/// use strig_redis::RedisStore;
+///
+/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// let store = RedisStore::new("redis://127.0.0.1/", "myapp")?;
+/// store.init().await?;
+///
+/// let grant = Grant::allow("g1", SubjectMatcher::role("member"), "project.view", TargetSelector::kind("project"));
+/// store.put_grant(&grant).await?;
+///
+/// let snapshot = store.snapshot().await?;
+/// assert_eq!(snapshot.grants.len(), 1);
+/// # Ok(()) }
+/// ```
 #[derive(Clone)]
 pub struct RedisStore {
     client: Client,
@@ -101,6 +121,8 @@ pub struct RedisStore {
 }
 
 impl RedisStore {
+    /// Creates a store for the Redis server at `url`, with every key under `prefix`.
+    ///
     /// # Errors
     ///
     /// [`RedisStoreError::Invalid`] when the prefix is empty or has a brace; [`RedisStoreError::Connection`]

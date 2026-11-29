@@ -9,13 +9,18 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct Location {
+    /// The name given to [`parse`](crate::dsl::parse); the file is never opened by this crate.
     pub file: Arc<str>,
+    /// Line, 1-based.
     pub line: u32,
+    /// Column, 1-based, counted in characters.
     pub column: u32,
+    /// Length of the offending text, in characters; at least 1 for a located error.
     pub len: u32,
 }
 
 impl Location {
+    /// A location at `line` and `column` of `file`, `len` characters long.
     pub fn new(file: impl Into<Arc<str>>, line: u32, column: u32, len: u32) -> Self {
         Self {
             file: file.into(),
@@ -37,14 +42,18 @@ impl fmt::Display for Location {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Diagnostic {
+    /// Where the problem is; `None` for a policy that did not come from text.
     pub location: Option<Location>,
+    /// What is wrong.
     pub message: String,
+    /// How to fix it, when there is a suggestion.
     pub hint: Option<String>,
     /// The other side of a conflict: where the clashing declaration lives.
     pub related: Option<Location>,
 }
 
 impl Diagnostic {
+    /// A diagnostic with `message` at `location`, with no hint and no related place.
     pub fn new(location: Option<Location>, message: impl Into<String>) -> Self {
         Self {
             location,
@@ -54,12 +63,14 @@ impl Diagnostic {
         }
     }
 
+    /// Adds a hint on how to fix the problem.
     #[must_use]
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
     }
 
+    /// Sets the place of the declaration this one clashes with.
     #[must_use]
     pub fn with_related(mut self, related: Option<Location>) -> Self {
         self.related = related;
@@ -84,30 +95,40 @@ impl fmt::Display for Diagnostic {
 }
 
 /// All the errors found in one pass, in source order.
+///
+/// At most 100 are kept; when more were found the last entry says how many were not shown. It is the
+/// error of [`parse`](crate::dsl::parse) and implements [`Display`](std::fmt::Display) with one
+/// diagnostic per line, each as `file:line:column: message`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostics(Vec<Diagnostic>);
 
 impl Diagnostics {
+    /// Wraps `items`, which are kept in the given order.
     pub fn new(items: Vec<Diagnostic>) -> Self {
         Self(items)
     }
 
+    /// Number of diagnostics, counting the closing "and N more" entry when the list was cut.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// True when there are no diagnostics.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Iterates the diagnostics in order.
     pub fn iter(&self) -> std::slice::Iter<'_, Diagnostic> {
         self.0.iter()
     }
 
+    /// The first diagnostic, if any.
     pub fn first(&self) -> Option<&Diagnostic> {
         self.0.first()
     }
 
+    /// Takes the diagnostics out as a vector.
     pub fn into_vec(self) -> Vec<Diagnostic> {
         self.0
     }
@@ -166,10 +187,15 @@ pub(crate) fn capped(mut items: Vec<Diagnostic>, hidden: usize) -> Vec<Diagnosti
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum PrintError {
-    /// The policy carries something the syntax has no way to express (a resource with attributes,
-    /// a non-finite number, a role window on a reserve).
+    /// The policy holds something the syntax cannot express (a non-finite number, a comment of
+    /// more than one line, a policy not in canonical order).
     #[error("cannot print {what}: {reason}")]
-    Unrepresentable { what: String, reason: String },
+    Unrepresentable {
+        /// The element that cannot be written.
+        what: String,
+        /// Why the syntax cannot express it.
+        reason: String,
+    },
     /// The syntax is declared by the language but not available in this build.
     #[error("the {0} syntax is not available yet")]
     Unsupported(&'static str),

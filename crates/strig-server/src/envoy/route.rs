@@ -38,7 +38,9 @@ pub enum RouteRule {
     Public,
     /// The subject must hold `permission` on the resource the template builds.
     Require {
+        /// The permission key the engine is asked for.
         permission: String,
+        /// Builds the resource from the path parameters of the request.
         resource: ResourceTemplate,
     },
 }
@@ -67,6 +69,13 @@ pub struct ResourceTemplate {
 }
 
 impl ResourceTemplate {
+    /// A template from `kind` and `id`; either may hold `{param}` placeholders that name a
+    /// parameter of the route pattern.
+    ///
+    /// A malformed template, or one that names a parameter the pattern does not have, is refused
+    /// by [`EnvoyConfig::with_route`](super::EnvoyConfig::with_route) with
+    /// [`EnvoyConfigError::InvalidTemplate`](super::EnvoyConfigError::InvalidTemplate). A template
+    /// that renders an empty kind or id at request time denies.
     pub fn new(kind: impl Into<String>, id: impl Into<String>) -> Self {
         Self {
             kind: Template::parse(&kind.into()),

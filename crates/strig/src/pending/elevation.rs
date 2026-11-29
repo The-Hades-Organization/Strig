@@ -73,14 +73,19 @@ const REVIEW: &str = "elevation_review";
 pub enum ElevationTarget {
     /// `role`, optionally restricted to the resources under `scope`.
     Role {
+        /// Name of the role.
         role: String,
+        /// Restricts the role to the resources under this step of the path.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<Anchor>,
     },
     /// `permission` on the resources `target` matches, optionally restricted to those under `scope`.
     Permission {
+        /// Key of the permission, as in the catalog.
         permission: String,
+        /// The resources the permission is given on.
         target: TargetSelector,
+        /// Restricts the grant to the resources under this step of the path.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<Anchor>,
     },
@@ -127,7 +132,9 @@ impl ElevationTarget {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ElevationKey {
+    /// A role, by name.
     Role(String),
+    /// A permission, by key.
     Permission(String),
 }
 
@@ -136,6 +143,7 @@ pub enum ElevationKey {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ElevationRule {
+    /// The role or permission this rule covers. A policy has one rule per key.
     pub key: ElevationKey,
     /// The longest an approved elevation lasts, in milliseconds.
     pub max_duration_ms: u64,
@@ -169,6 +177,7 @@ pub struct ElevationLimit {
 }
 
 impl ElevationLimit {
+    /// A limit on `target` and, if given, `scope`.
     pub fn new(target: TargetSelector, scope: Option<Anchor>) -> Self {
         Self { target, scope }
     }
@@ -230,6 +239,7 @@ impl ElevationRule {
         self
     }
 
+    /// Refuses requests with an empty justification.
     #[must_use]
     pub fn requiring_justification(mut self) -> Self {
         self.require_justification = true;
@@ -257,6 +267,7 @@ impl ElevationPolicy {
         Self::default()
     }
 
+    /// A policy from `rules`. A later rule for the same key replaces the earlier one.
     pub fn from_rules(rules: impl IntoIterator<Item = ElevationRule>) -> Self {
         rules.into_iter().fold(Self::new(), Self::with)
     }
@@ -269,11 +280,13 @@ impl ElevationPolicy {
         self
     }
 
+    /// The rule for the role or permission of `target`, or `None` when it cannot be elevated.
     pub fn rule_for(&self, target: &ElevationTarget) -> Option<&ElevationRule> {
         let key = target.key();
         self.rules.iter().find(|r| r.key == key)
     }
 
+    /// All the rules.
     pub fn rules(&self) -> &[ElevationRule] {
         &self.rules
     }
@@ -284,12 +297,16 @@ impl ElevationPolicy {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ElevationRequest {
+    /// Identifier of the request. Unique in the [`PendingStore`]; [`Elevations::request`] refuses an empty one.
     pub id: String,
     /// Who gets the elevation. Must be identified.
     pub actor: Subject,
+    /// The role or permission asked for.
     pub target: ElevationTarget,
-    /// How long it should last once approved, in milliseconds.
+    /// How long it should last once approved, in milliseconds. Must be greater than zero and within
+    /// the rule's maximum.
     pub duration_ms: u64,
+    /// Why it is needed. An empty or blank text counts as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
     /// The actor approves it themselves, as an emergency.
@@ -298,6 +315,7 @@ pub struct ElevationRequest {
 }
 
 impl ElevationRequest {
+    /// A request for `target` for `duration_ms`, with no justification and no break-glass.
     pub fn new(id: impl Into<String>, actor: Subject, target: ElevationTarget, duration_ms: u64) -> Self {
         Self {
             id: id.into(),
@@ -309,6 +327,7 @@ impl ElevationRequest {
         }
     }
 
+    /// Sets the justification.
     #[must_use]
     pub fn justified(mut self, justification: impl Into<String>) -> Self {
         self.justification = Some(justification.into());
@@ -328,11 +347,14 @@ impl ElevationRequest {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ElevationInfo {
+    /// The role or permission elevated.
     pub target: ElevationTarget,
     /// The duration asked for, in milliseconds. The window opens at the approval.
     pub duration_ms: u64,
+    /// Why it was requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
+    /// Whether the actor approved it themselves.
     #[serde(default)]
     pub break_glass: bool,
     /// The instant the elevation stops applying, once it is approved.
@@ -366,8 +388,17 @@ impl ElevationInfo {
 #[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[non_exhaustive]
 pub enum ReviewState {
+    /// Nobody has reviewed it yet.
     Pending,
-    Closed { by: String, at: u64, note: String },
+    /// A reviewer closed it.
+    Closed {
+        /// Who reviewed: the reviewer's id, or their kind when they have none.
+        by: String,
+        /// The instant of the review, in milliseconds since the Unix epoch.
+        at: u64,
+        /// What the reviewer found.
+        note: String,
+    },
 }
 
 /// An elevation taken back before its time.
@@ -375,13 +406,17 @@ pub enum ReviewState {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Revocation {
+    /// Who revoked: the id, or the kind when there is none.
     pub by: String,
+    /// The instant of the revocation, in milliseconds since the Unix epoch.
     pub at: u64,
+    /// Why, if the revoker said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
 impl Revocation {
+    /// A revocation by `by` at `at`.
     pub fn new(by: impl Into<String>, at: u64, reason: Option<String>) -> Self {
         Self {
             by: by.into(),
@@ -418,13 +453,67 @@ pub enum Elevated {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Revoked {
+    /// The grants after the revocation, to persist.
     pub grants: Vec<Grant>,
     /// The role taken back, for a role elevation, to apply over the roles the host stores now.
     pub role_delta: Option<RoleDelta>,
+    /// The request as it now stands, carrying the [`Revocation`].
     pub request: PendingRequest,
 }
 
 /// The elevation flow over a [`Governance`], an [`ElevationPolicy`] and a [`PendingStore`].
+///
+/// Like [`Approvals`], it borrows what it needs and keeps no state of its own. Start with
+/// [`Elevations::request`]; see the [module](self) for approval, break-glass, revocation and review.
+///
+/// # Examples
+///
+/// ```
+/// use strig::*;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder()
+///     .target_kinds(["project"])
+///     .broad_target("org")
+///     .permission(PermissionDef::new("project.edit").targets(["project"]))
+///     .permission(PermissionDef::new("org.manage").targets(["org"]))
+///     .build()?;
+/// let engine = Engine::builder(catalog).build()?;
+/// let current = vec![Grant::allow(
+///     "admins",
+///     SubjectMatcher::role("admin"),
+///     "org.manage",
+///     TargetSelector::exact("org", "acme"),
+/// )];
+///
+/// // `project.edit` can be elevated for up to one hour, approved by whoever holds `org.manage`.
+/// let policy = ElevationPolicy::new().with(ElevationRule::new(
+///     ElevationKey::Permission("project.edit".into()),
+///     3_600_000,
+///     "org.manage",
+///     Resource::new("org", "acme"),
+/// ));
+/// let governance = Governance::new();
+/// let store = MemoryPendingStore::new();
+/// let flow = Elevations::new(&governance, &policy, &store);
+///
+/// let now = 1_000; // the crate reads no clock
+/// let meta = Attributes::new();
+/// let review = Review::new(&engine, &current, now, &meta);
+///
+/// let ana = Subject::user("ana");
+/// let target = ElevationTarget::permission("project.edit", TargetSelector::kind("project"));
+/// let Elevated::Pending(request) = flow.request(&review, &ElevationRequest::new("e1", ana, target, 1_800_000), None)? else {
+///     unreachable!("without break-glass the request waits");
+/// };
+///
+/// let root = Subject::user("root").with_role("admin");
+/// let approved = flow.approve(&review, &root, &request.id)?;
+/// assert!(approved.request.elevation_active(now)); // persist `approved.grants`
+/// assert!(!approved.request.elevation_active(now + 1_800_000)); // it ends by itself
+/// # Ok(())
+/// # }
+/// ```
 pub struct Elevations<'a> {
     governance: &'a Governance,
     policy: &'a ElevationPolicy,
@@ -436,6 +525,7 @@ pub struct Elevations<'a> {
 }
 
 impl<'a> Elevations<'a> {
+    /// A flow with no subject source and no impact.
     pub fn new(governance: &'a Governance, policy: &'a ElevationPolicy, store: &'a dyn PendingStore) -> Self {
         Self {
             governance,
@@ -474,6 +564,10 @@ impl<'a> Elevations<'a> {
     }
 
     /// The elevations approved, not revoked and inside their window at `now`.
+    ///
+    /// # Errors
+    ///
+    /// [`PendingError::Store`] when the store cannot be listed.
     pub fn active(&self, now: u64) -> Result<Vec<PendingRequest>, PendingError> {
         Ok(self
             .store
@@ -484,6 +578,10 @@ impl<'a> Elevations<'a> {
     }
 
     /// The break-glass elevations nobody reviewed yet, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`PendingError::Store`] when the store cannot be listed.
     pub fn pending_reviews(&self) -> Result<Vec<PendingRequest>, PendingError> {
         Ok(self
             .store
@@ -499,6 +597,10 @@ impl<'a> Elevations<'a> {
 
     /// Closes every pending request due at `now`, as [`Approvals::expire_due`] does. An approved
     /// elevation needs no closing: its window ends by itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Approvals::expire_due`].
     pub fn expire_due(&self, now: u64, meta: &Attributes) -> Result<Vec<PendingRequest>, ApprovalError> {
         let policy = ApprovalPolicy::new();
         self.approvals(&policy, false).expire_due(now, meta)
@@ -508,6 +610,17 @@ impl<'a> Elevations<'a> {
     /// list it, the duration is over the maximum, a required justification is missing or the
     /// invariants refuse. Without break-glass, it waits for an approver; with it, see the
     /// [module](self).
+    ///
+    /// # Errors
+    ///
+    /// [`ApprovalError::Refused`] with one violation per problem: `not_in_policy` when the policy does
+    /// not list the role or permission; `elevation_actor` when the actor has no id; `elevation_duration`
+    /// for a duration of zero, over the maximum or past the end of the timeline; `elevation_justification`
+    /// when one is required and missing; `elevation_limit` when the target or scope goes beyond the rule;
+    /// `break_glass` when the rule does not allow it or the actor already has an active or unreviewed
+    /// break-glass for the same target; or the violations of the invariants. Break-glass without an
+    /// auditor at the `forensic` level is refused as `break_glass_audit`.
+    /// [`ApprovalError::Store`] when the id is taken or the store fails.
     pub fn request(
         &self,
         review: &Review<'_>,
@@ -783,6 +896,12 @@ impl<'a> Elevations<'a> {
 
     /// `approver` approves request `id`: [`Approvals::approve`], with the window opening now and
     /// lasting the requested duration. Refused when the policy now allows less than was asked.
+    ///
+    /// # Errors
+    ///
+    /// As [`Approvals::approve`], and [`ApprovalError::Refused`] with `elevation_duration` or
+    /// `elevation_limit` when the policy no longer covers what was asked, or `elevation_policy` when
+    /// the role or permission left the policy.
     pub fn approve(&self, review: &Review<'_>, approver: &Subject, id: &str) -> Result<Approved, ApprovalError> {
         crate::obs::approval("elevation_approve", || self.approve_inner(review, approver, id))
     }
@@ -857,6 +976,10 @@ impl<'a> Elevations<'a> {
     }
 
     /// `approver` refuses request `id`, with a `reason`: [`Approvals::reject`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Approvals::reject`].
     pub fn reject(
         &self,
         review: &Review<'_>,
@@ -881,6 +1004,14 @@ impl<'a> Elevations<'a> {
     /// permission of the rule. The grant is removed (or the role revoked) through the governance, with
     /// the invariants judging the change as `by`, and the request keeps the [`Revocation`]. A
     /// request that is not approved, was already revoked or already ended is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`ApprovalError::Refused`] with `elevation_state` when the request is not approved, was already
+    /// revoked or already ended; `elevation_actor` when `by` has no id; `elevation_policy` when `by` is
+    /// neither the actor nor an approver of the rule; or the violations of the invariants.
+    /// [`ApprovalError::Store`] when the request is unknown or the store cannot annotate it
+    /// ([`PendingStore::annotate`]).
     pub fn revoke(
         &self,
         review: &Review<'_>,
@@ -983,6 +1114,12 @@ impl<'a> Elevations<'a> {
     /// Closes the review of a break-glass elevation, with a `note` on what was found. `reviewer` must
     /// be someone other than the actor and hold the approver permission of the rule. The record is
     /// forensic and written under [`FailMode::Closed`]: if it cannot be written the review stays open.
+    ///
+    /// # Errors
+    ///
+    /// [`ApprovalError::Refused`] when the request is not a break-glass elevation with a review pending,
+    /// when `reviewer` is the actor or lacks the approver permission, or when the audit record cannot
+    /// be written. [`ApprovalError::Store`] when the request is unknown or the store fails.
     pub fn close_review(
         &self,
         review: &Review<'_>,

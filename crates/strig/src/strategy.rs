@@ -1,10 +1,19 @@
+//! Strategies: how the grants that apply to a request combine into one decision.
+//!
+//! The engine default is [`DenyOverrides`]. Pick another with
+//! [`EngineBuilder::strategy`](crate::EngineBuilder::strategy), or implement [`Strategy`]. The
+//! strategy sees only the applicable grants ([`Candidate`]), never the request.
+
 use crate::grant::{Effect, Grant};
 
 /// Grant applicable to the request, with the position of the step where it matched (0 = most specific).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Candidate {
+    /// The applicable grant.
     pub grant: Grant,
+    /// Position of the path step the grant's target matched. 0 is the most specific; the implicit
+    /// `global` step has the highest rank.
     pub rank: usize,
 }
 
@@ -13,16 +22,60 @@ pub struct Candidate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NativeStrategy {
+    /// [`MostSpecific`].
     MostSpecific,
+    /// [`DenyOverrides`].
     DenyOverrides,
+    /// [`PermitOverrides`].
     PermitOverrides,
+    /// [`FirstApplicable`].
     FirstApplicable,
 }
 
 /// Combines the applicable grants into a decision. Returns the index of the deciding candidate, or
 /// `None` to fall back to default-deny.
+///
+/// # Examples
+///
+/// The same two grants, decided by two strategies:
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use strig::*;
+///
+/// let catalog = std::sync::Arc::new(
+///     Catalog::builder()
+///         .target_kinds(["project"])
+///         .broad_target("org")
+///         .permission(PermissionDef::new("project.edit").targets(["project"]))
+///         .build()?,
+/// );
+/// let default = Engine::builder(catalog.clone()).build()?;
+/// let closest = Engine::builder(catalog).strategy(MostSpecific).build()?;
+///
+/// // An allow on this project and a deny at the broadest step, `global`.
+/// let grants = vec![
+///     Grant::allow("allow-p1", SubjectMatcher::Any, "project.edit", TargetSelector::exact("project", "p1")),
+///     Grant::deny("deny-all", SubjectMatcher::Any, "project.edit", TargetSelector::global()),
+/// ];
+/// let ctx = Context::new(&grants);
+/// let ana = Subject::user("ana");
+/// let p1 = Resource::new("project", "p1").within("org", "acme");
+/// let request = Request::new(&ana, "project.edit", &p1);
+///
+/// // The default, `DenyOverrides`: any applicable deny wins, wherever it sits.
+/// assert!(!default.check(&ctx, &request));
+/// // `MostSpecific`: the grant closest to the resource decides.
+/// assert!(closest.check(&ctx, &request));
+/// # Ok(())
+/// # }
+/// ```
 pub trait Strategy: Send + Sync {
+    /// A stable name, recorded in [`Reason::Grant`](crate::Reason::Grant) and explanations.
     fn name(&self) -> &'static str;
+
+    /// Picks the deciding candidate and returns its index in `candidates`, or `None` when none
+    /// decides. `candidates` is in source order and may be empty.
     fn combine(&self, candidates: &[Candidate]) -> Option<usize>;
 
     /// Which strategy of this crate this is, if it is one. A listing reproduces only the strategies

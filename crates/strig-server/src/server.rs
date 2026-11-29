@@ -1,4 +1,9 @@
 //! The router: routes, deadlines and the fail-closed mapping of every error.
+//!
+//! Build a [`DecisionServer`] from a [`DecisionSource`], call
+//! [`DecisionServer::router`] and serve the result with axum. The routes are `POST /v1/check`,
+//! `/v1/check/batch`, `/v1/list`, `/v1/who` and `/v1/access`, plus `GET /health/live` and
+//! `/health/ready`. The bodies are in [`wire`](crate::wire).
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -39,6 +44,39 @@ use crate::wire::{
 /// application that embeds it. The deadline starts when the request headers are in; the time a
 /// client takes to send them is the listener's to bound (hyper's `header_read_timeout`). See
 /// `API.md` for the contract.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::sync::Arc;
+///
+/// use strig::{Catalog, Engine, Grant, PermissionDef, SubjectMatcher, TargetSelector};
+/// use strig_server::{DecisionServer, MemorySource, ServerConfig, Snapshot};
+///
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder()
+///     .target_kinds(["document"])
+///     .permission(PermissionDef::new("document.view").targets(["document"]))
+///     .build()?;
+/// let engine = Arc::new(Engine::builder(catalog).build()?);
+/// let grants = vec![Grant::allow(
+///     "members-view",
+///     SubjectMatcher::role("member"),
+///     "document.view",
+///     TargetSelector::kind("document"),
+/// )];
+/// let source = Arc::new(MemorySource::new(Snapshot::new(engine, grants)));
+///
+/// let router = DecisionServer::new(source)
+///     .with_config(ServerConfig::default().with_max_batch(64))
+///     .router();
+///
+/// let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+/// axum::serve(listener, router).await?;
+/// # Ok(())
+/// # }
+/// ```
 pub struct DecisionServer {
     source: Arc<dyn DecisionSource>,
     clock: Arc<dyn Clock>,
@@ -70,6 +108,7 @@ impl DecisionServer {
         self
     }
 
+    /// Replaces the limits, and resizes the work slots and the revision waiters to match.
     #[must_use]
     pub fn with_config(mut self, config: ServerConfig) -> Self {
         self.workers = Arc::new(Semaphore::new(config.max_concurrent_work.max(1)));
@@ -78,10 +117,11 @@ impl DecisionServer {
         self
     }
 
-    /// The Envoy External Authorization service over this server's source, clock and limits, with
-    /// the mapping of `config`. It shares the work slots with [`DecisionServer::router`], so the
-    /// two protocols together stay inside `max_concurrent_work`. Take it before `router`, which
-    /// consumes the server.
+    /// The Envoy External Authorization service over this server's source, clock and limits.
+    ///
+    /// `config` sets the mapping. The service shares the work slots with [`DecisionServer::router`],
+    /// so the two protocols together stay inside `max_concurrent_work`. Take it before `router`,
+    /// which consumes the server.
     #[cfg(feature = "envoy")]
     pub fn envoy_service(&self, config: crate::envoy::EnvoyConfig) -> crate::envoy::EnvoyService {
         let state = AppState::sharing(

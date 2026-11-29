@@ -6,7 +6,7 @@
 //! - `p` lines become grants on the target kind `object` and the permissions `object.<action>`
 //!   ([`CasbinImport::request`] maps a Casbin request to its Strig one).
 //! - `g` lines become role assignments (`Policy::subjects`, scoped to the domain when there is
-//!   one) and, between two roles, the [`RoleSpec`](crate::RoleSpec) inheritance.
+//!   one) and, between two roles, the [`RoleSpec`] inheritance.
 //! - The effect becomes the strategy: `some(where (p.eft == allow))` the default one,
 //!   `some(where (p.eft == allow)) && !some(where (p.eft == deny))` `deny_overrides`,
 //!   `!some(where (p.eft == deny))` `deny_overrides` over a baseline `allow` of every action, and
@@ -52,18 +52,21 @@ pub struct Options {
 }
 
 impl Options {
+    /// Sets the actions added to the ones the policy names.
     #[must_use]
     pub fn with_actions(mut self, actions: Vec<String>) -> Self {
         self.actions = actions;
         self
     }
 
+    /// Sets the name of the model shown in positions (`model.conf` by default).
     #[must_use]
     pub fn with_model_file(mut self, model_file: impl Into<String>) -> Self {
         self.model_file = model_file.into();
         self
     }
 
+    /// Sets the name of the policy shown in positions (`policy.csv` by default).
     #[must_use]
     pub fn with_policy_file(mut self, policy_file: impl Into<String>) -> Self {
         self.policy_file = policy_file.into();

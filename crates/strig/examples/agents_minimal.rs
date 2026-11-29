@@ -4,6 +4,7 @@
 
 use strig::*;
 
+/// Runs the example.
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let catalog = Catalog::builder()
         .target_kinds(["project"])

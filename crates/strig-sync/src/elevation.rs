@@ -29,6 +29,11 @@ impl Hub {
     /// the expiry notice at `valid_until`, so sessions and caches drop it at the instant. `now_ms`
     /// is the clock of the caller, as in [`Hub::schedule_expiry`]. Returns the published change, or
     /// `None` for a request that is no elevation.
+    ///
+    /// # Errors
+    ///
+    /// [`TransportError`] when the transport fails to publish. The change was still delivered on
+    /// this node (see [`Hub::publish`]).
     pub async fn elevation_approved(
         &self,
         request: &PendingRequest,
@@ -48,6 +53,10 @@ impl Hub {
 
     /// An elevation was revoked before its time: publishes its [`Change`]. The expiry notice already
     /// scheduled still fires, harmlessly.
+    ///
+    /// # Errors
+    ///
+    /// [`TransportError`] when the transport fails to publish; see [`Hub::publish`].
     pub async fn elevation_revoked(&self, request: &PendingRequest) -> Result<Option<Change>, TransportError> {
         match elevation_change(request) {
             Some(change) => self.publish(change).await.map(Some),

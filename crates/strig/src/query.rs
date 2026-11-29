@@ -52,12 +52,14 @@ impl QueryLimits {
     /// Default of [`QueryLimits::max_decisions`]: a few seconds of work.
     pub const DEFAULT_MAX_DECISIONS: usize = 500_000;
 
+    /// Sets [`QueryLimits::max_parties`].
     #[must_use]
     pub fn with_max_parties(mut self, max_parties: usize) -> Self {
         self.max_parties = max_parties;
         self
     }
 
+    /// Sets [`QueryLimits::max_decisions`].
     #[must_use]
     pub fn with_max_decisions(mut self, max_decisions: usize) -> Self {
         self.max_decisions = max_decisions;
@@ -84,14 +86,66 @@ impl Default for QueryLimits {
 /// Data for a listing or a reverse query: indexed grants, indexed ReBAC tuples and the
 /// environment attributes. The counterpart of [`Context`] for the queries that start without a
 /// resource.
+///
+/// It borrows its sources and is `Copy`, so one context can serve several queries. Build it with
+/// [`QueryContext::new`] and the `with_*` methods; the type is `#[non_exhaustive]`, so it cannot be
+/// built by struct literal outside this crate.
+///
+/// # Examples
+///
+/// Who holds a permission, and which projects one subject reaches:
+///
+/// ```
+/// use strig::*;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder()
+///     .target_kinds(["project"])
+///     .broad_target("org")
+///     .permission(PermissionDef::new("project.view").targets(["project"]))
+///     .build()?;
+/// let engine = Engine::builder(catalog).build()?;
+/// let grants = vec![Grant::allow(
+///     "g1",
+///     SubjectMatcher::role("member"),
+///     "project.view",
+///     TargetSelector::kind("project"),
+/// )];
+/// let ctx = QueryContext::new(&grants);
+///
+/// // Everyone an allow grant names, with no resource in the question.
+/// assert_eq!(
+///     engine.who_can(&ctx, "project.view"),
+///     vec![SubjectRef::Role { id: "member".into() }]
+/// );
+///
+/// // The reach of one subject over the projects, as a filter.
+/// let ana = Subject::user("ana").with_role("member");
+/// let filter = engine.list(&ctx, &ana, "project.view", "project");
+/// let p1 = Resource::new("project", "p1").within("org", "acme");
+/// assert_eq!(filter.allows(&p1), FilterOutcome::Allowed);
+/// let layout = PathLayout::new("project").within("org");
+/// assert!(filter.is_exact(&layout)); // nothing left for the database to check row by row
+/// assert_eq!(
+///     filter.shape(&layout),
+///     FilterShape::Compound(Expr::OnPath(TargetSelector::kind("project")))
+/// );
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct QueryContext<'a> {
+    /// The indexed grants the queries read. A `Vec<Grant>` works.
     pub grants: &'a dyn GrantIndex,
+    /// Stored ReBAC tuples. Without them, and without contextual tuples, a grant to a relation
+    /// names nobody.
     pub tuples: Option<&'a dyn TupleIndex>,
     /// Tuples that hold for these queries only (see [`QueryContext::with_contextual_tuples`]).
     pub contextual: &'a [Tuple],
+    /// Environment attributes that grant conditions can read.
     pub env: &'a Attributes,
+    /// Ceilings on the work of the reverse queries. [`QueryLimits::default`] unless replaced.
     pub limits: QueryLimits,
     /// The instant the queries are answered at, in milliseconds since the Unix epoch. Without it a
     /// grant or a role assignment with a validity window grants nothing, and a `deny` with a window
@@ -100,6 +154,8 @@ pub struct QueryContext<'a> {
 }
 
 impl<'a> QueryContext<'a> {
+    /// A context over `grants`: no tuples, an empty environment, no instant and the default
+    /// [`QueryLimits`].
     pub fn new(grants: &'a dyn GrantIndex) -> Self {
         Self {
             grants,
@@ -114,12 +170,14 @@ impl<'a> QueryContext<'a> {
         }
     }
 
+    /// Replaces the [`QueryLimits`].
     #[must_use]
     pub fn with_limits(mut self, limits: QueryLimits) -> Self {
         self.limits = limits;
         self
     }
 
+    /// Reads relation tuples from `tuples` for relation grants.
     pub fn with_tuples(mut self, tuples: &'a dyn TupleIndex) -> Self {
         self.tuples = Some(tuples);
         self
@@ -143,6 +201,7 @@ impl<'a> QueryContext<'a> {
         self
     }
 
+    /// Sets the environment attributes that grant conditions read.
     pub fn with_env(mut self, env: &'a Attributes) -> Self {
         self.env = env;
         self
@@ -161,7 +220,7 @@ impl<'a> QueryContext<'a> {
     }
 }
 
-/// Error of a query that names its subject by reference.
+/// Error of a query that names its subject by reference or runs past its limits.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum QueryError {
@@ -171,11 +230,19 @@ pub enum QueryError {
     UnknownSubject(SubjectRef),
     /// The query would go past one of the [`QueryLimits`].
     #[error("query limit exceeded: more than {limit} {what}")]
-    LimitExceeded { what: &'static str, limit: usize },
+    LimitExceeded {
+        /// What was counted: `"parties"` or `"decisions"`.
+        what: &'static str,
+        /// The ceiling that the count went past.
+        limit: usize,
+    },
     /// A deny grant through a relation could not be settled because the relation chain is deeper
     /// than the engine allows. The query fails instead of leaving the denied party in the answer.
     #[error("relation depth exceeded while reading the deny grant {grant_id}")]
-    RelationDepthExceeded { grant_id: String },
+    RelationDepthExceeded {
+        /// Id of the deny grant that could not be read.
+        grant_id: String,
+    },
 }
 
 /// A party named by a grant or a tuple, in the terms the queries use: it keeps the kind of the
@@ -185,17 +252,39 @@ pub enum QueryError {
 #[non_exhaustive]
 pub enum SubjectRef {
     /// A subject by id (`SubjectMatcher::User`).
-    User { id: String },
+    User {
+        /// Id of the subject.
+        id: String,
+    },
     /// A direct object of a ReBAC tuple (`group:9`, `service:billing`).
-    Object { kind: String, id: String },
+    Object {
+        /// Kind of the object (`group`, `service`).
+        kind: String,
+        /// Id of the object.
+        id: String,
+    },
     /// Whoever has the role, directly or inherited.
-    Role { id: String },
+    Role {
+        /// Name of the role.
+        id: String,
+    },
     /// Whoever carries the principal.
-    Principal { name: String },
+    Principal {
+        /// Name of the principal.
+        name: String,
+    },
     /// Everyone who has `relation` on `object` (`group:9#member`).
-    Userset { object: ObjectRef, relation: String },
+    Userset {
+        /// The object the relation is on.
+        object: ObjectRef,
+        /// The relation whose holders are meant.
+        relation: String,
+    },
     /// Every subject of a kind (`user:*`).
-    Wildcard { kind: String },
+    Wildcard {
+        /// The subject kind.
+        kind: String,
+    },
     /// Any subject.
     Anyone,
 }
@@ -215,7 +304,14 @@ impl fmt::Display for SubjectRef {
 }
 
 /// Loads the [`Subject`] (roles, principals, attributes) behind a [`SubjectRef`].
+///
+/// A closure `Fn(&SubjectRef) -> Option<Subject>` is a resolver. [`InMemorySubjects`] is one over
+/// a map.
 pub trait SubjectResolver {
+    /// The subject that `subject` names, or `None` when it cannot be loaded.
+    ///
+    /// [`Engine::check_for`] reads `None` as [`QueryError::UnknownSubject`], never as an allow, so
+    /// a failed lookup (a database error mapped to `None`) denies.
     fn resolve(&self, subject: &SubjectRef) -> Option<Subject>;
 }
 
@@ -235,10 +331,12 @@ pub struct InMemorySubjects {
 }
 
 impl InMemorySubjects {
+    /// An empty set.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Registers `subject` under `reference`, replacing what was there.
     pub fn insert(&mut self, reference: SubjectRef, subject: Subject) {
         self.subjects.insert(reference, subject);
     }
@@ -277,7 +375,9 @@ impl SubjectResolver for InMemorySubjects {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Expr {
+    /// Every resource.
     True,
+    /// No resource.
     False,
     /// The resource path goes through this step (the implicit `global` always does).
     Within(Anchor),
@@ -285,22 +385,30 @@ pub enum Expr {
     OnPath(TargetSelector),
     /// The step of this kind has one of these ids.
     AnchorIn {
+        /// Kind of the step.
         kind: String,
+        /// The ids accepted for it. An empty set accepts nothing.
         ids: BTreeSet<String>,
     },
     /// The resource attribute holds this string.
     AttrEq {
+        /// Name of the resource attribute.
         attr: String,
+        /// The string it must equal. Attributes of another type never match.
         value: String,
     },
     /// A part that only the resource can settle, by index into [`AccessFilter::residual`].
     Residual(usize),
+    /// The inner expression does not hold.
     Not(Box<Expr>),
+    /// Every term holds. An empty list holds.
     And(Vec<Expr>),
+    /// Some term holds. An empty list does not hold.
     Or(Vec<Expr>),
 }
 
 impl Expr {
+    /// Negates `expr`. Wraps it in [`Expr::Not`] without simplifying; see [`Expr::simplify`].
     #[allow(clippy::should_implement_trait)]
     pub fn not(expr: Expr) -> Expr {
         Expr::Not(Box::new(expr))
@@ -506,6 +614,7 @@ pub struct PathLayout {
 }
 
 impl PathLayout {
+    /// A layout with `kind` as its most specific step.
     pub fn new(kind: impl Into<String>) -> Self {
         Self {
             kinds: vec![kind.into()],
@@ -519,6 +628,7 @@ impl PathLayout {
         self
     }
 
+    /// The kinds of the path, most specific first.
     pub fn kinds(&self) -> &[String] {
         &self.kinds
     }
@@ -538,7 +648,10 @@ pub enum FilterShape {
     /// No resource.
     Nothing,
     /// Every resource of the kind except the listed ids (empty: the whole kind).
-    Kind { except: BTreeSet<String> },
+    Kind {
+        /// Ids of the resources left out. Empty means every resource of the kind.
+        except: BTreeSet<String>,
+    },
     /// Exactly these ids.
     Ids(BTreeSet<String>),
     /// Everything inside any of these steps of the path.
@@ -551,7 +664,9 @@ pub enum FilterShape {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FilterOutcome {
+    /// The filter allows the resource.
     Allowed,
+    /// The filter denies the resource, including when nothing applies (default-deny).
     Denied,
     /// Depends on something the filter cannot inspect (an override that is a closure).
     Undecided,
@@ -588,15 +703,29 @@ pub(crate) fn whole_resource_form(grant: &Grant) -> Option<Grant> {
 #[non_exhaustive]
 pub enum FilterResidual {
     /// A condition over resource attributes, to evaluate row by row.
-    Condition { grant_id: String, condition: Condition },
+    Condition {
+        /// Id of the grant the condition belongs to.
+        grant_id: String,
+        /// The condition to evaluate against each resource.
+        condition: Condition,
+    },
     /// An override that cannot describe where it decides.
-    Override { name: String },
+    Override {
+        /// Name of the override.
+        name: String,
+    },
     /// A strategy the filter does not reproduce structurally.
-    Strategy { name: String },
+    Strategy {
+        /// Name of the strategy.
+        name: String,
+    },
     /// Grants whose target kind is not a step of the [`PathLayout`] the structural form was asked
     /// for: where they apply depends on the resource's real path, so the structural form cannot
     /// say. Only [`AccessFilter::residual_for`] lists it.
-    OutsideLayout { grant_ids: Vec<String> },
+    OutsideLayout {
+        /// Ids of those grants.
+        grant_ids: Vec<String>,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -685,6 +814,7 @@ impl AccessFilter {
         &self.kind
     }
 
+    /// The permission the filter lists.
     pub fn permission(&self) -> &str {
         &self.permission
     }
@@ -1494,21 +1624,38 @@ impl Engine {
 #[non_exhaustive]
 pub enum AccessVia {
     /// An override decided before the grants.
-    Override { name: String },
+    Override {
+        /// Name of the override.
+        name: String,
+    },
     /// A grant to the subject itself, to a principal it carries or to everyone.
-    Grant { grant_id: String },
+    Grant {
+        /// Id of the grant that decided.
+        grant_id: String,
+    },
     /// A grant to a role the subject holds directly.
-    Role { grant_id: String, role: String },
+    Role {
+        /// Id of the grant that decided.
+        grant_id: String,
+        /// The role the grant names.
+        role: String,
+    },
     /// A grant to a role the subject holds through the inheritance of another role.
     InheritedRole {
+        /// Id of the grant that decided.
         grant_id: String,
+        /// The role the grant names.
         role: String,
+        /// The role the subject holds that inherits `role`.
         from: String,
     },
     /// A grant to the subject through a relation on the matched object.
     Relation {
+        /// Id of the grant that decided.
         grant_id: String,
+        /// The relation the grant names.
         relation: String,
+        /// The object the subject holds the relation on.
         object: ObjectRef,
     },
     /// Nothing applied: default-deny.
@@ -1519,13 +1666,18 @@ pub enum AccessVia {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CheckAnswer {
+    /// The subject that was asked about, as passed to [`Engine::check_for`].
     pub subject: SubjectRef,
+    /// The decision, as [`Engine::decide`] would return it for the loaded subject.
     pub decision: Decision,
+    /// The path that led to the decision.
     pub via: AccessVia,
+    /// The full trace behind the decision.
     pub explanation: Explanation,
 }
 
 impl CheckAnswer {
+    /// Whether the decision is an allow.
     pub fn is_allowed(&self) -> bool {
         self.decision.is_allowed()
     }
@@ -1535,7 +1687,9 @@ impl CheckAnswer {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WhoCanEntry {
+    /// The party that holds the permission.
     pub subject: SubjectRef,
+    /// The grant or override that gives it.
     pub via: AccessVia,
 }
 
@@ -1543,7 +1697,9 @@ pub struct WhoCanEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WhoCanExcept {
+    /// The party that holds the permission.
     pub allowed: SubjectRef,
+    /// The other party whose deny cancels it for a subject that is both.
     pub with: SubjectRef,
 }
 
@@ -1560,13 +1716,18 @@ pub struct WhoCanExcept {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WhoCan {
+    /// The permission the query was about.
     pub permission: String,
+    /// The resource the query was about. `None` is read as the global resource.
     pub resource: Option<Resource>,
+    /// The parties that hold the permission, each with the path that gives it.
     pub entries: Vec<WhoCanEntry>,
+    /// Pairs of parties that are denied when one subject is both.
     pub except: Vec<WhoCanExcept>,
 }
 
 impl WhoCan {
+    /// The parties of [`WhoCan::entries`], without the paths.
     pub fn subjects(&self) -> impl Iterator<Item = &SubjectRef> {
         self.entries.iter().map(|e| &e.subject)
     }
@@ -1648,7 +1809,9 @@ impl WhoCan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PartyAccess {
+    /// The party.
     pub subject: SubjectRef,
+    /// Catalog keys of the permissions the party holds on the resource.
     pub permissions: BTreeSet<String>,
 }
 

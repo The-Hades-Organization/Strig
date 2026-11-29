@@ -3,7 +3,7 @@
 //!
 //! Every source declares its syntax on its first significant line, `language blocks`, and holds
 //! one syntax only. [`parse`] reads and validates one source; the result is a [`Policy`], the same
-//! value whatever the syntax, whose JSON is the source of truth. [`print`] writes a policy back
+//! value whatever the syntax, whose JSON is the source of truth. [`fn@print`] writes a policy back
 //! as text, comments included.
 //!
 //! The feature is pure: no IO, no clock, no async. Reading files lives in the `dsl-fs` feature.

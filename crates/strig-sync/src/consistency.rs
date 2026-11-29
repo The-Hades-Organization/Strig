@@ -13,20 +13,37 @@ use crate::provider::BoxError;
 pub enum ConsistencyError {
     /// The instance is in the same data scope but behind, and did not catch up before the timeout.
     #[error("the instance is at {have}, behind the required {required}")]
-    NotReached { required: Revision, have: Revision },
+    NotReached {
+        /// The revision the decision required.
+        required: Revision,
+        /// The revision the instance held when it gave up.
+        have: Revision,
+    },
     /// The required revision belongs to another data scope: the two cannot be compared.
     #[error("the required revision {required} is of another data scope than {have}")]
-    OtherScope { required: Revision, have: Revision },
+    OtherScope {
+        /// The revision the decision required.
+        required: Revision,
+        /// The revision the instance holds, of a different data scope.
+        have: Revision,
+    },
     /// The instance cannot say which revision it holds (a loader or provider that does not track one).
     #[error("the instance does not track revisions, so {required} cannot be proven")]
-    Untracked { required: Revision },
+    Untracked {
+        /// The revision the decision required.
+        required: Revision,
+    },
     /// The source could not be read.
     #[error("the source failed: {0}")]
     Source(#[source] BoxError),
 }
 
 impl ConsistencyError {
-    /// Stable machine-readable reason, the one a client or the `/v1` error body carries.
+    /// Stable machine-readable reason, the one the sync protocol sends in an `error` message.
+    ///
+    /// One of `revision_not_reached`, `revision_scope_mismatch`, `revision_untracked` and
+    /// `source_unavailable`. The `/v1` server has its own codes (`revision_not_reached`,
+    /// `revision_mismatch`).
     pub fn code(&self) -> &'static str {
         match self {
             ConsistencyError::NotReached { .. } => "revision_not_reached",
@@ -58,12 +75,14 @@ impl Default for ConsistencyOptions {
 
 impl ConsistencyOptions {
     #[must_use]
+    /// Sets [`ConsistencyOptions::timeout`].
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
     #[must_use]
+    /// Sets [`ConsistencyOptions::poll`].
     pub fn poll(mut self, poll: Duration) -> Self {
         self.poll = poll;
         self

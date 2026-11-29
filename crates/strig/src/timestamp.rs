@@ -95,7 +95,12 @@ pub enum TimestampError {
     NonceMismatch,
     /// The TSA policy is not the expected one.
     #[error("the TSA policy is {found}, expected {expected}")]
-    PolicyMismatch { expected: String, found: String },
+    PolicyMismatch {
+        /// The policy OID asked for in [`VerifyOptions::policy`].
+        expected: String,
+        /// The policy OID the response states.
+        found: String,
+    },
     /// An algorithm, curve or key type outside the supported set.
     #[error("unsupported algorithm: {0}")]
     Unsupported(String),
@@ -324,6 +329,10 @@ impl TimestampRequest {
     /// A request to stamp the head of an audit chain: the imprint is the 32 bytes of the head hash
     /// (hex in the record) under SHA-256, with no further hashing, so
     /// `openssl ts -query -digest <head> -sha256` produces the same request.
+    ///
+    /// # Errors
+    ///
+    /// [`TimestampError::Malformed`] when `head` is not 64 hex characters (the 32 bytes of a SHA-256 hash).
     pub fn for_chain_head(head: &str, nonce: Option<u64>) -> Result<Self> {
         Ok(Self {
             nonce,
@@ -332,6 +341,11 @@ impl TimestampRequest {
     }
 
     /// The DER encoding.
+    ///
+    /// # Errors
+    ///
+    /// [`TimestampError::Malformed`] when `digest` does not have the length of `algorithm`, or when `policy` is
+    /// not a dotted OID.
     pub fn to_der(&self) -> Result<Vec<u8>> {
         if self.digest.len() != self.algorithm.len() {
             return Err(TimestampError::Malformed(
@@ -824,6 +838,10 @@ impl VerifyOptions {
     }
 
     /// Options for the time stamp of an audit chain head (see [`TimestampRequest::for_chain_head`]).
+    ///
+    /// # Errors
+    ///
+    /// [`TimestampError::Malformed`] when `head` is not 64 hex characters (the 32 bytes of a SHA-256 hash).
     pub fn for_chain_head(head: &str, trusted_roots: Vec<Vec<u8>>) -> Result<Self> {
         Ok(Self::new(head_digest(head)?, trusted_roots))
     }
@@ -914,6 +932,37 @@ fn chain_is_trusted(
 
 /// Checks a DER `TimeStampResp` against what you stamped and the roots you trust, and returns what
 /// the TSA states. See the module documentation for the list of checks.
+///
+/// # Errors
+///
+/// Any check that does not pass is an error, and the first one found is returned:
+/// [`TimestampError::Malformed`] (not strict DER, or `imprint` does not fit `algorithm`),
+/// [`TimestampError::NotGranted`], [`TimestampError::ImprintMismatch`], [`TimestampError::NonceMismatch`],
+/// [`TimestampError::PolicyMismatch`], [`TimestampError::Unsupported`] (an algorithm, curve or key type
+/// outside the supported set), [`TimestampError::BadSignature`], [`TimestampError::MissingSigner`],
+/// [`TimestampError::UntrustedChain`], [`TimestampError::CertificateNotValid`] and
+/// [`TimestampError::SignerUsage`].
+///
+/// # Examples
+///
+/// Build the request for the head of an audit chain, and see that a response that is not a time stamp
+/// is refused:
+///
+/// ```
+/// use strig::timestamp::{TimestampRequest, VerifyOptions, verify_response};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let head = "ab".repeat(32); // the hex head of the chain, from `chain_head`
+/// let request = TimestampRequest::for_chain_head(&head, Some(42))?;
+/// let der = request.to_der()?;
+/// assert!(!der.is_empty());
+/// // POST `der` to the TSA with `Content-Type: application/timestamp-query`.
+///
+/// let options = VerifyOptions::for_chain_head(&head, Vec::new())?;
+/// assert!(verify_response(b"not a response", &options).is_err());
+/// # Ok(())
+/// # }
+/// ```
 pub fn verify_response(response: &[u8], options: &VerifyOptions) -> Result<TimestampInfo> {
     if options.imprint.len() != options.algorithm.len() {
         return Err(TimestampError::Malformed(

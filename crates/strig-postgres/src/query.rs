@@ -54,8 +54,10 @@ pub enum PgQueryError {
     /// The `NOTIFY` of a transactional write failed; the caller rolls its transaction back.
     #[error(transparent)]
     Notify(#[from] strig_sync::TransportError),
+    /// The database refused or failed the statement.
     #[error("database error")]
     Database(#[from] tokio_postgres::Error),
+    /// A stored value is not valid JSON for its type; the read fails instead of skipping the row.
     #[error("stored grant is not valid JSON")]
     Decode(#[from] serde_json::Error),
 }
@@ -676,11 +678,14 @@ impl PgTable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PgParam {
+    /// A `text` value.
     Text(String),
+    /// A `text[]` value.
     TextArray(Vec<String>),
 }
 
 impl PgParam {
+    /// The value as the `&dyn ToSql` a `tokio-postgres` query takes.
     pub fn as_sql(&self) -> &(dyn ToSql + Sync) {
         match self {
             PgParam::Text(text) => text,

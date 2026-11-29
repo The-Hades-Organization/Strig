@@ -57,6 +57,12 @@ use elevation::ElevationInfo;
 /// wherever it keeps the roles; an `Err` (the subject cannot be read) refuses the approval.
 pub trait SubjectSource: Send + Sync {
     /// `subject` as it stands now: same identity, the roles (and attributes) the host holds today.
+    ///
+    /// # Errors
+    ///
+    /// Any `Err` means the subject cannot be read. The approval is then refused with the message in a
+    /// `current_subject` violation, and the request stays pending. The subject returned must have the
+    /// same id as `subject`, or the approval is refused too.
     fn current(&self, subject: &Subject) -> Result<Subject, String>;
 }
 
@@ -74,15 +80,19 @@ where
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RoleDelta {
+    /// Kind of the subject whose roles change (`user`).
     pub subject_kind: String,
+    /// Id of the subject. `None` only when the subject had no id, which an approved change never has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject_id: Option<String>,
+    /// The assignment given or taken, with its scope and validity window.
     pub role: RoleAssignment,
     /// `true` gives the role, `false` takes it.
     pub assigned: bool,
 }
 
 impl RoleDelta {
+    /// The delta that gives (`assigned`) or takes `role` for `subject`.
     pub fn new(subject: &Subject, role: RoleAssignment, assigned: bool) -> Self {
         Self {
             subject_kind: subject.kind.clone(),
@@ -119,8 +129,11 @@ impl RoleDelta {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ApprovalRule {
+    /// The kind of change the rule covers.
     pub kind: MutationKind,
+    /// The permission the approver must hold.
     pub permission: String,
+    /// The resource the approver must hold it on.
     pub resource: Resource,
 }
 
@@ -137,6 +150,8 @@ impl ApprovalPolicy {
         Self::default()
     }
 
+    /// A policy from `rules`. If two rules cover one kind, [`ApprovalPolicy::rule_for`] returns the
+    /// first; [`ApprovalPolicy::require`] replaces instead.
     pub fn from_rules(rules: impl IntoIterator<Item = ApprovalRule>) -> Self {
         Self {
             rules: rules.into_iter().collect(),
@@ -165,11 +180,13 @@ impl ApprovalPolicy {
         })
     }
 
+    /// The rule for the kind of `mutation`, or `None` when that kind needs no approval.
     pub fn rule_for(&self, mutation: &Mutation) -> Option<&ApprovalRule> {
         let kind = mutation.kind();
         self.rules.iter().find(|r| r.kind == kind)
     }
 
+    /// All the rules.
     pub fn rules(&self) -> &[ApprovalRule] {
         &self.rules
     }
@@ -179,10 +196,29 @@ impl ApprovalPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum PendingStatus {
+    /// Waiting for an approver.
     Pending,
-    Approved { by: String, at: u64 },
-    Rejected { by: String, at: u64, reason: String },
-    Expired { at: u64 },
+    /// Approved and applied.
+    Approved {
+        /// Who approved: the approver's id, or their kind when they have none.
+        by: String,
+        /// The instant of the approval, in milliseconds since the Unix epoch.
+        at: u64,
+    },
+    /// Refused by an approver.
+    Rejected {
+        /// Who refused: the approver's id, or their kind when they have none.
+        by: String,
+        /// The instant of the refusal, in milliseconds since the Unix epoch.
+        at: u64,
+        /// Why, as the approver gave it. Never empty.
+        reason: String,
+    },
+    /// Closed because `expires_at` passed before anyone decided.
+    Expired {
+        /// The instant it was closed, in milliseconds since the Unix epoch. Not the expiry itself.
+        at: u64,
+    },
 }
 
 /// A change waiting for another actor.
@@ -190,15 +226,18 @@ pub enum PendingStatus {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PendingRequest {
+    /// Identifier the proposer chose. Unique in the [`PendingStore`]; [`Approvals::propose`] refuses an empty one.
     pub id: String,
     /// Whoever proposed the change. The invariants judge the change as this actor, at proposal and at approval.
     pub actor: Subject,
+    /// The change to apply on approval.
     pub mutation: Mutation,
     /// Milliseconds since the Unix epoch.
     pub requested_at: u64,
     /// From this instant on nobody can decide the request any more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    /// Where the request stands.
     pub status: PendingStatus,
     /// What the change does to access: computed when it was proposed, and again when it was approved.
     /// Absent when the flow ran without [`Approvals::with_impact`].
@@ -224,34 +263,40 @@ impl PendingRequest {
         }
     }
 
+    /// Sets the expiry, in milliseconds since the Unix epoch. `None` clears it.
     #[must_use]
     pub fn expiring_at(mut self, expires_at: Option<u64>) -> Self {
         self.expires_at = expires_at;
         self
     }
 
+    /// Sets the status.
     #[must_use]
     pub fn with_status(mut self, status: PendingStatus) -> Self {
         self.status = status;
         self
     }
 
+    /// Attaches the impact of the change.
     #[must_use]
     pub fn with_impact(mut self, impact: Impact) -> Self {
         self.impact = Some(impact);
         self
     }
 
+    /// Marks the request as a time-boxed elevation.
     #[must_use]
     pub fn with_elevation(mut self, elevation: ElevationInfo) -> Self {
         self.elevation = Some(elevation);
         self
     }
 
+    /// Whether the request is still waiting. A pending request can also be [due](PendingRequest::is_due).
     pub fn is_pending(&self) -> bool {
         self.status == PendingStatus::Pending
     }
 
+    /// Whether the expiry has been reached at `now`: `now >= expires_at`. Never true without an expiry.
     pub fn is_due(&self, now: u64) -> bool {
         self.expires_at.is_some_and(|at| now >= at)
     }
@@ -280,33 +325,66 @@ impl PendingRequest {
     }
 }
 
+/// Error of a [`PendingStore`].
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PendingError {
+    /// A request with this id is already stored.
     #[error("request {0} already exists")]
     Duplicate(String),
+    /// No request has this id.
     #[error("request {0} does not exist")]
     Unknown(String),
+    /// The request was already decided or expired, so it cannot be decided again.
     #[error("request {0} is no longer pending")]
     NotPending(String),
+    /// The store itself failed (connection, serialization). Carries the store's message.
     #[error("request store failure: {0}")]
     Store(String),
 }
 
 /// Where the requests are kept. Implementations are shared between threads.
 pub trait PendingStore: Send + Sync {
-    /// Stores a new request; [`PendingError::Duplicate`] if the id is taken.
+    /// Stores a new request.
+    ///
+    /// # Errors
+    ///
+    /// [`PendingError::Duplicate`] if the id is taken, [`PendingError::Store`] if the store fails.
     fn insert(&self, request: PendingRequest) -> Result<(), PendingError>;
+
+    /// The request with this id, or `None` if there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`PendingError::Store`] if the store fails.
     fn get(&self, id: &str) -> Result<Option<PendingRequest>, PendingError>;
+
     /// Replaces the request with the same id. It must fail with [`PendingError::NotPending`] when the stored
     /// request is no longer pending, so a decided request is never decided again.
+    ///
+    /// # Errors
+    ///
+    /// [`PendingError::Unknown`] if no request has the id, [`PendingError::NotPending`] as above,
+    /// [`PendingError::Store`] if the store fails.
     fn update(&self, request: PendingRequest) -> Result<(), PendingError>;
+
     /// Every request, whatever its status, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`PendingError::Store`] if the store fails.
     fn list(&self) -> Result<Vec<PendingRequest>, PendingError>;
+
     /// Replaces the request with the same id whatever its status, to keep the bookkeeping of a decided
     /// elevation (its revocation, its break-glass review). Only [`elevation`] calls it, and it never
     /// changes `status`. A store that cannot do it keeps the default, which refuses, and the elevation
     /// operations that need it are refused with it.
+    ///
+    /// # Errors
+    ///
+    /// [`PendingError::Unknown`] if no request has the id, [`PendingError::NotPending`] if the stored
+    /// status differs from the one given, [`PendingError::Store`] if the store fails. The default
+    /// returns [`PendingError::Store`] always.
     fn annotate(&self, request: PendingRequest) -> Result<(), PendingError> {
         Err(PendingError::Store(format!(
             "the store does not annotate request {}",
@@ -322,6 +400,7 @@ pub struct MemoryPendingStore {
 }
 
 impl MemoryPendingStore {
+    /// An empty store.
     pub fn new() -> Self {
         Self::default()
     }
@@ -385,6 +464,7 @@ impl PendingStore for MemoryPendingStore {
     }
 }
 
+/// Why a step of the approval flow did not happen.
 #[derive(Debug, thiserror::Error, PartialEq)]
 #[non_exhaustive]
 pub enum ApprovalError {
@@ -394,6 +474,7 @@ pub enum ApprovalError {
     /// The request ran out of time; it is now `expired`.
     #[error("request {0} has expired")]
     Expired(String),
+    /// The [`PendingStore`] failed or does not know the request.
     #[error(transparent)]
     Store(#[from] PendingError),
 }
@@ -409,14 +490,20 @@ impl ApprovalError {
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct Review<'a> {
+    /// The engine whose catalog, roles and rules judge the change.
     pub engine: &'a Engine,
+    /// The grants as they are now.
     pub current: &'a [Grant],
+    /// The ReBAC tuples that relation grants read. Without them a relation grant matches nobody.
     pub tuples: Option<&'a dyn TupleStore>,
+    /// The instant, in milliseconds since the Unix epoch. The crate reads no clock.
     pub now: u64,
+    /// Request metadata (ip, request id, reason) for the audit record.
     pub meta: &'a Attributes,
 }
 
 impl<'a> Review<'a> {
+    /// A review with no tuples.
     pub fn new(engine: &'a Engine, current: &'a [Grant], now: u64, meta: &'a Attributes) -> Self {
         Self {
             engine,
@@ -427,6 +514,7 @@ impl<'a> Review<'a> {
         }
     }
 
+    /// Reads relation tuples from `tuples`.
     #[must_use]
     pub fn with_tuples(mut self, tuples: &'a dyn TupleStore) -> Self {
         self.tuples = Some(tuples);
@@ -465,6 +553,7 @@ pub enum Proposed {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Approved {
+    /// The grants after the change, to persist.
     pub grants: Vec<Grant>,
     /// The role change to apply over the roles the host stores now. `request.mutation` keeps the subject
     /// as it was proposed, which may be stale: do not write [`Mutation::subject_after`] of it.
@@ -480,13 +569,75 @@ pub struct Approved {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ImpactReview {
+    /// The impact stored when the change was proposed. `None` without [`Approvals::with_impact`].
     pub proposed: Option<Impact>,
+    /// The impact over the grants as they are now. `None` without [`Approvals::with_impact`], or when
+    /// it cannot be computed (the change would be refused now).
     pub current: Option<Impact>,
     /// The grants moved the answer since the proposal.
     pub changed: bool,
 }
 
 /// The approval flow over a [`Governance`], an [`ApprovalPolicy`] and a [`PendingStore`].
+///
+/// It borrows all three and keeps no state of its own, so it is cheap to build per request. Start
+/// with [`Approvals::propose`], then [`Approvals::approve`] or [`Approvals::reject`] from another
+/// actor. See the [module](self) for the whole flow.
+///
+/// # Examples
+///
+/// A change to the grants waits for someone who holds `org.manage`:
+///
+/// ```
+/// use strig::*;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder()
+///     .target_kinds(["project"])
+///     .broad_target("org")
+///     .permission(PermissionDef::new("project.view").targets(["project"]))
+///     .permission(PermissionDef::new("org.manage").targets(["org"]))
+///     .build()?;
+/// let engine = Engine::builder(catalog).build()?;
+/// let current = vec![Grant::allow(
+///     "admins",
+///     SubjectMatcher::role("admin"),
+///     "org.manage",
+///     TargetSelector::exact("org", "acme"),
+/// )];
+///
+/// let governance = Governance::new().with(CatalogConformance);
+/// let policy = ApprovalPolicy::new().require(MutationKind::Add, "org.manage", Resource::new("org", "acme"));
+/// let store = MemoryPendingStore::new();
+/// let flow = Approvals::new(&governance, &policy, &store);
+///
+/// let now = 1_000; // the crate reads no clock
+/// let meta = Attributes::new();
+/// let review = Review::new(&engine, &current, now, &meta);
+///
+/// // Ana proposes a grant. It is kept, not applied, and expires in an hour.
+/// let change = Mutation::Add(Grant::allow(
+///     "members-view",
+///     SubjectMatcher::role("member"),
+///     "project.view",
+///     TargetSelector::kind("project"),
+/// ));
+/// let ana = Subject::user("ana");
+/// let Proposed::Pending(request) = flow.propose(&review, &ana, &change, "req-1", Some(now + 3_600_000))? else {
+///     unreachable!("the policy covers Add");
+/// };
+/// assert!(request.is_pending());
+///
+/// // Ana cannot approve her own request.
+/// assert!(flow.approve(&review, &ana, "req-1").is_err());
+///
+/// // An administrator can. The grants to persist come back in `approved`.
+/// let root = Subject::user("root").with_role("admin");
+/// let approved = flow.approve(&review, &root, "req-1")?;
+/// assert_eq!(approved.grants.len(), 2);
+/// # Ok(())
+/// # }
+/// ```
 pub struct Approvals<'a> {
     governance: &'a Governance,
     policy: &'a ApprovalPolicy,
@@ -508,6 +659,7 @@ const SYSTEM_KIND: &str = "system";
 const SYSTEM_ID: &str = "strig-expiry";
 
 impl<'a> Approvals<'a> {
+    /// A flow with no subject source, no impact and no distinct-role rule.
     pub fn new(governance: &'a Governance, policy: &'a ApprovalPolicy, store: &'a dyn PendingStore) -> Self {
         Self {
             governance,
@@ -605,6 +757,10 @@ impl<'a> Approvals<'a> {
 
     /// The impact of pending request `id` as proposed and as it would be over the grants now, for the
     /// approver to see before deciding. Neither is recorded.
+    ///
+    /// # Errors
+    ///
+    /// [`ApprovalError::Store`] when the request does not exist or the store fails.
     pub fn review_impact(&self, review: &Review<'_>, id: &str) -> Result<ImpactReview, ApprovalError> {
         let request = self
             .store
@@ -632,6 +788,10 @@ impl<'a> Approvals<'a> {
     }
 
     /// The requests still waiting at `now`: pending and not due.
+    ///
+    /// # Errors
+    ///
+    /// [`PendingError::Store`] when the store cannot be listed.
     pub fn pending(&self, now: u64) -> Result<Vec<PendingRequest>, PendingError> {
         Ok(self
             .store
@@ -645,6 +805,14 @@ impl<'a> Approvals<'a> {
     /// right away. With one, the invariants judge it first and, if they accept, it is stored as a pending
     /// request `id` that expires at `expires_at` (if given). Either way the audit records what happened,
     /// refusals included.
+    ///
+    /// # Errors
+    ///
+    /// [`ApprovalError::Refused`] when the change is refused: the id is empty, `expires_at` is not after
+    /// `review.now`, or an invariant rejects it (a change the policy does not cover is refused by the
+    /// same invariants when it is applied on the spot). [`ApprovalError::Store`] with
+    /// [`PendingError::Duplicate`] when the id is taken, or when the store fails. With the `audit`
+    /// feature, a record that cannot be written refuses the step.
     pub fn propose(
         &self,
         review: &Review<'_>,
@@ -720,6 +888,13 @@ impl<'a> Approvals<'a> {
     /// author, lacks the rule's permission, or the invariants now refuse the change; the refusal is
     /// audited. On success the change has been applied through the governance and the request is
     /// `approved`.
+    ///
+    /// # Errors
+    ///
+    /// [`ApprovalError::Refused`] for the reasons above, or when a role change cannot be judged against
+    /// the current subjects (see [`Approvals::with_subjects`]). [`ApprovalError::Expired`] when the
+    /// request is due: it is closed as `expired`. [`ApprovalError::Store`] when the request is unknown
+    /// ([`PendingError::Unknown`]), already decided ([`PendingError::NotPending`]) or the store fails.
     pub fn approve(&self, review: &Review<'_>, approver: &Subject, id: &str) -> Result<Approved, ApprovalError> {
         crate::obs::approval("approve", || self.approve_inner(review, approver, id))
     }
@@ -775,6 +950,11 @@ impl<'a> Approvals<'a> {
 
     /// `approver` refuses request `id`, with a non-empty `reason`. Same checks on the approver as in
     /// [`Approvals::approve`]; nothing is applied.
+    ///
+    /// # Errors
+    ///
+    /// As [`Approvals::approve`], and [`ApprovalError::Refused`] when `reason` is empty or only
+    /// whitespace.
     pub fn reject(
         &self,
         review: &Review<'_>,
@@ -825,6 +1005,11 @@ impl<'a> Approvals<'a> {
     }
 
     /// Closes every pending request due at `now` and returns them, each with its `mutation_expire` record.
+    ///
+    /// # Errors
+    ///
+    /// [`ApprovalError::Store`] when the store fails, and [`ApprovalError::Refused`] when the audit
+    /// record of an expiry cannot be written. Requests closed before the failure stay closed.
     pub fn expire_due(&self, now: u64, meta: &Attributes) -> Result<Vec<PendingRequest>, ApprovalError> {
         crate::obs::approval("expire", || self.expire_due_inner(now, meta))
     }

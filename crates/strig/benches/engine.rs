@@ -2,6 +2,8 @@
 //!
 //! Covers a plain decision, a decision with conditions and relations, listing with a filter,
 //! and governed changes with and without the audit trail. Numbers and method: `docs/benchmarks.md`.
+// `criterion_group!` expands to an undocumented `pub fn benches`; this is a bench target, not API.
+#![allow(missing_docs)]
 
 use std::hint::black_box;
 use std::io;

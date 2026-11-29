@@ -50,6 +50,7 @@ pub enum AuditLevel {
 }
 
 impl AuditLevel {
+    /// Every level, from the least to the most detailed.
     pub const ALL: [AuditLevel; 4] = [
         AuditLevel::Minimal,
         AuditLevel::Standard,
@@ -81,6 +82,8 @@ impl AuditLevel {
         }
     }
 
+    /// Storage estimate for `records` decision records in JSON Lines, under the same assumptions as
+    /// [`AuditLevel::estimate_bytes`].
     pub const fn estimate_decision_bytes(self, records: u64) -> u64 {
         (self.typical_decision_bytes() + 1) * records
     }
@@ -104,15 +107,22 @@ impl fmt::Display for AuditLevel {
     }
 }
 
+/// What an audit record is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum AuditAction {
+    /// A grant was added.
     GrantAdd,
+    /// A grant was removed.
     GrantRemove,
+    /// A ReBAC tuple was written.
     TupleAdd,
+    /// A ReBAC tuple was deleted.
     TupleRemove,
+    /// A role was assigned to a subject.
     RoleAssign,
+    /// A role was taken from a subject.
     RoleRevoke,
     /// An access decision (`Engine::decide`), not a change.
     Decision,
@@ -142,13 +152,18 @@ pub enum AuditAction {
     RecertClose,
 }
 
+/// How the audited operation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum AuditOutcome {
+    /// The change was accepted and applied.
     Applied,
+    /// The change was refused; `violations` on the record say why.
     Rejected,
+    /// The decision was an allow.
     Allowed,
+    /// The decision was a deny.
     Denied,
     /// A proposal waits for an approver (`mutation_propose` only).
     Pending,
@@ -158,10 +173,13 @@ pub enum AuditOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionSummary {
+    /// Permission key that was asked.
     pub permission: String,
     /// Resource path as text (`document:d1/project:p1`).
     pub resource: String,
+    /// Why the engine decided so, as in [`Decision::reason`].
     pub reason: Reason,
+    /// Ids of the grants that matched, as in [`Decision::matched`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matched: Vec<String>,
     /// From `detailed` upward.
@@ -174,13 +192,16 @@ pub struct DecisionSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct PolicyRef {
+    /// Canonical hash of the loaded policy, when the engine stamped one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
+    /// Version label the application gave the policy, when it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }
 
 impl PolicyRef {
+    /// A reference from the policy hash and the application's version label.
     pub fn new(hash: Option<String>, version: Option<String>) -> Self {
         Self { hash, version }
     }
@@ -199,12 +220,19 @@ fn path_text(resource: &Resource) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GrantSummary {
+    /// Permission key of the grant.
     pub permission: String,
+    /// Who the grant is for.
     pub subject: SubjectMatcher,
+    /// What the grant applies to.
     pub target: TargetSelector,
+    /// Whether the grant allows or denies.
     pub effect: Effect,
+    /// Anchor the grant is restricted to, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Anchor>,
+    /// Whether the grant has a condition. The condition itself is kept in [`AuditRecord::full_grant`],
+    /// from `detailed` upward.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conditional: bool,
 }
@@ -228,7 +256,9 @@ impl From<&Grant> for GrantSummary {
 pub struct RoleChange {
     /// Subject id, or `<kind>:<anonymous>` when it has no id.
     pub subject: String,
+    /// Role key.
     pub role: String,
+    /// Anchor the assignment is restricted to, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Anchor>,
 }
@@ -250,12 +280,15 @@ impl RoleChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct PendingRef {
+    /// Id of the pending request.
     pub id: String,
     /// Actor id of whoever proposed the change, or its kind when anonymous.
     pub author: String,
+    /// Kind of change that was proposed.
     pub kind: crate::governance::MutationKind,
     /// Grant id, or `role@subject` (`role#scope@subject` with a scope) for a role change.
     pub target: String,
+    /// Instant from which nobody can decide the request any more, in milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
     /// Why an approver refused the request.
@@ -267,6 +300,7 @@ pub struct PendingRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RecertRef {
+    /// Id of the campaign.
     pub campaign: String,
     /// The item a decision is about; absent on the opening and closing of a campaign.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -288,17 +322,22 @@ pub struct RecertRef {
 pub struct AuditRecord {
     /// Milliseconds since the Unix epoch.
     pub at: u64,
+    /// Level the record was written at; it decides which of the optional fields below are filled.
     pub level: AuditLevel,
     /// Actor id, or its kind when anonymous.
     pub actor: String,
+    /// What the record is about.
     pub action: AuditAction,
     /// Grant id, the tuple's `object#relation@subject`, or `role@subject` for a role change,
     /// with the scope after the role when there is one (`role#scope@subject`).
     pub object: String,
+    /// How the operation ended.
     pub outcome: AuditOutcome,
 
+    /// Summary of the grant, from `standard` upward, on a grant change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<GrantSummary>,
+    /// The role assignment, from `standard` upward, on a role change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<RoleChange>,
     /// Names of the invariants (standard) or `name: message` (detailed and above).
@@ -309,6 +348,7 @@ pub struct AuditRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<Suggestion>,
 
+    /// Summary of the decision, from `standard` upward, on a decision record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<DecisionSummary>,
     /// The request of an approval-flow record, from `standard` upward.
@@ -323,6 +363,7 @@ pub struct AuditRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<PolicyRef>,
 
+    /// The whole grant, condition included, from `detailed` upward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_grant: Option<Grant>,
     /// Full resource of a decision, from `detailed` upward. With `actor_detail`, it is enough to
@@ -332,10 +373,13 @@ pub struct AuditRecord {
     /// Full trace of the decision, at `forensic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explanation: Option<Box<Explanation>>,
+    /// The ReBAC tuple, from `detailed` upward, on a tuple change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuple: Option<Tuple>,
+    /// The whole actor (roles, attributes), from `detailed` upward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_detail: Option<Subject>,
+    /// Metadata the application passed with the call (ip, request id, reason), from `detailed` upward.
     #[serde(default, skip_serializing_if = "Attributes::is_empty")]
     pub meta: Attributes,
     /// What the change does to access (counts and a few examples), from `detailed` upward, on a change
@@ -351,19 +395,26 @@ pub struct AuditRecord {
     /// change, the digest of the subject's roles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_digest: Option<String>,
+    /// `hash` of the record before this one, in hex; absent on the first record of a chain. Set at
+    /// `forensic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prev_hash: Option<String>,
+    /// SHA-256 of this record, in hex, computed as [`record_hash`] does. Set at `forensic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
 }
 
+/// Why a record could not be written or hashed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuditError {
+    /// The sink or the redactor failed; the text says why.
     #[error("audit write failure: {0}")]
     Sink(String),
+    /// The sink hit an IO error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// The record could not be serialized.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -371,6 +422,12 @@ pub enum AuditError {
 /// Destination of the records. An implementation that cannot write returns an error, and
 /// governance refuses the change: no record, no change.
 pub trait AuditSink: Send + Sync {
+    /// Writes `record` to the destination.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`AuditError`] when the record could not be stored. The [`Auditor`] then refuses the
+    /// change or queues the record, according to its [`FailMode`].
     fn write(&self, record: &AuditRecord) -> Result<(), AuditError>;
 }
 
@@ -419,6 +476,7 @@ pub enum AuditStatus {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct DroppedRecord {
+    /// The record that was not kept.
     pub record: AuditRecord,
 }
 
@@ -433,29 +491,36 @@ pub struct RetryPolicy {
     pub capacity: usize,
     /// Wait after the first failure, doubled on each consecutive failure up to `max_delay_ms`.
     pub base_delay_ms: u64,
+    /// Upper bound of that wait, in milliseconds.
     pub max_delay_ms: u64,
+    /// Called, outside any lock, for each record dropped because the queue was full. `None` drops
+    /// silently (the count is still in [`AuditStats::dropped`]).
     pub on_drop: Option<DropHook>,
 }
 
 impl RetryPolicy {
+    /// Sets how many records the queue keeps waiting (default 1024).
     #[must_use]
     pub fn with_capacity(mut self, capacity: usize) -> Self {
         self.capacity = capacity;
         self
     }
 
+    /// Sets the wait after the first failure, in milliseconds (default 100).
     #[must_use]
     pub fn with_base_delay_ms(mut self, base_delay_ms: u64) -> Self {
         self.base_delay_ms = base_delay_ms;
         self
     }
 
+    /// Sets the upper bound of the wait, in milliseconds (default 30 000).
     #[must_use]
     pub fn with_max_delay_ms(mut self, max_delay_ms: u64) -> Self {
         self.max_delay_ms = max_delay_ms;
         self
     }
 
+    /// Sets the hook called for each dropped record.
     #[must_use]
     pub fn with_on_drop(mut self, on_drop: DropHook) -> Self {
         self.on_drop = Some(on_drop);
@@ -528,6 +593,7 @@ impl fmt::Debug for PendingQueue {
 }
 
 impl PendingQueue {
+    /// An empty queue with the limits of `policy`.
     pub fn new(policy: RetryPolicy) -> Self {
         Self {
             policy,
@@ -535,6 +601,7 @@ impl PendingQueue {
         }
     }
 
+    /// The counters now, with `pending` and `next_retry_at` read from the queue's current content.
     pub fn stats(&self) -> AuditStats {
         let state = lock(&self.state);
         let mut stats = state.stats;
@@ -674,7 +741,9 @@ impl PendingQueue {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Emitted {
+    /// The record as it was hashed and handed to the sink, after redaction.
     pub record: AuditRecord,
+    /// Whether the record was written, queued or dropped.
     pub status: AuditStatus,
 }
 
@@ -826,14 +895,17 @@ pub struct MemoryAuditLog {
 }
 
 impl MemoryAuditLog {
+    /// An empty log.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// A copy of the records written so far, oldest first.
     pub fn records(&self) -> Vec<AuditRecord> {
         lock(&self.records).clone()
     }
 
+    /// Takes the records written so far and leaves the log empty.
     pub fn drain(&self) -> Vec<AuditRecord> {
         std::mem::take(&mut *lock(&self.records))
     }
@@ -852,10 +924,12 @@ pub struct JsonLinesAudit<W> {
 }
 
 impl<W: Write + Send> JsonLinesAudit<W> {
+    /// A sink that writes each record to `out` as one line and flushes after every record.
     pub fn new(out: W) -> Self {
         Self { out: Mutex::new(out) }
     }
 
+    /// Gives the writer back, for example to read what an in-memory buffer holds.
     pub fn into_inner(self) -> W {
         self.out.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -872,6 +946,7 @@ impl<W: Write + Send> AuditSink for JsonLinesAudit<W> {
     }
 }
 
+/// Source of the current time, in milliseconds since the Unix epoch, for [`Auditor::with_clock`].
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -889,6 +964,47 @@ fn system_clock() -> u64 {
 }
 
 /// Builds the records at the configured level and hands them to the sink.
+///
+/// A record is refused, and the change it describes with it, when the sink fails in the default
+/// [`FailMode::Closed`]; see [`FailMode::Open`] for the queueing alternative.
+///
+/// # Examples
+///
+/// Record a decision at the `forensic` level and verify the hash chain:
+///
+/// ```
+/// use std::sync::Arc;
+/// use strig::audit::{AuditLevel, Auditor, MemoryAuditLog, verify_chain};
+/// use strig::*;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder()
+///     .target_kinds(["project"])
+///     .broad_target("org")
+///     .permission(PermissionDef::new("project.view").targets(["project"]))
+///     .build()?;
+/// let engine = Engine::builder(catalog).build()?;
+/// let grants = vec![Grant::allow(
+///     "g1",
+///     SubjectMatcher::role("member"),
+///     "project.view",
+///     TargetSelector::kind("project"),
+/// )];
+/// let ana = Subject::user("ana").with_role("member");
+/// let project = Resource::new("project", "p1").within("org", "acme");
+///
+/// let log = Arc::new(MemoryAuditLog::new());
+/// let auditor = Auditor::new(AuditLevel::Forensic, log.clone());
+/// let ctx = Context::new(&grants);
+/// let request = Request::new(&ana, "project.view", &project);
+///
+/// let (decision, record) = auditor.decide(&engine, &ctx, &request, &Attributes::new());
+/// assert!(decision.is_allowed());
+/// record?; // a refused record comes back as an error
+/// verify_chain(&log.records())?;
+/// # Ok(())
+/// # }
+/// ```
 pub struct Auditor {
     level: AuditLevel,
     sink: Arc<dyn AuditSink>,
@@ -910,6 +1026,11 @@ impl fmt::Debug for Auditor {
 }
 
 impl Auditor {
+    /// An auditor that writes records at `level` to `sink`.
+    ///
+    /// It starts with the system clock, [`FailMode::Closed`] and a retry queue with the default limits of
+    /// [`RetryPolicy`]. `wasm32-unknown-unknown` has no system clock: the default clock reads 0 there, so call
+    /// [`Auditor::with_clock`].
     pub fn new(level: AuditLevel, sink: Arc<dyn AuditSink>) -> Self {
         Self {
             level,
@@ -957,15 +1078,18 @@ impl Auditor {
         self
     }
 
+    /// Calls `observer` with every record the auditor accepts, written or queued, and where it ended up.
     pub fn observe(mut self, observer: impl Fn(&AuditRecord, AuditStatus) + Send + Sync + 'static) -> Self {
         self.observer = Some(Arc::new(observer));
         self
     }
 
+    /// The retry queue, to inspect or to share with another auditor through [`Auditor::with_queue`].
     pub fn queue(&self) -> &Arc<PendingQueue> {
         &self.queue
     }
 
+    /// Counters of the retry queue.
     pub fn stats(&self) -> AuditStats {
         self.queue.stats()
     }
@@ -981,6 +1105,8 @@ impl Auditor {
         lock(&self.last_hash).clone()
     }
 
+    /// Sets the clock that stamps `at` on each record and paces the retry backoff, in milliseconds since
+    /// the Unix epoch. Required on `wasm32-unknown-unknown`.
     pub fn with_clock(mut self, clock: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);
         self
@@ -992,6 +1118,7 @@ impl Auditor {
         self
     }
 
+    /// The level records are written at.
     pub fn level(&self) -> AuditLevel {
         self.level
     }
@@ -1072,6 +1199,13 @@ impl Auditor {
     }
 
     /// Records a decision that was already made. At `forensic`, prefer [`Auditor::explained`].
+    ///
+    /// # Errors
+    ///
+    /// Fails with an [`AuditError`] when the record is refused: the redactor failed, the sink failed in
+    /// [`FailMode::Closed`] (or earlier records are still waiting in that mode), or, at the `forensic`
+    /// level, the record could not be serialized to be hashed. In [`FailMode::Open`] a sink failure is
+    /// not an error: the record is queued and its [`AuditStatus`] is `Pending` or `Dropped`.
     pub fn decision(
         &self,
         request: &Request<'_>,
@@ -1084,6 +1218,13 @@ impl Auditor {
     }
 
     /// Records a decision with the full trace.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an [`AuditError`] when the record is refused: the redactor failed, the sink failed in
+    /// [`FailMode::Closed`] (or earlier records are still waiting in that mode), or, at the `forensic`
+    /// level, the record could not be serialized to be hashed. In [`FailMode::Open`] a sink failure is
+    /// not an error: the record is queued and its [`AuditStatus`] is `Pending` or `Dropped`.
     pub fn explained(&self, explanation: &Explanation, meta: &Attributes) -> Result<AuditRecord, AuditError> {
         let mut record = self.decision_record(
             &explanation.subject,
@@ -1150,6 +1291,13 @@ impl Auditor {
 
     /// Records a change decided by governance. A role change is emitted as
     /// `role_assign`/`role_revoke`, like [`Auditor::role_change`], with the violations.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an [`AuditError`] when the record is refused: the redactor failed, the sink failed in
+    /// [`FailMode::Closed`] (or earlier records are still waiting in that mode), or, at the `forensic`
+    /// level, the record could not be serialized to be hashed. In [`FailMode::Open`] a sink failure is
+    /// not an error: the record is queued and its [`AuditStatus`] is `Pending` or `Dropped`.
     pub fn grant_mutation(
         &self,
         actor: &Subject,
@@ -1164,6 +1312,13 @@ impl Auditor {
 
     /// Like [`Auditor::grant_mutation`], with the [`FailMode`] for this call (over the one of the
     /// permission and the auditor's default) and where the record ended up.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an [`AuditError`] when the record is refused: the redactor failed, the sink failed in
+    /// [`FailMode::Closed`] (or earlier records are still waiting in that mode), or, at the `forensic`
+    /// level, the record could not be serialized to be hashed. In [`FailMode::Open`] a sink failure is
+    /// not an error: the record is queued and its [`AuditStatus`] is `Pending` or `Dropped`.
     pub fn grant_mutation_with(
         &self,
         actor: &Subject,
@@ -1178,6 +1333,13 @@ impl Auditor {
 
     /// Like [`Auditor::grant_mutation_with`], with the [`Impact`] of the change: from `detailed` upward the
     /// record keeps its summary.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an [`AuditError`] when the record is refused: the redactor failed, the sink failed in
+    /// [`FailMode::Closed`] (or earlier records are still waiting in that mode), or, at the `forensic`
+    /// level, the record could not be serialized to be hashed. In [`FailMode::Open`] a sink failure is
+    /// not an error: the record is queued and its [`AuditStatus`] is `Pending` or `Dropped`.
     #[allow(clippy::too_many_arguments)]
     pub fn grant_mutation_impact(
         &self,
@@ -1294,6 +1456,13 @@ impl Auditor {
     }
 
     /// Records the writing or removal of a ReBAC tuple.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an [`AuditError`] when the record is refused: the redactor failed, the sink failed in
+    /// [`FailMode::Closed`] (or earlier records are still waiting in that mode), or, at the `forensic`
+    /// level, the record could not be serialized to be hashed. In [`FailMode::Open`] a sink failure is
+    /// not an error: the record is queued and its [`AuditStatus`] is `Pending` or `Dropped`.
     pub fn tuple_change(
         &self,
         actor: &Subject,
@@ -1318,6 +1487,13 @@ impl Auditor {
     /// Records a change of exclusive ownership of `resource` at `at` (milliseconds since the Unix
     /// epoch, supplied by the caller instead of the auditor's clock). `meta` is kept from
     /// `detailed` upward, like the other records.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an [`AuditError`] when the record is refused: the redactor failed, the sink failed in
+    /// [`FailMode::Closed`] (or earlier records are still waiting in that mode), or, at the `forensic`
+    /// level, the record could not be serialized to be hashed. In [`FailMode::Open`] a sink failure is
+    /// not an error: the record is queued and its [`AuditStatus`] is `Pending` or `Dropped`.
     pub fn exclusive(
         &self,
         actor: &Subject,
@@ -1334,6 +1510,13 @@ impl Auditor {
     }
 
     /// Records the assignment or revocation of a role.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an [`AuditError`] when the record is refused: the redactor failed, the sink failed in
+    /// [`FailMode::Closed`] (or earlier records are still waiting in that mode), or, at the `forensic`
+    /// level, the record could not be serialized to be hashed. In [`FailMode::Open`] a sink failure is
+    /// not an error: the record is queued and its [`AuditStatus`] is `Pending` or `Dropped`.
     pub fn role_change(
         &self,
         actor: &Subject,
@@ -1472,34 +1655,63 @@ fn role_set_digest(roles: &[RoleAssignment]) -> String {
 }
 
 /// Hash of a record: SHA-256 of the JSON with `hash` empty and `prev_hash` filled in.
+///
+/// # Errors
+///
+/// Fails with [`AuditError::Json`] if the record cannot be serialized.
 pub fn record_hash(record: &AuditRecord) -> Result<String, AuditError> {
     let mut unsigned = record.clone();
     unsigned.hash = None;
     Ok(hex(&Sha256::digest(serde_json::to_vec(&unsigned)?)))
 }
 
+/// Why a trail failed verification.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChainError {
+    /// The `hash` of a record does not match its content: it was edited.
     #[error("record {index}: hash does not match")]
-    Tampered { index: usize },
+    Tampered {
+        /// Position of the record in the sequence, from 0.
+        index: usize,
+    },
+    /// `prev_hash` is not the `hash` of the record before it: one was removed, added or reordered.
     #[error("record {index}: broken link to the previous one")]
-    Broken { index: usize },
+    Broken {
+        /// Position of the record in the sequence, from 0.
+        index: usize,
+    },
+    /// The record has no `hash`: it was not written at the `forensic` level.
     #[error("record {index}: no hash, not forensic level")]
-    Unchained { index: usize },
+    Unchained {
+        /// Position of the record in the sequence, from 0.
+        index: usize,
+    },
+    /// The first record does not continue the start anchor that was given.
     #[error("the chain does not start at the known anchor")]
     AnchorMismatch,
+    /// The last record is not the published head: records may have been cut off the end.
     #[error("the chain does not end at the published anchor")]
     HeadMismatch,
+    /// The first record continues another one and no start anchor was given.
     #[error("the first record continues another: the chain does not open here, give the start anchor")]
     NotGenesis,
+    /// The line is not the canonical serialization of its record, so the hash does not cover all it says.
     #[error("record {index}: the line is not the canonical form of the record")]
-    NonCanonical { index: usize },
+    NonCanonical {
+        /// Position of the record among the non-blank lines, from 0.
+        index: usize,
+    },
 }
 
 /// Checks a trail kept as JSON Lines text: every line must be the canonical serialization of its
 /// record, as [`JsonLinesAudit`] writes it, and the records must form a chain from genesis. A
 /// reader that works on the raw line (another language, `jq`) then sees what the hash covers.
+///
+/// # Errors
+///
+/// Returns the first [`ChainError`] found: [`ChainError::NonCanonical`] for a line that is not the canonical form of a record
+/// (or not a record at all), then whatever [`verify_chain`] returns.
 pub fn verify_json_lines(text: &str) -> Result<(), ChainError> {
     let mut records = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
@@ -1516,6 +1728,12 @@ pub fn verify_json_lines(text: &str) -> Result<(), ChainError> {
 /// Checks a sequence of forensic records, in the order they were written. The first record must
 /// open the chain (no `prev_hash`); a sequence that starts further in is [`ChainError::NotGenesis`]
 /// unless it is checked against its start anchor with [`verify_chain_anchored`].
+///
+/// # Errors
+///
+/// Returns the first [`ChainError`] found: [`ChainError::Unchained`] for a record with no hash, [`ChainError::Broken`] for a
+/// broken link, [`ChainError::Tampered`] for an edited record, and [`ChainError::NotGenesis`] when the
+/// sequence does not start at the beginning of the chain.
 pub fn verify_chain(records: &[AuditRecord]) -> Result<(), ChainError> {
     verify_links(records)?;
     if records.first().is_some_and(|first| first.prev_hash.is_some()) {
@@ -1552,6 +1770,12 @@ pub fn chain_head(records: &[AuditRecord]) -> Option<&str> {
 /// must continue (the head of the part of the chain before `records`; `None` if `records` begins
 /// the chain), and `head` is the published head the last record must carry. The second anchor is
 /// what catches records cut off the end, which no internal check can see.
+///
+/// # Errors
+///
+/// Returns the first [`ChainError`] found: the link, hash and record errors of [`verify_chain`], [`ChainError::AnchorMismatch`]
+/// when the first record does not continue `start`, and [`ChainError::HeadMismatch`] when the last one
+/// is not `head`.
 pub fn verify_chain_anchored(
     records: &[AuditRecord],
     start: Option<&str>,
@@ -1574,6 +1798,10 @@ pub fn verify_chain_anchored(
 /// The reference record used in the storage estimates: the most common grant change (role with a
 /// scope and a short condition), made by an actor with two roles and three request metadata
 /// entries.
+///
+/// # Panics
+///
+/// Panics if the built-in fixture cannot be recorded, which would be a bug in this crate.
 pub fn reference_record(level: AuditLevel) -> AuditRecord {
     use crate::condition::{Condition, Operand};
 
@@ -1609,6 +1837,10 @@ pub fn reference_record(level: AuditLevel) -> AuditRecord {
 /// The reference decision record: a subject with two roles, a resource with three steps, three
 /// grants in the source (one with a two-clause condition, one for another permission, one out of
 /// scope) and three metadata entries.
+///
+/// # Panics
+///
+/// Panics if the built-in fixture cannot be built or recorded, which would be a bug in this crate.
 pub fn reference_decision_record(level: AuditLevel) -> AuditRecord {
     use crate::catalog::{Catalog, PermissionDef};
     use crate::condition::{Condition, Operand};

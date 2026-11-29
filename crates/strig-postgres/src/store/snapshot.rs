@@ -99,6 +99,7 @@ impl PgStore {
         })
     }
 
+    /// The table names the store reads, and writes through.
     pub fn tables(&self) -> &PgTables {
         &self.tables
     }

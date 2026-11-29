@@ -1,3 +1,11 @@
+//! Grants: who ([`SubjectMatcher`]) may or may not ([`Effect`]) use which permission, on what
+//! ([`TargetSelector`]).
+//!
+//! Build a [`Grant`] with [`Grant::allow`] or [`Grant::deny`] and refine it with
+//! [`Grant::scoped`], [`Grant::when`] and the validity and field methods. Grants reach the engine
+//! through a [`GrantSource`] (a `Vec<Grant>` is one); [`GrantIndex`] adds the reverse lookups that
+//! listings and `who_can` use.
+
 use serde::{Deserialize, Serialize};
 
 use crate::condition::Condition;
@@ -5,10 +13,15 @@ use crate::resource::{Anchor, GLOBAL, Resource};
 use crate::subject::Subject;
 use crate::validity::{Validity, ValidityError};
 
+/// What a grant or a decision says: let through, or refuse.
+///
+/// Serialized as `"allow"` and `"deny"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
+    /// Access is given.
     Allow,
+    /// Access is refused. Under the default strategy it beats any `Allow`.
     Deny,
 }
 
@@ -17,30 +30,48 @@ pub enum Effect {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SubjectMatcher {
     /// A subject by id.
-    User { id: String },
+    User {
+        /// Id of the subject ([`Subject::id`](crate::Subject::id)).
+        id: String,
+    },
     /// Whoever has the role, directly or inherited through the [`crate::RoleGraph`].
-    Role { id: String },
+    Role {
+        /// Name of the role.
+        id: String,
+    },
     /// Whoever carries the principal (`authenticated`, `anonymous` or a custom one).
-    Principal { name: String },
+    Principal {
+        /// Name of the principal.
+        name: String,
+    },
     /// Whoever has the ReBAC relation on the step matched by the grant's target.
-    Relation { relation: String },
+    Relation {
+        /// Name of the relation, as declared in the [`RelationSchema`](crate::RelationSchema).
+        relation: String,
+    },
     /// Any subject.
     Any,
 }
 
 impl SubjectMatcher {
+    /// Matches the subject whose id is `id`.
     pub fn user(id: impl Into<String>) -> Self {
         Self::User { id: id.into() }
     }
 
+    /// Matches whoever has the role `id`, directly or inherited.
     pub fn role(id: impl Into<String>) -> Self {
         Self::Role { id: id.into() }
     }
 
+    /// Matches whoever carries the principal `name`, such as [`AUTHENTICATED`](crate::AUTHENTICATED).
     pub fn principal(name: impl Into<String>) -> Self {
         Self::Principal { name: name.into() }
     }
 
+    /// Matches whoever has `relation` on the object the grant's target step names. It needs a
+    /// [`RelationSchema`](crate::RelationSchema) in the engine and tuples in the
+    /// [`Context`](crate::Context).
     pub fn relation(relation: impl Into<String>) -> Self {
         Self::Relation {
             relation: relation.into(),
@@ -52,16 +83,22 @@ impl SubjectMatcher {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TargetSelector {
+    /// Kind of the step the grant is anchored at. It must be a target kind of the catalog (or
+    /// [`GLOBAL`]).
     pub kind: String,
+    /// Instance the grant is limited to. `None` matches every instance of the kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
 
 impl TargetSelector {
+    /// Anchors the grant at the implicit `global` step, which every resource has. The weakest anchor
+    /// for [`MostSpecific`](crate::MostSpecific): any more specific grant outranks it.
     pub fn global() -> Self {
         Self::kind(GLOBAL)
     }
 
+    /// Matches any instance of `kind` on the resource's path.
     pub fn kind(kind: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
@@ -69,6 +106,7 @@ impl TargetSelector {
         }
     }
 
+    /// Matches only the instance `kind:id`.
     pub fn exact(kind: impl Into<String>, id: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
@@ -76,6 +114,8 @@ impl TargetSelector {
         }
     }
 
+    /// Whether `anchor` is a step this selector names: same kind, and the same id when the selector
+    /// has one.
     pub fn matches(&self, anchor: &Anchor) -> bool {
         self.kind == anchor.kind && (self.id.is_none() || self.id == anchor.id)
     }
@@ -91,14 +131,48 @@ impl From<&Anchor> for TargetSelector {
 }
 
 /// Grant or denial of a catalog permission.
+///
+/// A grant says who ([`SubjectMatcher`]), which permission, on what ([`TargetSelector`]) and with
+/// which [`Effect`]. The engine collects the grants that apply to a request and a
+/// [`Strategy`](crate::Strategy) picks the deciding one. Optional refinements narrow where and when
+/// it applies: [`scoped`](Grant::scoped), [`when`](Grant::when), a validity window and
+/// [`fields`](Grant::fields).
+///
+/// Check a grant with [`Engine::validate_grant`](crate::Engine::validate_grant) before storing it.
+///
+/// # Examples
+///
+/// ```
+/// use strig::{Anchor, Condition, Effect, Grant, Operand, SubjectMatcher, TargetSelector};
+///
+/// // Editors of the acme organization may edit any project, during working hours only.
+/// let grant = Grant::allow("acme-editors", SubjectMatcher::role("editor"), "project.edit", TargetSelector::kind("project"))
+///     .scoped(Anchor::new("org", "acme"))
+///     .when(Condition::eq(Operand::attr("env.shift"), Operand::lit("day")));
+///
+/// assert_eq!(grant.effect, Effect::Allow);
+/// assert!(grant.scope.is_some() && grant.condition.is_some());
+///
+/// // A grant serializes to JSON for storage or transport.
+/// let json = serde_json::to_value(&grant).unwrap();
+/// assert_eq!(json["permission"], "project.edit");
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Grant {
+    /// Identifier, unique among the application's grants and not empty. It appears in
+    /// [`Decision::matched`](crate::Decision::matched) and in [`Reason::Grant`](crate::Reason::Grant).
     pub id: String,
+    /// Whom the grant applies to.
     pub subject: SubjectMatcher,
+    /// Catalog key the grant names, such as `project.edit`. It also applies to the permissions the
+    /// catalog declares as implied by this one.
     pub permission: String,
+    /// The step of the resource path the grant is anchored at. Its position in the path is the
+    /// `rank` used by [`MostSpecific`](crate::MostSpecific).
     pub target: TargetSelector,
+    /// Whether the grant allows or denies.
     pub effect: Effect,
     /// Restricts the grant to resources whose path goes through this step (the owning team, for
     /// example).
@@ -121,6 +195,9 @@ pub struct Grant {
 }
 
 impl Grant {
+    /// Builds a grant with the given effect and no scope, condition, window or fields.
+    ///
+    /// [`Grant::allow`] and [`Grant::deny`] are shorthands for the two common cases.
     pub fn new(
         id: impl Into<String>,
         effect: Effect,
@@ -142,6 +219,7 @@ impl Grant {
         }
     }
 
+    /// Builds an [`Effect::Allow`] grant.
     pub fn allow(
         id: impl Into<String>,
         subject: SubjectMatcher,
@@ -151,6 +229,8 @@ impl Grant {
         Self::new(id, Effect::Allow, subject, permission, target)
     }
 
+    /// Builds an [`Effect::Deny`] grant. Under the default strategy it wins over any applicable
+    /// `allow`.
     pub fn deny(
         id: impl Into<String>,
         subject: SubjectMatcher,
@@ -181,11 +261,16 @@ impl Grant {
         self.fields.is_empty() || self.fields.iter().any(|f| f == field)
     }
 
+    /// Restricts the grant to resources whose path goes through `scope`. A resource outside it is
+    /// out of reach of the grant, whatever its target.
     pub fn scoped(mut self, scope: Anchor) -> Self {
         self.scope = Some(scope);
         self
     }
 
+    /// Makes the grant apply only when `condition` holds. A condition that cannot be evaluated (a
+    /// missing attribute, for example) never opens access: an `allow` is dropped and a `deny` still
+    /// applies.
     pub fn when(mut self, condition: Condition) -> Self {
         self.condition = Some(condition);
         self
@@ -238,6 +323,8 @@ impl Grant {
 /// subject and condition); delivering fewer changes the decision. A database-backed source uses
 /// `subject` and `resource` to build the query.
 pub trait GrantSource {
+    /// Calls `visitor` with each grant that may apply to `subject` on `resource`, in a stable order
+    /// (see [`FirstApplicable`](crate::FirstApplicable)).
     fn visit(&self, subject: &Subject, resource: &Resource, visitor: &mut dyn FnMut(&Grant));
 }
 

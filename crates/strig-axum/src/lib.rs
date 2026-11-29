@@ -1,9 +1,17 @@
 //! Axum SSE and WebSocket routes on top of [`strig_sync::Session`].
 //!
 //! Authentication stays with the application: your handler identifies the subject and calls
-//! [`Realtime::sse`] or [`Realtime::websocket`].
+//! [`Realtime::sse`] or [`Realtime::websocket`]. The subject is trusted as given, and so are the
+//! scopes unless you set a filter with [`SessionOptions::with_scope_filter`].
 //!
-//! See the [repository README](https://github.com/The-Hades-Organization/Strig) for the full guide.
+//! - [`Realtime`]: holds the [`Hub`], an optional [`CapabilityProvider`] and the [`SessionOptions`];
+//!   put it in your router state.
+//! - The messages on the wire are [`strig_sync::ServerMessage`] and [`strig_sync::ClientMessage`].
+//!
+//! Documentation: <https://strig.vercel.app/docs>. See also the
+//! [repository README](https://github.com/The-Hades-Organization/Strig).
+//!
+//! # Examples
 //!
 //! ```no_run
 //! use axum::{Router, extract::{Query, State, WebSocketUpgrade}, routing::get, response::IntoResponse};
@@ -39,6 +47,9 @@ use strig::{Resource, Revision, Subject};
 use strig_sync::{CapabilityProvider, Hub, ServerMessage, Session, SessionOptions};
 
 /// Hub, capability provider and session options shared by the routes.
+///
+/// Cheap to clone; keep one in the router state. Each [`Realtime::sse`] or [`Realtime::websocket`]
+/// call opens a [`Session`] on the hub.
 #[derive(Clone)]
 pub struct Realtime {
     hub: Hub,
@@ -47,6 +58,9 @@ pub struct Realtime {
 }
 
 impl Realtime {
+    /// Creates the routes' shared state over `hub`, with no provider and default [`SessionOptions`].
+    ///
+    /// Without a provider, clients receive change notices and reload on their own.
     pub fn new(hub: Hub) -> Self {
         Self {
             hub,
@@ -61,11 +75,13 @@ impl Realtime {
         self
     }
 
+    /// Sets the [`SessionOptions`] every session opens with (heartbeat, buffer, scope cap, scope filter).
     pub fn with_options(mut self, options: SessionOptions) -> Self {
         self.options = options;
         self
     }
 
+    /// The hub the sessions listen to; publish changes on it.
     pub fn hub(&self) -> &Hub {
         &self.hub
     }

@@ -18,11 +18,14 @@ use crate::config::TIMEOUT_HEADER;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RawResponse {
+    /// The HTTP status code.
     pub status: u16,
+    /// The response body, unparsed.
     pub body: Vec<u8>,
 }
 
 impl RawResponse {
+    /// An answer with `status` and `body`.
     pub fn new(status: u16, body: Vec<u8>) -> Self {
         Self { status, body }
     }
@@ -32,11 +35,15 @@ impl RawResponse {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TransportError {
+    /// No answer to return: the connection failed, the request could not be built, or the answer
+    /// could not be read in full.
     #[error("could not reach the server")]
     Unreachable(#[source] Box<dyn Error + Send + Sync>),
 }
 
 impl TransportError {
+    /// Wraps the cause as [`TransportError::Unreachable`]. The client logs it and reports
+    /// [`Failure::Unreachable`](super::Failure::Unreachable).
     pub fn unreachable(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
         Self::Unreachable(cause.into())
     }
@@ -60,6 +67,9 @@ pub(crate) fn timeout_header(timeout: Duration) -> String {
 }
 
 /// Plain HTTP/1.1 over TCP, with a cap on the size of the answer it reads.
+///
+/// It does not speak TLS and sends no credentials. Implement [`Transport`] when the server is behind
+/// either.
 pub struct HttpTransport {
     client: HyperClient<HttpConnector, Full<Bytes>>,
     base_url: String,
@@ -83,6 +93,8 @@ impl HttpTransport {
         }
     }
 
+    /// Sets the largest answer the transport reads. An answer over it is a
+    /// [`TransportError::Unreachable`], never a truncated body.
     #[must_use]
     pub fn with_max_response_bytes(mut self, bytes: usize) -> Self {
         self.max_response_bytes = bytes;

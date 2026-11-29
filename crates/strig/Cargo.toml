@@ -143,3 +143,6 @@ required-features = ["timestamp"]
 [[test]]
 name = "current_state"
 required-features = ["audit"]
+
+[lints]
+workspace = true

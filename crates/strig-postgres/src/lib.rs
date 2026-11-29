@@ -1,7 +1,18 @@
-//! Postgres `LISTEN/NOTIFY` transport for the [`strig_sync::Hub`], and Postgres storage for grants,
-//! tuples, roles and pending requests (see [`PgStore`], [`PgPendingStore`] and [`migrate`]).
+//! Postgres for Strig: a `LISTEN/NOTIFY` transport for the [`strig_sync::Hub`], and storage for
+//! grants, tuples, roles and pending requests (see [`PgStore`], [`PgPendingStore`] and [`migrate`]).
 //!
-//! See the [repository README](https://github.com/The-Hades-Organization/Strig) for the full guide.
+//! - [`PgTransport`]: carries [`strig_sync::Change`] notices between instances.
+//! - [`migrate`]: creates and upgrades the schema; safe to run on every boot.
+//! - [`PgTables`]: names the tables and writes to them (`put_grant`, `commit_mutation`, ...).
+//! - [`PgStore`]: an in-memory snapshot of grants and tuples the engine reads, reloaded on change.
+//! - [`window_predicate`] and [`candidate_predicate`]: SQL filters for the validity window of grants.
+//!
+//! Documentation: <https://strig.vercel.app/docs>. See also the
+//! [repository README](https://github.com/The-Hades-Organization/Strig).
+//!
+//! # Examples
+//!
+//! Connect two instances through one channel, and load the grants the engine reads:
 //!
 //! ```no_run
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -12,6 +23,17 @@
 //!     .transport(PgTransport::new("postgres://app@localhost/app", "strig_changes")?)
 //!     .build();
 //! let _relay = hub.spawn_relay();
+//! # Ok(()) }
+//! ```
+//!
+//! ```no_run
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! use strig_postgres::{PgStore, PgTables, connect, migrate};
+//!
+//! let client = connect("postgres://app@localhost/app").await?;
+//! migrate(&client).await?;
+//! let store = PgStore::load(&client, PgTables::default()).await?;
+//! let _grants = store.grants(); // a `strig::GrantSource` for the engine
 //! # Ok(()) }
 //! ```
 //!
@@ -64,6 +86,12 @@ fn connection(error: tokio_postgres::Error) -> TransportError {
 /// Largest payload `pg_notify` accepts with the default Postgres configuration.
 pub const MAX_PAYLOAD: usize = 7999;
 
+/// [`Transport`] over Postgres `LISTEN/NOTIFY`, for [`Hub`](strig_sync::Hub)s on different instances.
+///
+/// All instances use the same channel name. Each [`subscribe`](Transport::subscribe) opens its own
+/// connection and the publisher keeps one, reopened after it closes. Delivery is at most once; the hub
+/// covers a gap with a [`ChangeKind::Resync`](strig_sync::ChangeKind::Resync). A notice is limited to
+/// [`MAX_PAYLOAD`] bytes.
 pub struct PgTransport {
     channel: String,
     connect: Connect,
@@ -71,11 +99,23 @@ pub struct PgTransport {
 }
 
 impl PgTransport {
-    /// Connection without TLS.
+    /// Creates a transport for the database at `url` without TLS, on `channel`.
+    ///
+    /// It does not connect yet: the first publish or subscribe does.
+    ///
+    /// # Errors
+    ///
+    /// [`TransportError::Connection`] when `url` is not a valid connection string.
     pub fn new(url: &str, channel: impl Into<String>) -> Result<Self, TransportError> {
         Self::with_tls(url, channel, NoTls)
     }
 
+    /// Like [`PgTransport::new`], with the TLS connector `tls` (`postgres-native-tls`,
+    /// `tokio-postgres-rustls`).
+    ///
+    /// # Errors
+    ///
+    /// [`TransportError::Connection`] when `url` is not a valid connection string.
     pub fn with_tls<T>(url: &str, channel: impl Into<String>, tls: T) -> Result<Self, TransportError>
     where
         T: MakeTlsConnect<Socket> + Clone + Send + Sync + 'static,
@@ -118,6 +158,7 @@ impl PgTransport {
         })
     }
 
+    /// The channel this transport notifies and listens on.
     pub fn channel(&self) -> &str {
         &self.channel
     }
@@ -129,6 +170,11 @@ impl PgTransport {
 /// Call it inside the transaction that writes the change, so the revision commits with the change and
 /// a rolled-back change leaves only a gap, which revisions allow (they only grow). The scope names the
 /// data the sequence orders, for example one sequence per tenant.
+///
+/// # Errors
+///
+/// [`TransportError::Connection`] when the query fails (a missing sequence included) and
+/// [`TransportError::Decode`] for a negative value.
 pub async fn next_revision<C: GenericClient + Sync>(
     client: &C,
     sequence: &str,
@@ -142,6 +188,10 @@ pub async fn next_revision<C: GenericClient + Sync>(
 }
 
 /// The latest revision `sequence` has handed out for `scope`; revision 0 when it has handed out none.
+///
+/// # Errors
+///
+/// Same as [`next_revision`].
 pub async fn current_revision<C: GenericClient + Sync>(
     client: &C,
     sequence: &str,
@@ -160,6 +210,13 @@ fn revision_from(scope: &str, value: i64) -> Result<Revision, TransportError> {
 }
 
 /// Sends `change` on the channel through the given client or transaction.
+///
+/// Inside a transaction the notice goes out on commit, and not at all on rollback.
+///
+/// # Errors
+///
+/// [`TransportError::Decode`] when the serialized change is over [`MAX_PAYLOAD`] bytes (nothing is
+/// sent), [`TransportError::Connection`] when the query fails.
 pub async fn notify<C: GenericClient + Sync>(client: &C, channel: &str, change: &Change) -> Result<(), TransportError> {
     let payload = change.to_json();
     if payload.len() > MAX_PAYLOAD {

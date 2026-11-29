@@ -1,3 +1,9 @@
+//! The catalog of permissions, target kinds and broad targets.
+//!
+//! Build one with [`Catalog::builder`], then pass it to [`Engine::builder`](crate::engine::Engine::builder).
+//! The catalog is the vocabulary: a grant naming a permission or target kind it does not list is
+//! refused by [`Engine::validate_grant`](crate::engine::Engine::validate_grant).
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
@@ -7,16 +13,37 @@ use crate::attr::{Attributes, Value};
 use crate::graph;
 use crate::resource::GLOBAL;
 
-/// Definition of an atomic permission.
+/// Definition of an atomic permission: its key, the target kinds it applies to and its relations to
+/// other permissions.
+///
+/// Build one with [`PermissionDef::new`] and the chained setters, then hand it to
+/// [`CatalogBuilder::permission`]. The catalog validates it at [`CatalogBuilder::build`].
+///
+/// # Examples
+///
+/// ```
+/// use strig::PermissionDef;
+///
+/// let edit = PermissionDef::new("document.edit")
+///     .targets(["document"])
+///     .implied_by(["document.manage"])
+///     .depends_on(["document.view"])
+///     .label("Edit documents");
+/// assert_eq!(edit.key, "document.edit");
+/// assert_eq!(edit.depends_on, ["document.view"]);
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PermissionDef {
+    /// Dotted key such as `project.edit`: segments of `a-z`, `0-9` and `_`, separated by dots.
     pub key: String,
     /// Target kinds a grant of this permission can anchor to, besides the broad ones.
     pub targets: Vec<String>,
+    /// Default display name for interfaces. The engine does not read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Default description for interfaces. The engine does not read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Display name per locale (`"pt-BR"` -> `"Editar"`); `label` stays the default text.
@@ -58,6 +85,8 @@ pub struct PermissionDef {
 }
 
 impl PermissionDef {
+    /// A permission with `key` and no targets. Add at least one with [`PermissionDef::targets`], or the
+    /// catalog refuses it with [`CatalogError::NoTargets`].
     pub fn new(key: impl Into<String>) -> Self {
         Self {
             key: key.into(),
@@ -76,6 +105,7 @@ impl PermissionDef {
         }
     }
 
+    /// Adds target kinds a grant of this permission can anchor to, besides the broad ones.
     pub fn targets<I, S>(mut self, targets: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -85,26 +115,31 @@ impl PermissionDef {
         self
     }
 
+    /// Sets the default display name.
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
+    /// Sets the display name for `locale` (`"pt-BR"`), replacing an earlier one for that locale.
     pub fn localized_label(mut self, locale: impl Into<String>, label: impl Into<String>) -> Self {
         self.labels.insert(locale.into(), label.into());
         self
     }
 
+    /// Sets the description for `locale`, replacing an earlier one for that locale.
     pub fn localized_description(mut self, locale: impl Into<String>, description: impl Into<String>) -> Self {
         self.descriptions.insert(locale.into(), description.into());
         self
     }
 
+    /// Sets the default description.
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
     }
 
+    /// Adds more general permissions that grant this one. A grant on any of them holds here.
     pub fn implied_by<I, S>(mut self, parents: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -157,13 +192,16 @@ impl PermissionDef {
         self
     }
 
+    /// Sets the application metadata `key`, replacing an earlier value. The engine does not read it.
     pub fn meta(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.meta.insert(key.into(), value.into());
         self
     }
 }
 
-/// A field path: segments `[A-Za-z_][A-Za-z0-9_]*` separated by dots.
+/// Is `field` a valid field path: segments `[A-Za-z_][A-Za-z0-9_]*` separated by dots?
+///
+/// An empty string is not valid.
 pub fn valid_field(field: &str) -> bool {
     !field.is_empty()
         && field.split('.').all(|segment| {
@@ -177,60 +215,152 @@ fn is_false(flag: &bool) -> bool {
     !*flag
 }
 
+/// One problem found while validating a catalog. [`CatalogErrors`] collects all of them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CatalogError {
+    /// A permission key is empty or has a segment outside `[a-z0-9_]`.
     #[error("invalid key '{0}': use dot-separated segments of [a-z0-9_]")]
     InvalidKey(String),
+    /// Two permissions share a key.
     #[error("duplicate key '{0}'")]
     DuplicateKey(String),
+    /// `implied_by` of `key` names a permission that is not in the catalog.
     #[error("'{key}' is implied by nonexistent key '{parent}'")]
-    UnknownParent { key: String, parent: String },
+    UnknownParent {
+        /// The permission that declares `implied_by`.
+        key: String,
+        /// The missing permission.
+        parent: String,
+    },
+    /// `depends_on` of `key` names a permission that is not in the catalog.
     #[error("'{key}' depends on nonexistent key '{prerequisite}'")]
-    UnknownPrerequisite { key: String, prerequisite: String },
+    UnknownPrerequisite {
+        /// The permission that declares `depends_on`.
+        key: String,
+        /// The missing permission.
+        prerequisite: String,
+    },
+    /// `key` accepts a target kind its prerequisite does not, so a grant on that kind could never
+    /// take effect.
     #[error(
         "'{key}' targets kind '{target}', which prerequisite '{prerequisite}' does not accept: it could never be allowed"
     )]
     UnreachablePrerequisite {
+        /// The dependent permission.
         key: String,
+        /// The prerequisite that does not accept `target`.
         prerequisite: String,
+        /// The target kind only `key` accepts.
         target: String,
     },
+    /// `depends_on` links form a cycle; the keys are the path around it.
     #[error("prerequisite cycle: {}", .0.join(" -> "))]
     PrerequisiteCycle(Vec<String>),
+    /// `key` lists a target kind that is neither a target kind nor a broad target of the catalog.
     #[error("'{key}' targets unregistered target kind '{target}'")]
-    UnknownTarget { key: String, target: String },
+    UnknownTarget {
+        /// The permission that lists the target.
+        key: String,
+        /// The unregistered target kind.
+        target: String,
+    },
+    /// A permission lists no target kind at all.
     #[error("'{0}' declares no target")]
     NoTargets(String),
+    /// `implied_by` links form a cycle; the keys are the path around it.
     #[error("implication cycle: {}", .0.join(" -> "))]
     Cycle(Vec<String>),
+    /// A declared field of `key` is not a valid field path; see [`valid_field`].
     #[error("'{key}' declares invalid field '{field}': use dot-separated segments of [A-Za-z_][A-Za-z0-9_]*")]
-    InvalidField { key: String, field: String },
+    InvalidField {
+        /// The permission that declares the field.
+        key: String,
+        /// The offending field.
+        field: String,
+    },
+    /// `key` declares the same field twice.
     #[error("'{key}' declares field '{field}' more than once")]
-    DuplicateField { key: String, field: String },
+    DuplicateField {
+        /// The permission that declares the field.
+        key: String,
+        /// The repeated field.
+        field: String,
+    },
+    /// A [`CatalogRule`] rejected the permission `key`.
     #[error("'{key}' breaks rule {rule}: {message}")]
-    Rule { rule: String, key: String, message: String },
+    Rule {
+        /// [`CatalogRule::name`] of the rule that failed.
+        rule: String,
+        /// The rejected permission.
+        key: String,
+        /// The message the rule returned.
+        message: String,
+    },
+    /// The name of a [`MutualExclusion`] or [`ActionConflict`] is empty or has a character outside
+    /// `[a-z0-9_.-]`.
     #[error("invalid set name '{0}': use [a-z0-9_.-]")]
     InvalidSetName(String),
+    /// Two [`MutualExclusion`] or [`ActionConflict`] declarations share a name.
     #[error("set '{0}' declared more than once")]
     DuplicateSet(String),
+    /// A [`MutualExclusion`] has fewer than two distinct members.
     #[error("set '{0}' needs at least two distinct members")]
     SetTooSmall(String),
+    /// A [`MutualExclusion`] lists the same member twice.
     #[error("set '{set}' repeats member '{member}'")]
-    DuplicateSetMember { set: String, member: String },
+    DuplicateSetMember {
+        /// Name of the set.
+        set: String,
+        /// The repeated member.
+        member: String,
+    },
+    /// A [`MutualExclusion`] of permissions names one that is not in the catalog.
     #[error("set '{set}' names nonexistent permission '{member}'")]
-    UnknownSetMember { set: String, member: String },
+    UnknownSetMember {
+        /// Name of the set.
+        set: String,
+        /// The missing permission.
+        member: String,
+    },
+    /// The `anchor` of a [`MutualExclusion`] is not a target kind of the catalog.
     #[error("set '{set}' uses scope '{anchor}', which is not a target kind of the catalog")]
-    UnknownSetAnchor { set: String, anchor: String },
+    UnknownSetAnchor {
+        /// Name of the set.
+        set: String,
+        /// The unknown anchor kind.
+        anchor: String,
+    },
+    /// An [`ActionConflict`] has an empty `first` or `then` list.
     #[error("rule '{rule}' declares no permissions in '{side}'")]
-    EmptyConflictSide { rule: String, side: String },
+    EmptyConflictSide {
+        /// Name of the conflict.
+        rule: String,
+        /// `"first"` or `"then"`.
+        side: String,
+    },
+    /// An [`ActionConflict`] names a permission that is not in the catalog.
     #[error("rule '{rule}' names nonexistent permission '{permission}'")]
-    UnknownConflictPermission { rule: String, permission: String },
+    UnknownConflictPermission {
+        /// Name of the conflict.
+        rule: String,
+        /// The missing permission.
+        permission: String,
+    },
+    /// The `history` attribute of an [`ActionConflict`] is not a valid field path.
     #[error("rule '{rule}' uses invalid history attribute '{attr}'")]
-    InvalidHistoryAttr { rule: String, attr: String },
+    InvalidHistoryAttr {
+        /// Name of the conflict.
+        rule: String,
+        /// The invalid attribute name.
+        attr: String,
+    },
 }
 
 /// All the errors of a catalog, at once.
+///
+/// [`CatalogBuilder::build`] reports every problem it finds in one pass, except that a cycle in
+/// `implied_by` or `depends_on` is only looked for when the rest is valid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogErrors(pub Vec<CatalogError>);
 
@@ -249,6 +379,7 @@ impl std::error::Error for CatalogErrors {}
 /// Application-specific validation over each permission, run in
 /// [`CatalogBuilder::build`] alongside the structural validations.
 pub trait CatalogRule {
+    /// Name of the rule, reported as the `rule` of [`CatalogError::Rule`] on a violation.
     fn name(&self) -> &str;
     /// Returns the error message if `def` violates the rule.
     fn check(&self, def: &PermissionDef) -> Option<String>;
@@ -265,6 +396,7 @@ pub struct RequireMeta {
 }
 
 impl RequireMeta {
+    /// Requires the metadata key `meta` on every permission.
     pub fn new(meta: impl Into<String>) -> Self {
         let meta = meta.into();
         Self {
@@ -275,11 +407,13 @@ impl RequireMeta {
         }
     }
 
+    /// Applies the rule only to permissions whose key ends with `suffix`.
     pub fn for_suffix(mut self, suffix: impl Into<String>) -> Self {
         self.suffix = Some(suffix.into());
         self
     }
 
+    /// Restricts the metadata to these values. With none given, any value passes.
     pub fn one_of<I, V>(mut self, values: I) -> Self
     where
         I: IntoIterator<Item = V>,
@@ -316,6 +450,8 @@ pub struct FnRule<F> {
 }
 
 impl<F: Fn(&PermissionDef) -> Option<String>> FnRule<F> {
+    /// A rule called `name` that runs `f` on each permission; `f` returns the message when the
+    /// permission violates the rule.
     pub fn new(name: impl Into<String>, f: F) -> Self {
         Self { name: name.into(), f }
     }
@@ -336,11 +472,14 @@ impl<F: Fn(&PermissionDef) -> Option<String>> CatalogRule for FnRule<F> {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ExclusiveKind {
+    /// The members are role names.
     Roles,
+    /// The members are permission keys of the catalog.
     Permissions,
 }
 
 impl ExclusiveKind {
+    /// The name used in the JSON form: `"roles"` or `"permissions"`.
     pub fn as_str(self) -> &'static str {
         match self {
             ExclusiveKind::Roles => "roles",
@@ -356,8 +495,11 @@ impl ExclusiveKind {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct MutualExclusion {
+    /// Unique among the exclusions and conflicts of the catalog; characters `[a-z0-9_.-]`.
     pub name: String,
+    /// Whether `members` are roles or permissions.
     pub of: ExclusiveKind,
+    /// At least two distinct role names or permission keys.
     pub members: Vec<String>,
     /// Scope of the exclusion: the kind of anchor inside which two members clash. `None` is global:
     /// two members clash wherever each is held.
@@ -366,6 +508,7 @@ pub struct MutualExclusion {
 }
 
 impl MutualExclusion {
+    /// A global exclusion called `name` over `members`. Use [`MutualExclusion::per_anchor`] to scope it.
     pub fn new<I, S>(name: impl Into<String>, of: ExclusiveKind, members: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -398,9 +541,13 @@ pub const DEFAULT_HISTORY_ATTR: &str = "history";
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ActionConflict {
+    /// Unique among the exclusions and conflicts of the catalog; characters `[a-z0-9_.-]`.
     pub name: String,
+    /// Permission keys whose use by someone closes `then` to them. Not empty.
     pub first: Vec<String>,
+    /// Permission keys refused to whoever acted in `first`. Not empty.
     pub then: Vec<String>,
+    /// Name of the attribute holding the history; [`DEFAULT_HISTORY_ATTR`] by default.
     #[serde(default = "default_history_attr", skip_serializing_if = "is_default_history_attr")]
     pub history: String,
     /// Also refuses `then` to someone who holds a role the author of `first` acted with.
@@ -417,6 +564,7 @@ fn is_default_history_attr(attr: &String) -> bool {
 }
 
 impl ActionConflict {
+    /// A conflict called `name`: whoever did one of `first` on a resource may not do any of `then`.
     pub fn new<F, T, S>(name: impl Into<String>, first: F, then: T) -> Self
     where
         F: IntoIterator<Item = S>,
@@ -452,9 +600,13 @@ impl ActionConflict {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CatalogExport {
+    /// Every target kind, broad ones included.
     pub target_kinds: Vec<String>,
+    /// Target kinds any permission accepts, such as `org`. `global` is always broad and is added when
+    /// the catalog is built.
     #[serde(default)]
     pub broad_targets: Vec<String>,
+    /// The permission definitions.
     pub permissions: Vec<PermissionDef>,
     /// Sets of roles or permissions nobody accumulates; see [`MutualExclusion`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -464,6 +616,31 @@ pub struct CatalogExport {
     pub conflicting_actions: Vec<ActionConflict>,
 }
 
+/// Collects permissions and rules and validates them into a [`Catalog`].
+///
+/// Start from [`Catalog::builder`], or from [`Catalog::builder_from`] with a [`CatalogExport`].
+///
+/// # Examples
+///
+/// ```
+/// use strig::{Catalog, PermissionDef};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder()
+///     .target_kinds(["project"])
+///     .broad_target("org")
+///     .permission(PermissionDef::new("project.view").targets(["project"]))
+///     .permission(
+///         PermissionDef::new("project.edit")
+///             .targets(["project"])
+///             .implied_by(["project.manage"]),
+///     )
+///     .permission(PermissionDef::new("project.manage").targets(["project"]))
+///     .build()?;
+/// assert!(catalog.implies("project.manage", "project.edit"));
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Default)]
 pub struct CatalogBuilder {
     target_kinds: Vec<String>,
@@ -488,11 +665,13 @@ impl fmt::Debug for CatalogBuilder {
 }
 
 impl CatalogBuilder {
+    /// Registers one target kind, such as `project`.
     pub fn target_kind(mut self, kind: impl Into<String>) -> Self {
         self.target_kinds.push(kind.into());
         self
     }
 
+    /// Registers several target kinds.
     pub fn target_kinds<I, S>(mut self, kinds: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -509,11 +688,13 @@ impl CatalogBuilder {
         self
     }
 
+    /// Adds a [`CatalogRule`] run on every permission at [`CatalogBuilder::build`].
     pub fn rule(mut self, rule: impl CatalogRule + 'static) -> Self {
         self.rules.push(Box::new(rule));
         self
     }
 
+    /// Adds one permission definition.
     pub fn permission(mut self, def: PermissionDef) -> Self {
         self.defs.push(def);
         self
@@ -537,6 +718,15 @@ impl CatalogBuilder {
         self
     }
 
+    /// Validates everything and returns the immutable [`Catalog`].
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogErrors`] with every [`CatalogError`] found: invalid or duplicate keys, permissions
+    /// without targets or with unregistered ones, unknown `implied_by`, `depends_on` or field
+    /// declarations, unreachable prerequisites, violated [`CatalogRule`]s and invalid separation
+    /// declarations. Cycles in `implied_by` or `depends_on` are reported alone, once the rest is
+    /// valid.
     pub fn build(self) -> Result<Catalog, CatalogErrors> {
         let mut broad_targets: BTreeSet<String> = self.broad_targets.into_iter().collect();
         broad_targets.insert(GLOBAL.to_string());
@@ -762,6 +952,10 @@ fn valid_key(key: &str) -> bool {
 }
 
 /// Validated, immutable catalog of permissions.
+///
+/// Obtained from [`CatalogBuilder::build`] or [`Catalog::from_export`], then handed to
+/// [`Engine::builder`](crate::Engine::builder). Every lookup is by permission key; an unknown key
+/// gives `None`, an empty slice or `false`, never a panic.
 #[derive(Debug, Clone)]
 pub struct Catalog {
     defs: Vec<PermissionDef>,
@@ -777,6 +971,7 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// An empty [`CatalogBuilder`].
     pub fn builder() -> CatalogBuilder {
         CatalogBuilder::default()
     }
@@ -796,10 +991,17 @@ impl Catalog {
         builder.permissions(export.permissions)
     }
 
+    /// Builds a catalog from its serializable form, with no extra rules.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogErrors`], as [`CatalogBuilder::build`] reports.
     pub fn from_export(export: CatalogExport) -> Result<Self, CatalogErrors> {
         Self::builder_from(export).build()
     }
 
+    /// The serializable form of the catalog, with broad targets and `global` included in
+    /// `target_kinds`. Custom [`CatalogRule`]s are not part of it.
     pub fn export(&self) -> CatalogExport {
         CatalogExport {
             target_kinds: self.target_kinds.iter().cloned().collect(),
@@ -820,22 +1022,27 @@ impl Catalog {
         &self.conflicts
     }
 
+    /// The definition of `key`, if it is in the catalog.
     pub fn get(&self, key: &str) -> Option<&PermissionDef> {
         self.index.get(key).map(|i| &self.defs[*i])
     }
 
+    /// Is `key` in the catalog?
     pub fn contains(&self, key: &str) -> bool {
         self.index.contains_key(key)
     }
 
+    /// Every definition, in declaration order.
     pub fn all(&self) -> &[PermissionDef] {
         &self.defs
     }
 
+    /// Number of permissions.
     pub fn len(&self) -> usize {
         self.defs.len()
     }
 
+    /// Does the catalog hold no permission?
     pub fn is_empty(&self) -> bool {
         self.defs.is_empty()
     }
@@ -856,12 +1063,12 @@ impl Catalog {
         self.required.contains_key(key)
     }
 
-    /// `key` is in the catalog and is marked [`PermissionDef::override_only`].
-    /// Fields the permission declares; empty when it is not field-aware.
+    /// Fields the permission declares; empty when it is not field-aware or not in the catalog.
     pub fn fields(&self, key: &str) -> &[String] {
         self.get(key).map_or(&[], |def| def.fields.as_slice())
     }
 
+    /// `key` is in the catalog and is marked [`PermissionDef::override_only`].
     pub fn is_override_only(&self, key: &str) -> bool {
         self.get(key).is_some_and(|d| d.override_only)
     }
@@ -883,10 +1090,12 @@ impl Catalog {
         set
     }
 
+    /// Is `kind` a registered target kind (broad ones included)?
     pub fn is_target_kind(&self, kind: &str) -> bool {
         self.target_kinds.contains(kind)
     }
 
+    /// Is `kind` a broad target: one any permission accepts?
     pub fn is_broad_target(&self, kind: &str) -> bool {
         self.broad_targets.contains(kind)
     }

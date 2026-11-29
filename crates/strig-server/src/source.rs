@@ -1,4 +1,8 @@
 //! Where the policy and the grants come from.
+//!
+//! The server reads everything it decides from a [`DecisionSource`], once per request. Implement the
+//! trait over your own store, or start with [`MemorySource`] for tests and examples. What one read
+//! returns is a [`Snapshot`].
 
 use std::error::Error;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -16,6 +20,9 @@ pub enum SourceError {
 }
 
 impl SourceError {
+    /// Wraps the failure of the store behind the source as [`SourceError::Unavailable`].
+    ///
+    /// The cause is logged by the server and never sent to the caller.
     pub fn unavailable(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
         Self::Unavailable(cause.into())
     }
@@ -27,8 +34,12 @@ impl SourceError {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct Snapshot {
+    /// The engine that decides: catalog, roles, strategy and overrides.
     pub engine: Arc<Engine>,
+    /// Every grant the decision may read. The cost of a batch or a listing grows with this length.
     pub grants: Vec<Grant>,
+    /// The relation tuples for ReBAC checks, or `None` when the data has none. Without them a
+    /// relation grant never matches.
     pub tuples: Option<InMemoryTuples>,
     /// The revision of the data this snapshot was read at, when the store numbers its writes. A
     /// request that requires a `min_revision` is answered only from a snapshot that has reached it.
@@ -36,6 +47,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// A snapshot of `grants` under `engine`, with no tuples and no revision.
+    ///
+    /// A request that requires a `min_revision` is refused with `revision_mismatch` while the
+    /// snapshot has no revision; add one with [`Snapshot::with_revision`].
     pub fn new(engine: Arc<Engine>, grants: Vec<Grant>) -> Self {
         Self {
             engine,
@@ -45,7 +60,7 @@ impl Snapshot {
         }
     }
 
-    /// Records the revision of the data of this snapshot. Read it **before** the grants: a revision
+    /// Records the revision of the data of this snapshot. Read it before the grants: a revision
     /// older than the data is a safe claim, a newer one lets stale data pass for fresh.
     #[must_use]
     pub fn with_revision(mut self, revision: Revision) -> Self {
@@ -53,6 +68,7 @@ impl Snapshot {
         self
     }
 
+    /// Sets the relation tuples that ReBAC grants and checks read.
     #[must_use]
     pub fn with_tuples(mut self, tuples: InMemoryTuples) -> Self {
         self.tuples = Some(tuples);
@@ -61,6 +77,35 @@ impl Snapshot {
 }
 
 /// The loader the embedder provides.
+///
+/// Called once per request, so an implementation that is slow or remote should keep its own cache.
+/// The call runs inside the request deadline and is dropped when the deadline passes.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use async_trait::async_trait;
+/// use strig::{Catalog, Engine};
+/// use strig_server::{DecisionSource, Snapshot, SourceError};
+///
+/// struct Fixed(Arc<Snapshot>);
+///
+/// #[async_trait]
+/// impl DecisionSource for Fixed {
+///     async fn snapshot(&self) -> Result<Arc<Snapshot>, SourceError> {
+///         Ok(Arc::clone(&self.0))
+///     }
+/// }
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let catalog = Catalog::builder().target_kinds(["doc"]).build()?;
+/// let engine = Arc::new(Engine::builder(catalog).build()?);
+/// let _source = Fixed(Arc::new(Snapshot::new(engine, Vec::new())));
+/// # Ok(())
+/// # }
+/// ```
 #[async_trait]
 pub trait DecisionSource: Send + Sync + 'static {
     /// Loads the data of one answer.
@@ -71,19 +116,22 @@ pub trait DecisionSource: Send + Sync + 'static {
     async fn snapshot(&self) -> Result<Arc<Snapshot>, SourceError>;
 }
 
-/// A source that keeps one snapshot in memory. For tests and examples; [`MemorySource::replace`]
-/// swaps the data without restarting the server.
+/// A source that keeps one snapshot in memory.
+///
+/// For tests and examples; [`MemorySource::replace`] swaps the data without restarting the server.
 pub struct MemorySource {
     current: RwLock<Arc<Snapshot>>,
 }
 
 impl MemorySource {
+    /// A source that answers every request with `snapshot`.
     pub fn new(snapshot: Snapshot) -> Self {
         Self {
             current: RwLock::new(Arc::new(snapshot)),
         }
     }
 
+    /// Swaps the snapshot. Requests already running keep the one they read; later ones see `snapshot`.
     pub fn replace(&self, snapshot: Snapshot) {
         // A poisoned lock still holds a whole `Arc`: nothing half-written can be behind it.
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(snapshot);

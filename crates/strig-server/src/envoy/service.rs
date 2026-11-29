@@ -46,9 +46,11 @@ impl EnvoyService {
         }
     }
 
-    /// Serves this service on `listener` until `shutdown` completes, with the limits of the
-    /// server: the deadline ceiling of the [`ServerConfig`](crate::ServerConfig) bounds each call,
-    /// and the open streams per connection are capped by [`EnvoyConfig::with_max_concurrent_streams`].
+    /// Serves this service on `listener` until `shutdown` completes.
+    ///
+    /// It applies the limits of the server: the deadline ceiling of the
+    /// [`ServerConfig`](crate::ServerConfig) bounds each call, and the open streams per connection
+    /// are capped by [`EnvoyConfig::with_max_concurrent_streams`].
     ///
     /// # Errors
     ///

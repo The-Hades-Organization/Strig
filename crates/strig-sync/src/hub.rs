@@ -1,3 +1,5 @@
+//! The [`Hub`]: where an instance publishes permission changes and where sessions and caches listen.
+
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,7 +15,11 @@ use crate::change::Change;
 use crate::transport::{Transport, TransportError};
 
 /// Receives every change delivered to the hub, synchronously (cache invalidation, metrics).
+///
+/// Any `Fn(&Change) + Send + Sync` closure is a sink. Keep the work short: it runs on the thread
+/// that delivers the change.
 pub trait ChangeSink: Send + Sync {
+    /// Called once for every change delivered on this node, before subscribers receive it.
     fn on_change(&self, change: &Change);
 }
 
@@ -71,14 +77,35 @@ impl Drop for Inner {
 
 /// Single point for permission changes of an instance.
 ///
-/// `publish` delivers immediately to the local subscribers (SSE/WebSocket sessions, caches) and sends
-/// through the transport to the other instances. [`Hub::spawn_relay`] brings in what the others
-/// publish, dropping the node's own echo.
+/// [`Hub::publish`] delivers immediately to the local subscribers (SSE/WebSocket sessions, caches) and
+/// sends through the transport to the other instances. [`Hub::spawn_relay`] brings in what the others
+/// publish, dropping the node's own echo. Clones share the same state.
+///
+/// # Examples
+///
+/// ```
+/// use strig::Anchor;
+/// use strig_sync::{Change, ChangeKind, Hub, MemoryTransport};
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let hub = Hub::builder().origin("node-a").transport(MemoryTransport::default()).build();
+/// let mut changes = hub.subscribe();
+///
+/// hub.publish(Change::grants(Anchor::new("project", "p1"))).await?;
+///
+/// let seen = changes.recv().await?;
+/// assert_eq!(seen.kind, ChangeKind::Grants);
+/// assert_eq!(seen.origin, "node-a");
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct Hub {
     inner: Arc<Inner>,
 }
 
+/// Builds a [`Hub`]; start with [`Hub::builder`].
 pub struct HubBuilder {
     capacity: usize,
     origin: Option<String>,
@@ -98,16 +125,20 @@ impl HubBuilder {
         self
     }
 
+    /// Publishes to, and relays from, `transport`. Without one the hub is local only.
     pub fn transport(mut self, transport: impl Transport) -> Self {
         self.transport = Some(Arc::new(transport));
         self
     }
 
+    /// Like [`HubBuilder::transport`], for a transport already behind an [`Arc`] that other hubs or
+    /// code also hold.
     pub fn shared_transport(mut self, transport: Arc<dyn Transport>) -> Self {
         self.transport = Some(transport);
         self
     }
 
+    /// Creates the hub.
     pub fn build(self) -> Hub {
         let (local, _) = broadcast::channel(self.capacity);
         Hub {
@@ -150,6 +181,7 @@ impl Hub {
         Self::default()
     }
 
+    /// Starts a [`HubBuilder`]: capacity 1024, a random origin, no transport.
     pub fn builder() -> HubBuilder {
         HubBuilder {
             capacity: 1024,
@@ -158,16 +190,24 @@ impl Hub {
         }
     }
 
+    /// Id of this node, stamped on every change it publishes.
     pub fn origin(&self) -> &str {
         &self.inner.origin
     }
 
+    /// [`Transport::name`] of the configured transport; `None` for a local-only hub.
     pub fn transport_name(&self) -> Option<&str> {
         self.inner.transport.as_deref().map(Transport::name)
     }
 
     /// Stamps origin, sequence and time, delivers locally and publishes on the transport. Local
     /// delivery happens even if the transport fails; the error goes back to whoever published.
+    ///
+    /// # Errors
+    ///
+    /// The [`TransportError`] of [`Transport::publish`]. The change was already delivered on this
+    /// node; other instances did not get it, so a caller that needs them to should retry or publish
+    /// a [`Change::resync`].
     pub async fn publish(&self, mut change: Change) -> Result<Change, TransportError> {
         self.stamp(&mut change);
         self.deliver(&change);
@@ -285,10 +325,17 @@ impl Hub {
         true
     }
 
+    /// Receives every change delivered on this node from now on (published here or relayed).
+    ///
+    /// A receiver that falls more than the hub's capacity behind gets
+    /// [`RecvError::Lagged`](broadcast::error::RecvError::Lagged); treat that as a
+    /// [`Change::resync`].
     pub fn subscribe(&self) -> broadcast::Receiver<Change> {
         self.inner.local.subscribe()
     }
 
+    /// Registers a [`ChangeSink`] that sees every change delivered from now on, for as long as the
+    /// hub lives. Register a [`CapabilityCache`](crate::CapabilityCache) here to keep it fresh.
     pub fn on_change(&self, sink: Arc<dyn ChangeSink>) {
         self.inner
             .sinks
@@ -394,6 +441,7 @@ pub struct RelayHandle {
 }
 
 impl RelayHandle {
+    /// Has the relay task ended? It only does when the hub has no transport or the task panicked.
     pub fn is_finished(&self) -> bool {
         self.task.is_finished()
     }

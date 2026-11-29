@@ -3,7 +3,7 @@
 //!
 //! # Semantics
 //!
-//! A grant without fields covers the whole resource, as it always did. A grant with fields covers
+//! A grant without fields covers the whole resource. A grant with fields covers
 //! only those. A question about one field ([`crate::Request::field`]) is answered by the same
 //! machinery as a question about the resource: only the grants that cover the field are
 //! candidates, and the strategy (`MostSpecific`, `DenyOverrides`, ...) picks among them. So the
@@ -18,7 +18,7 @@
 //! 2. A field-restricted `deny` blocks it as soon as the strategy would deny any of its fields:
 //!    the whole resource is allowed only if every field is.
 //!
-//! Policies without fields are decided exactly as before.
+//! A policy without fields is not affected by any of these rules.
 //!
 //! Everything fails closed. A condition that cannot be evaluated drops an `allow` and keeps a
 //! `deny`, per field too. If the catalog declares the fields of a permission
@@ -32,6 +32,18 @@ use crate::decision::Reason;
 
 /// The fields of a resource a subject may use for a permission, as [`crate::Engine::allowed_fields`]
 /// answers.
+///
+/// # Examples
+///
+/// ```
+/// use std::collections::BTreeSet;
+/// use strig::FieldSet;
+///
+/// let only = FieldSet::Only { fields: BTreeSet::from(["title".to_string()]) };
+/// assert!(only.contains("title"));
+/// assert!(!only.contains("body"));
+/// assert!(FieldSet::All.is_all() && FieldSet::None.is_none());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -40,9 +52,15 @@ pub enum FieldSet {
     All,
     /// Every field but these. Only possible when the catalog does not declare the fields of the
     /// permission, so the engine cannot list "the rest".
-    AllExcept { fields: BTreeSet<String> },
+    AllExcept {
+        /// The excluded field names.
+        fields: BTreeSet<String>,
+    },
     /// Exactly these fields.
-    Only { fields: BTreeSet<String> },
+    Only {
+        /// The allowed field names. Never empty: an empty set is [`FieldSet::None`].
+        fields: BTreeSet<String>,
+    },
     /// No field: the permission is denied.
     None,
 }
@@ -92,7 +110,9 @@ pub struct FieldVerdict {
     /// The field, or `None` for every field no grant and no catalog entry names ("the rest").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
+    /// Whether the field is allowed.
     pub allowed: bool,
+    /// The reason behind the verdict, as [`crate::Decision::reason`] reports it for a whole resource.
     pub reason: Reason,
     /// Ids of the `allow` grants that applied to the field, in source order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -106,11 +126,14 @@ pub struct FieldVerdict {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct FieldExplanation {
+    /// The permission key the trace is for.
     pub permission: String,
+    /// The fields the subject may use: the summary of [`FieldExplanation::fields`] and the rest.
     pub allowed: FieldSet,
     /// The name of the override that decided every field alike, if one did. The grants are not
     /// consulted then, so `fields` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overridden_by: Option<String>,
+    /// One verdict per field a grant or the catalog names, plus one with `field: None` for the rest.
     pub fields: Vec<FieldVerdict>,
 }
