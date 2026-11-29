@@ -102,7 +102,7 @@ def test_custom_invariant_refuses_suggests_and_audits():
         if rank.get(role["role"], 0) <= top:
             return None
         return {
-            "message": f"o papel {role['role']} no ambiente excede o global ({top})",
+            "message": f"role {role['role']} in the environment exceeds the global one ({top})",
             "suggestion": {"assign_role": {"subject": subject, "role": {"role": "viewer", "scope": role["scope"]}}},
         }
 
@@ -130,7 +130,7 @@ def test_custom_invariant_refuses_suggests_and_audits():
     )
     assert over["ok"] is False
     assert over["violations"][0]["invariant"] == "env_role_within_global"
-    assert "excede o global" in over["violations"][0]["message"]
+    assert "exceeds the global one" in over["violations"][0]["message"]
     assert over["audit"]["outcome"] == "rejected"
     assert over["violations"][0]["suggestion"] == {
         "kind": "assign_role",
