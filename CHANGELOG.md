@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: the READMEs note that Strig was previously named Themis and describe it as an authorization library and policy engine.
+
 ## [1.0.1] - 2026-11-29
 
 ### Fixed

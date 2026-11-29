@@ -2,7 +2,26 @@
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "Strig",
   "description": "Authorization library: RBAC, ABAC and ReBAC in one decision engine for Rust, Node, Bun, browser, Python, Go and JVM, with governance, audit and real-time propagation.",
-  "folders": ["docs", "examples", "bindings/go", "crates/strig/src", "crates/strig-node/js/src", "crates/strig-python/python"],
-  "excludeFolders": ["node_modules", "target", "test", "tests"],
-  "excludeFiles": ["CHANGELOG.md", "DESIGN.md", "PRODUCT.md", "SECURITY.md"]
+  "folders": [
+    "docs",
+    "examples",
+    "bindings/go",
+    "crates/strig/src",
+    "crates/strig-node/js/src",
+    "crates/strig-python/python"
+  ],
+  "excludeFolders": [
+    "node_modules",
+    "target",
+    "test",
+    "tests"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md",
+    "DESIGN.md",
+    "PRODUCT.md",
+    "SECURITY.md"
+  ],
+  "url": "https://context7.com/the-hades-organization/strig",
+  "public_key": "pk_cl6Mgp6lbHUy9M1mime6o"
 }
