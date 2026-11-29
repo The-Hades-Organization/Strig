@@ -43,6 +43,7 @@ impl fmt::Debug for ScopeFilter {
     }
 }
 
+/// Settings of a [`Session`]. Start from [`SessionOptions::default`] and chain the `with_*` methods.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SessionOptions {
@@ -62,12 +63,14 @@ pub struct SessionOptions {
 
 impl SessionOptions {
     #[must_use]
+    /// Sets the interval of the `ping`; `None` sends none. Default: 25 seconds.
     pub fn with_heartbeat(mut self, heartbeat: Option<Duration>) -> Self {
         self.heartbeat = heartbeat;
         self
     }
 
     #[must_use]
+    /// Sets how many messages are queued for a slow client (at least 1 is used). Default: 64.
     pub fn with_buffer(mut self, buffer: usize) -> Self {
         self.buffer = buffer;
         self
@@ -110,6 +113,7 @@ impl Default for SessionOptions {
     }
 }
 
+/// Stream of the [`ServerMessage`]s of a [`Session`]. It ends when the session does; dropping it ends the session.
 pub type SessionStream = ReceiverStream<ServerMessage>;
 
 /// Channel for the messages the client sends.
@@ -125,11 +129,45 @@ impl SessionControl {
     }
 
     /// Passes on a WebSocket text frame. Invalid JSON comes back as an error and the session continues.
+    /// Returns `Ok(false)` if the session has already ended.
+    ///
+    /// # Errors
+    ///
+    /// The [`serde_json::Error`] of [`ClientMessage::from_json`] when `text` is not a client message.
     pub async fn handle_text(&self, text: &str) -> Result<bool, serde_json::Error> {
         Ok(self.send(ClientMessage::from_json(text)?).await)
     }
 }
 
+/// Entry point to open a client session; see [`Session::open`].
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use futures_util::StreamExt;
+/// use strig::{Anchor, Resource, Subject};
+/// use strig_sync::{Change, Hub, ServerMessage, Session, SessionOptions};
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let hub = Hub::new();
+/// let scope = Resource::new("project", "p1");
+/// // No provider: the client gets change notices and reloads on its own.
+/// let (_control, mut stream) = Session::open(
+///     &hub,
+///     Subject::user("ana"),
+///     vec![scope],
+///     None,
+///     SessionOptions::default(),
+/// );
+///
+/// assert!(matches!(stream.next().await, Some(ServerMessage::Hello { .. })));
+/// hub.publish(Change::grants(Anchor::new("project", "p1"))).await?;
+/// assert!(matches!(stream.next().await, Some(ServerMessage::Change { .. })));
+/// # Ok(())
+/// # }
+/// ```
 pub struct Session;
 
 impl Session {

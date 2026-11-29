@@ -27,6 +27,23 @@ impl<V> Entry<V> {
     }
 }
 
+/// Bounded map whose entries expire after a time to live.
+///
+/// When full, an insert first drops expired entries, then the oldest one. Every operation takes a
+/// lock, and a poisoned lock is recovered, so a panic in one thread does not disable the cache.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+/// use strig_sync::TtlCache;
+///
+/// let cache = TtlCache::new(Duration::from_secs(30), 100);
+/// cache.insert("ana", 1);
+/// assert_eq!(cache.get(&"ana"), Some(1));
+/// cache.invalidate(&"ana");
+/// assert_eq!(cache.get(&"ana"), None);
+/// ```
 pub struct TtlCache<K, V> {
     ttl: Duration,
     capacity: usize,
@@ -34,6 +51,7 @@ pub struct TtlCache<K, V> {
 }
 
 impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
+    /// Creates a cache whose entries live `ttl` and that holds at most `capacity` entries (at least 1).
     pub fn new(ttl: Duration, capacity: usize) -> Self {
         Self {
             ttl,
@@ -46,6 +64,7 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
         self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// The value under `key`, unless it expired. A clone.
     pub fn get(&self, key: &K) -> Option<V> {
         let entries = self.lock();
         let now = Instant::now();
@@ -55,6 +74,7 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
             .map(|entry| entry.value.clone())
     }
 
+    /// Stores `value` under `key` for the cache TTL, replacing what was there.
     pub fn insert(&self, key: K, value: V) {
         self.insert_for(key, value, self.ttl);
     }
@@ -95,6 +115,7 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
         true
     }
 
+    /// Removes the entry under `key`, if any.
     pub fn invalidate(&self, key: &K) {
         self.lock().remove(key);
     }
@@ -104,14 +125,17 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
         self.lock().retain(|key, entry| keep(key, &entry.value));
     }
 
+    /// Removes every entry.
     pub fn clear(&self) {
         self.lock().clear();
     }
 
+    /// Number of entries held, expired ones included until they are replaced or evicted.
     pub fn len(&self) -> usize {
         self.lock().len()
     }
 
+    /// Is the cache empty? Same caveat as [`TtlCache::len`].
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -142,6 +166,8 @@ pub struct CapabilityCache {
 }
 
 impl CapabilityCache {
+    /// Creates a cache whose entries live at most `ttl`, and fewer when a validity boundary comes
+    /// first, holding at most `capacity` entries.
     pub fn new(ttl: Duration, capacity: usize) -> Self {
         Self {
             inner: TtlCache::new(ttl, capacity),
@@ -171,6 +197,7 @@ impl CapabilityCache {
         )
     }
 
+    /// The cached set for `subject` on `scope`, unless it expired or reached its validity boundary.
     pub fn get(&self, subject: &Subject, scope: &Resource) -> Option<CapabilitySet> {
         self.get_with_boundary(subject, scope).map(|(set, _)| set)
     }
@@ -330,14 +357,17 @@ impl CapabilityCache {
         )
     }
 
+    /// Number of entries held. See [`TtlCache::len`].
     pub fn len(&self) -> usize {
         self.inner.len()
     }
 
+    /// Is the cache empty?
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
     }
 
+    /// Removes every entry.
     pub fn clear(&self) {
         self.inner.clear();
     }

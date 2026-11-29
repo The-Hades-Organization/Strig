@@ -1,14 +1,23 @@
+//! The [`Change`] notice: what happened, under which scope, and for whom.
+
 use serde::{Deserialize, Serialize};
 use strig::{Anchor, Resource, Revision};
 
-/// What changed.
+/// What kind of data a [`Change`] announces.
+///
+/// A receiver uses it to decide what to reload. The enum is `#[non_exhaustive]`; match with a
+/// wildcard arm that reloads everything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ChangeKind {
+    /// Grants changed, or a grant or role assignment started or stopped being in force.
     Grants,
+    /// Relation tuples were written or deleted (see [`Change::for_tuple`]).
     Tuples,
+    /// Role assignments of one subject changed.
     Roles,
+    /// The catalog changed; always global.
     Catalog,
     /// Application change that also invalidates permissions (customer plan, flag).
     Custom,
@@ -17,12 +26,27 @@ pub enum ChangeKind {
     Resync,
 }
 
-/// Notice that the permissions under `scope` changed. It does not carry the grants: whoever receives it
-/// reloads from the source, so the notice is small and fits any transport (`pg_notify`
-/// accepts up to 8000 bytes).
+/// Notice that the permissions under `scope` changed.
+///
+/// It does not carry the grants: whoever receives it reloads from the source, so the notice is
+/// small and fits any transport (`pg_notify` accepts up to 8000 bytes). The constructors
+/// ([`Change::grants`], [`Change::roles`], ...) leave `origin`, `seq` and `at` empty; the [`Hub`](crate::Hub)
+/// fills them in on [`Hub::publish`](crate::Hub::publish).
+///
+/// # Examples
+///
+/// ```
+/// use strig::Anchor;
+/// use strig_sync::{Change, ChangeKind};
+///
+/// let change = Change::grants(Anchor::new("project", "p1")).with_id("g1");
+/// assert_eq!(change.kind, ChangeKind::Grants);
+/// assert_eq!(Change::from_json(&change.to_json()).unwrap(), change);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Change {
+    /// What kind of data changed.
     pub kind: ChangeKind,
     /// Affected step. `global` affects every resource.
     pub scope: Anchor,
@@ -48,6 +72,7 @@ pub struct Change {
 }
 
 impl Change {
+    /// Builds a notice of `kind` under `scope`, with no subject, id or revision.
     pub fn new(kind: ChangeKind, scope: Anchor) -> Self {
         Self {
             kind,
@@ -61,14 +86,17 @@ impl Change {
         }
     }
 
+    /// Grants changed under `scope`.
     pub fn grants(scope: Anchor) -> Self {
         Self::new(ChangeKind::Grants, scope)
     }
 
+    /// Tuples changed under `scope`, without naming one; prefer [`Change::for_tuple`] when it is known.
     pub fn tuples(scope: Anchor) -> Self {
         Self::new(ChangeKind::Tuples, scope)
     }
 
+    /// The role assignments of `subject` changed under `scope`. Only that subject's sessions and cache entries react.
     pub fn roles(subject: impl Into<String>, scope: Anchor) -> Self {
         Self::new(ChangeKind::Roles, scope).for_subject(subject)
     }
@@ -92,10 +120,12 @@ impl Change {
         serde_json::from_str(self.id.as_deref()?).ok()
     }
 
+    /// The catalog changed. Global: every session and cache entry reacts.
     pub fn catalog() -> Self {
         Self::new(ChangeKind::Catalog, Anchor::global())
     }
 
+    /// Tells receivers they may have missed changes and must reload everything.
     pub fn resync() -> Self {
         Self::new(ChangeKind::Resync, Anchor::global())
     }
@@ -113,11 +143,13 @@ impl Change {
         Self::new(ChangeKind::Grants, Anchor::global())
     }
 
+    /// Restricts the notice to `subject`; the subject id is the same one [`Change::affects`] compares.
     pub fn for_subject(mut self, subject: impl Into<String>) -> Self {
         self.subject = Some(subject.into());
         self
     }
 
+    /// Names the changed object (a grant id, a request id) in `id`. Informational.
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
         self
@@ -130,6 +162,10 @@ impl Change {
     }
 
     /// Does the change affect `subject`'s permissions on `scope`?
+    ///
+    /// A [`ChangeKind::Resync`] affects everything. Any other notice affects `subject` when it has no
+    /// subject filter or the filter names `subject`, and when `scope` contains the notice's scope step.
+    /// A `global` notice scope is contained by every resource.
     pub fn affects(&self, subject: Option<&str>, scope: &Resource) -> bool {
         if self.kind == ChangeKind::Resync {
             return true;
@@ -142,10 +178,20 @@ impl Change {
         scope.contains(&self.scope)
     }
 
+    /// Serializes the notice to the JSON the transports carry.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: every field of [`Change`] serializes, and the `expect` states that invariant.
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("Change sempre serializa")
     }
 
+    /// Reads a notice from JSON. Fields a node of an older version did not send take their defaults.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`serde_json::Error`] when `text` is not JSON or lacks `kind` or `scope`.
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(text)
     }

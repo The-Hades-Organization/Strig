@@ -18,13 +18,20 @@ fn protocol_one() -> u32 {
     1
 }
 
+/// A message from the server to the client, tagged by `type` in JSON.
+///
+/// Build `Hello` and `Capabilities` with [`ServerMessage::hello`] and
+/// [`ServerMessage::capabilities`]; those two variants are `#[non_exhaustive]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ServerMessage {
+    /// First message of a stream.
     #[non_exhaustive]
     Hello {
+        /// Id of the node that serves the stream (see [`Hub::origin`](crate::Hub::origin)).
         origin: String,
+        /// Id of the subject the session belongs to; absent for a subject without an id.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject: Option<String>,
         /// The protocol version the server speaks ([`PROTOCOL_VERSION`]); 1 when the peer sends none.
@@ -34,7 +41,9 @@ pub enum ServerMessage {
     /// Current grants of the subject for a watched scope. Replaces the previous set.
     #[non_exhaustive]
     Capabilities {
+        /// The watched scope the set belongs to.
         scope: Resource,
+        /// What the subject may do within `scope`.
         set: CapabilitySet,
         /// The revision of the data the set was computed from, when the source tracks one. A client
         /// that requires a minimum revision treats a set without it, or behind it, as "no decision".
@@ -43,13 +52,19 @@ pub enum ServerMessage {
     },
     /// A change that affects a watched scope.
     Change {
+        /// The notice, as the hub delivered it.
         change: Change,
     },
     /// The client lost changes: discard what it has and wait for new `capabilities`.
     Resync,
+    /// The server could not do what the client asked, or could not compute a set.
     Error {
+        /// A reason code such as `too_many_scopes`, `scope_not_allowed` or a
+        /// [`ConsistencyError::code`](crate::ConsistencyError::code), not free text.
         message: String,
     },
+    /// Heartbeat that keeps proxies from closing an idle connection (see
+    /// [`SessionOptions::heartbeat`](crate::SessionOptions::heartbeat)).
     Ping,
 }
 
@@ -81,6 +96,7 @@ impl ServerMessage {
         self
     }
 
+    /// The `event:` name an SSE frame carries: the `type` tag of the message.
     pub fn event_name(&self) -> &'static str {
         match self {
             ServerMessage::Hello { .. } => "hello",
@@ -92,6 +108,11 @@ impl ServerMessage {
         }
     }
 
+    /// Serializes the message to JSON.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: every variant serializes, and the `expect` states that invariant.
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("ServerMessage sempre serializa")
     }
@@ -103,15 +124,19 @@ impl ServerMessage {
     }
 }
 
+/// A message from the client to the server over WebSocket, tagged by `type` in JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ClientMessage {
     /// Starts watching these scopes and receives the capabilities of each.
     Watch {
+        /// Scopes to add. Past the session's cap (see [`SessionOptions::max_scopes`](crate::SessionOptions::max_scopes)) the rest is ignored.
         scopes: Vec<Resource>,
     },
+    /// Stops watching these scopes.
     Unwatch {
+        /// Scopes to drop.
         scopes: Vec<Resource>,
     },
     /// Asks again for the capabilities of all the watched scopes.
@@ -121,11 +146,18 @@ pub enum ClientMessage {
     /// (`revision_not_reached`, `revision_scope_mismatch`, `revision_untracked`), never with an
     /// older set.
     RefreshAtLeast {
+        /// The lowest revision a set may be computed from.
         revision: Revision,
     },
 }
 
 impl ClientMessage {
+    /// Reads a client message from JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`serde_json::Error`] for text that is not JSON, has an unknown `type` or has
+    /// missing or malformed fields (a `revision` that is not `scope@number`, for one).
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(text)
     }
@@ -138,6 +170,8 @@ pub fn scope_to_string(scope: &Resource) -> String {
     scope.path.iter().map(ToString::to_string).collect::<Vec<_>>().join("/")
 }
 
+/// Parses the text [`scope_to_string`] produces. Never fails: empty segments are skipped, and a
+/// segment without `:` becomes a step of that kind with no id.
 pub fn scope_from_str(text: &str) -> Resource {
     let path = text
         .split('/')
