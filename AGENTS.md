@@ -13,6 +13,7 @@ Two parts: [working in this repository](#working-in-this-repository) and [using 
 | `crates/strig-macros` | `policy!` and `include_policy!` |
 | `crates/strig-node` | The npm package (`js/` holds the TypeScript; native module through N-API, WebAssembly for the browser) |
 | `crates/strig-python`, `crates/strig-wasi`, `bindings/go`, `bindings/jvm` | Python package, the C-ABI WebAssembly module, and the Go and JVM bindings that run it |
+| `crates/strig-serverd`, `deploy/` | The deployable `strig-server` binary (TOML config, authn, write API, reload), its Dockerfile, compose example and Helm chart |
 | `crates/strig-cli`, `strig-lsp`, `strig-inspect` | `strig test`, the language server, the inspector |
 | `docs/` | Versioning and deprecation policy, migration, audit format, benchmarks |
 | `fuzz/`, `playground/`, `editors/`, `examples/` | Fuzz targets, the browser playground, the VS Code extension, runnable examples |
