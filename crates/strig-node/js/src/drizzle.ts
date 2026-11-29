@@ -45,4 +45,25 @@ export function toWhere<P extends string>(filter: ListFilter<P>, mapping: Drizzl
   return compileFilter(filter, mapping, emitter(peer()));
 }
 
+/**
+ * The Drizzle adapter: turns the result of `engine.list(...)` into a drizzle-orm `SQL` condition.
+ *
+ * `where` holds for every allowed row and also for the rows `residual` leaves open. With a residue, `settled` holds
+ * only for rows that are allowed whatever the residue says. `drizzle-orm` is a peer dependency, loaded on the first
+ * translation. A kind or attribute with no mapped column throws `OrmFilterError`, never an unfiltered query.
+ *
+ * @example
+ * ```ts
+ * import { drizzle } from '@the-hades-organization/strig/drizzle';
+ *
+ * const listing = engine.list(ctx, subject, 'document.view', 'document', { layout: ['document', 'project', 'org'] });
+ * const { where } = drizzle.toWhere(listing, {
+ *   kind: 'document',
+ *   id: documents.id,
+ *   paths: { project: documents.projectId, org: documents.orgId },
+ *   attrs: { owner: documents.ownerId },
+ * });
+ * const rows = await db.select().from(documents).where(where);
+ * ```
+ */
 export const drizzle: OrmAdapter<SQL, AnyColumn> = { toWhere: (filter, mapping) => toWhere(filter, mapping) };

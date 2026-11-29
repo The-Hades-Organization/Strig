@@ -7,7 +7,9 @@ import { messageFor } from './remote.js';
 import type { Failure, RemoteClient } from './remote.js';
 
 // `any` keeps the request type the caller's framework gives it (Express `Request`, Fastify `FastifyRequest`, a Nest context's request).
+/** Decide in this process with an `Engine`. */
 export interface LocalMode<Req = any> {
+  /** The engine that decides. */
   engine: Engine;
   /** The grants to decide on; a function gets the request (per-tenant contexts). */
   context: Context | ((request: Req) => Context);
@@ -19,15 +21,19 @@ export interface LocalMode<Req = any> {
   subjectRef?: (request: Req) => { type: string; id?: string };
 }
 
+/** Options shared by the Express, Fastify and NestJS integrations. Nothing is inferred from the request: you supply each part. */
 export interface AuthorizerOptions<Req = any> {
-  /** The caller. `null` or `undefined` answers 401. */
+  /** The caller, read synchronously from the request. `null` or `undefined` answers 401. */
   subject: (request: Req) => Subject | null | undefined;
+  /** The permission to check, or a function of the request. Required unless the route supplies it. */
   permission?: string | ((request: Req) => string);
+  /** The resource to check on, or a function of the request. Required unless the route supplies it. */
   resource?: Resource | ((request: Req) => Resource);
   /** Attributes for conditions (remote mode). */
   env?: (request: Req) => Record<string, unknown> | undefined;
   /** Exactly one of `local` and `remote`. */
   local?: LocalMode<Req>;
+  /** Decide on the decision server through this client. */
   remote?: RemoteClient;
   /** Default 403. Every status must be an integer from 400 to 599. */
   denyStatus?: number;
@@ -41,14 +47,18 @@ export interface AuthorizerOptions<Req = any> {
   onError?: (error: unknown, request: Req) => void;
 }
 
+/** Body of every refusal. The `message` is fixed text of this package; the decision service's own text is never passed on. */
 export interface ErrorBody {
+  /** `code` is a stable identifier such as `forbidden`, `unauthenticated` or `internal`. */
   error: { code: string; message: string };
 }
 
 type RefusalKind = 'deny' | 'failure' | 'unauthenticated' | 'error';
 
+/** Result of one authorization: `allow`, or a refusal with the status and body to send. */
 export type Outcome = { kind: 'allow' } | { kind: RefusalKind; status: number; body: ErrorBody };
 
+/** Per-route replacement of the options' `permission` and `resource`. */
 export type Override<Req> = { permission?: string; resource?: AuthorizerOptions<Req>['resource'] };
 
 type Refuse = (kind: RefusalKind, code: string) => Outcome;
@@ -61,8 +71,10 @@ const body = (code: string): ErrorBody => ({ error: { code, message: Object.hasO
 
 /** Thrown by `requirePeer` when an optional framework is not installed. */
 export class MissingPeerError extends Error {
+  /** Name of the package that is not installed. */
   readonly peer: string;
 
+  /** `subpath` is the entry point that needed it, used in the message. */
   constructor(peer: string, subpath: string, cause: unknown) {
     super(`@the-hades-organization/strig/${subpath} needs the optional peer dependency "${peer}". Install it with: npm install ${peer}`, { cause });
     this.name = 'MissingPeerError';

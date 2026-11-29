@@ -29,18 +29,34 @@ import type { Resource } from './protocol.js';
 
 export type { StrigStatus } from './client-bridge.js';
 
+/** Options of `provideStrig`. */
 export interface StrigOptions {
   /** Open the stream while the injector lives. Default `true`; never connects on the server. */
   connect?: boolean;
 }
 
+/** Injection token holding the `PermissionClient` given to `provideStrig`. */
 export const STRIG_CLIENT = new InjectionToken<PermissionClient<any>>('STRIG_CLIENT');
+/** Injection token holding the `StrigOptions` given to `provideStrig`. */
 export const STRIG_OPTIONS = new InjectionToken<StrigOptions>('STRIG_OPTIONS');
 
 type Reactive<T> = T | Signal<T>;
 const read = <T>(value: Reactive<T>): T => (isSignal(value) ? (value as Signal<T>)() : value);
 
-/** Registers the client and `StrigService`: `provideStrig(client)` in `bootstrapApplication` or in a route's `providers`. */
+/**
+ * Registers the client and `StrigService`, in `bootstrapApplication` or in a route's `providers`. The service
+ * connects the client while its injector lives, except on the server.
+ *
+ * @example
+ * ```ts
+ * import { bootstrapApplication } from '@angular/platform-browser';
+ * import { provideStrig } from '@the-hades-organization/strig/angular';
+ *
+ * bootstrapApplication(AppComponent, { providers: [provideStrig(client)] });
+ * ```
+ *
+ * In a template, `<button *strigCan="'project.edit'; resource: project">Edit</button>` shows the button on an allow.
+ */
 export function provideStrig<P extends string>(client: PermissionClient<P>, options: StrigOptions = {}): EnvironmentProviders {
   return makeEnvironmentProviders([
     { provide: STRIG_CLIENT, useValue: client },
@@ -49,6 +65,7 @@ export function provideStrig<P extends string>(client: PermissionClient<P>, opti
   ]);
 }
 
+/** Signals and checks over the client given to `provideStrig`. Every answer denies on the server. */
 @Injectable()
 export class StrigService<P extends string = string> {
   private readonly bridge = bridgeFor(inject(STRIG_CLIENT) as PermissionClient<P>);
@@ -59,6 +76,7 @@ export class StrigService<P extends string = string> {
   /** Connection state: `connected`, `resyncing`, `behind` (a required revision not reached yet) and the last `error`. */
   readonly status: Signal<StrigStatus> = this.state.asReadonly();
 
+  /** Subscribes to the client and, unless `connect` is `false` or this is the server, connects it. Released on destroy. */
   constructor() {
     const destroyRef = inject(DestroyRef);
     const unsubscribe = this.bridge.subscribe(() => {
@@ -123,6 +141,7 @@ export class StrigCanDirective<P extends string = string> {
     this.fallback.set(value);
   }
 
+  /** Reads `StrigService` and shows or hides the template as decisions change. */
   constructor() {
     const allowed = inject(StrigService<P>).can(this.permission, this.resource);
     effect(() => {
@@ -135,6 +154,7 @@ export class StrigCanDirective<P extends string = string> {
   }
 }
 
+/** Options of `strigCanActivate`. */
 export interface StrigGuardOptions {
   /** How long to wait for capabilities before denying. Default 5000 ms. */
   waitMs?: number;

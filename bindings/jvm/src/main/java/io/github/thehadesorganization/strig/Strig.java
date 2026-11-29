@@ -18,13 +18,43 @@ public final class Strig {
   }
 
   /**
-   * Policy-language text to the policy JSON. A syntax error is {@code DSL_PARSE} and an invalid
-   * policy {@code DSL_VALIDATE}; both carry {@link StrigException#diagnostics()}.
+   * Compiles policy-language text to the policy JSON, the same document {@link Engine} takes as its
+   * spec.
+   *
+   * <p>A syntax error is {@code DSL_PARSE} and an invalid policy {@code DSL_VALIDATE}; both carry
+   * {@link StrigException#diagnostics()}.
+   *
+   * <pre>{@code
+   * Map<String, Object> policy = Strig.compile("""
+   *     language blocks
+   *
+   *     target_kinds = [org]
+   *
+   *     permission org.read {
+   *       targets = [org]
+   *     }
+   *     """);
+   * try (Engine engine = new Engine(policy)) {
+   *   // ...
+   * }
+   * }</pre>
+   *
+   * @param text the policy-language source
+   * @return the policy JSON
+   * @throws StrigException with {@code DSL_PARSE} or {@code DSL_VALIDATE}
    */
   public static Map<String, Object> compile(String text) {
     return compile(text, null);
   }
 
+  /**
+   * Compiles policy-language text, naming the file it came from in the diagnostics.
+   *
+   * @param text the policy-language source
+   * @param file the file name for diagnostics, or {@code null}
+   * @return the policy JSON
+   * @throws StrigException with {@code DSL_PARSE} or {@code DSL_VALIDATE}
+   */
   public static Map<String, Object> compile(String text, String file) {
     Map<String, Object> a = new HashMap<>();
     a.put("text", text);
@@ -34,7 +64,13 @@ public final class Strig {
     return Wasm.JSON.convertValue(dsl().call("dsl.compile", a), new TypeReference<Map<String, Object>>() {});
   }
 
-  /** Text in the canonical layout. */
+  /**
+   * Formats policy-language text in the canonical layout.
+   *
+   * @param text the policy-language source
+   * @return the formatted text
+   * @throws StrigException with {@code DSL_PARSE} when the text does not parse
+   */
   public static String format(String text) {
     Map<String, Object> a = new HashMap<>();
     a.put("text", text);

@@ -7,19 +7,27 @@ import type { Change, Resource, ServerMessage } from './protocol.js';
 const sameScope = (a: Resource, b: Resource): boolean =>
   a.path.length === b.path.length && a.path.every((x, i) => sameAnchor(x, b.path[i]!));
 
+/** Options of `PermissionClient`. */
 export interface PermissionClientOptions {
-  /** SSE or WebSocket endpoint */
+  /** SSE or WebSocket endpoint. A relative URL is resolved against `location` in the browser. */
   url: string | URL;
+  /** Default `'sse'`. */
   transport?: 'sse' | 'websocket';
+  /** Scopes to watch from the first connection. More can be added with `watch`. */
   scopes?: Resource[];
-  /** result of `load()` */
+  /** The result of `load()`; only its `Context` class is used. */
   strig: Pick<Strig, 'Context'>;
-  /** engine built with the same spec as the server */
+  /** Engine built with the same spec as the server. */
   engine: Engine<string>;
+  /** Extra headers for the SSE request. WebSocket connections cannot send headers. */
   headers?: Record<string, string>;
+  /** `fetch` for SSE. Default `globalThis.fetch`. */
   fetch?: typeof fetch;
+  /** WebSocket class. Default `globalThis.WebSocket`. */
   WebSocket?: typeof WebSocket;
+  /** First wait before reconnecting, in milliseconds. It doubles after each failure. Default 500. */
   reconnectMinMs?: number;
+  /** Longest wait before reconnecting, in milliseconds. Default 10000. */
   reconnectMaxMs?: number;
   /**
    * Read-your-writes: decide only from capabilities computed at this revision (`scope@value`) or
@@ -58,16 +66,51 @@ interface Entry {
   revision?: string;
 }
 
+/**
+ * Receives capabilities from the server and decides locally with the same engine.
+ *
+ * Every decision fails closed: with no capabilities for a scope that contains the resource, while a required
+ * revision is not reached, and after a dropped connection, the answer is deny. The client reconnects on its own with
+ * a doubling delay.
+ *
+ * @example
+ * ```ts
+ * import { load, scopeFromString } from '@the-hades-organization/strig';
+ * import { PermissionClient } from '@the-hades-organization/strig/client';
+ *
+ * const strig = await load();
+ * const client = new PermissionClient({
+ *   url: '/strig/events',
+ *   strig,
+ *   engine: new strig.Engine(spec), // the same spec the server uses
+ *   scopes: [scopeFromString('org:acme')],
+ * }).connect();
+ *
+ * client.on('capabilities', () => {
+ *   client.can('project.edit', scopeFromString('project:p1/org:acme')); // true or false, decided locally
+ * });
+ * ```
+ */
 export class PermissionClient<P extends string = string> {
+  /** Endpoint given in the options. */
   readonly url: string | URL;
+  /** Transport in use. */
   readonly transport: 'sse' | 'websocket';
+  /** Scopes being watched. Use `watch` and `unwatch` to change them. */
   scopes: Resource[];
+  /** The `load()` result given in the options. */
   readonly strig: Pick<Strig, 'Context'>;
+  /** Engine that makes the local decisions. */
   readonly engine: Engine<string>;
+  /** Extra headers sent with the SSE request. */
   readonly headers: Record<string, string>;
+  /** `fetch` used for SSE. */
   readonly fetch: typeof fetch;
+  /** WebSocket class used for the websocket transport. */
   readonly WebSocket: typeof WebSocket;
+  /** First reconnect delay, in milliseconds. */
   readonly minDelay: number;
+  /** Longest reconnect delay, in milliseconds. */
   readonly maxDelay: number;
   private entries = new Map<string, Entry>();
   private listeners = new Map<EventType, Set<Listener>>();
@@ -81,6 +124,7 @@ export class PermissionClient<P extends string = string> {
   /** Set when this client ends the connection itself (to watch another scope), so the entries stay. */
   private restarting = false;
 
+  /** Builds the client without opening a connection; call `connect` for that. */
   constructor(options: PermissionClientOptions) {
     this.url = options.url;
     this.transport = options.transport ?? 'sse';
@@ -113,11 +157,24 @@ export class PermissionClient<P extends string = string> {
     this.abort?.abort();
   }
 
+  /**
+   * Listens for an event and returns the function that removes the listener.
+   *
+   * `open` carries the server's `hello`; `capabilities` each set received; `change` each change that affects a
+   * watched scope; `resync` the server asking to drop everything; `revision` a new required revision;
+   * `error` a transport or server error; `disconnect` the end of one connection (the client then reconnects);
+   * `close` the end of the client after `close()`.
+   */
   on(type: 'open', listener: (message: HelloMessage) => void): () => void;
+  /** Listens for each capability set the server sends. */
   on(type: 'capabilities', listener: (message: CapabilitiesMessage) => void): () => void;
+  /** Listens for each change the server reports for a watched scope. */
   on(type: 'change', listener: (change: Change) => void): () => void;
+  /** Listens for a resync request, a new required revision, the end of a connection or the end of the client. */
   on(type: 'resync' | 'revision' | 'disconnect' | 'close', listener: () => void): () => void;
+  /** Listens for transport and server errors. They never throw out of the client. */
   on(type: 'error', listener: (error: Error) => void): () => void;
+  /** Implementation signature of `on`. */
   on(type: EventType, listener: Listener): () => void {
     let set = this.listeners.get(type);
     if (!set) this.listeners.set(type, (set = new Set()));
@@ -129,6 +186,7 @@ export class PermissionClient<P extends string = string> {
     for (const listener of this.listeners.get(type) ?? []) (listener as (payload: EventPayloads[T]) => void)(payload);
   }
 
+  /** Opens the connection and keeps it open, reconnecting after failures. Does nothing when already connected. */
   connect(): this {
     if (!this.closed) return this;
     this.closed = false;
@@ -149,6 +207,7 @@ export class PermissionClient<P extends string = string> {
     this.socket?.close();
   }
 
+  /** Starts watching more scopes. Scopes already watched are ignored. Takes effect on the open connection. */
   watch(scopes: Resource[]): void {
     const fresh = scopes.filter((s) => !this.scopes.some((t) => sameScope(s, t)));
     if (!fresh.length) return;
@@ -156,6 +215,7 @@ export class PermissionClient<P extends string = string> {
     this.resubscribe({ type: 'watch', scopes: fresh });
   }
 
+  /** Stops watching scopes and drops their capabilities, so decisions under them deny. */
   unwatch(scopes: Resource[]): void {
     this.scopes = this.scopes.filter((s) => !scopes.some((t) => sameScope(s, t)));
     for (const scope of scopes) this.entries.delete(scopeToString(scope));
@@ -202,6 +262,7 @@ export class PermissionClient<P extends string = string> {
     return entries.length === 0 || entries.some((e) => revisionReached(this.required!, e.revision) !== 'yes');
   }
 
+  /** The capability set received for exactly this scope, or `undefined` when none has arrived. */
   capabilities(scope: Resource): CapabilitySet | undefined {
     return this.entries.get(scopeToString(scope))?.set;
   }
@@ -220,6 +281,7 @@ export class PermissionClient<P extends string = string> {
     return this.engine.decide(entry.context, field === undefined ? request : { ...request, field });
   }
 
+  /** `true` only when `decide` allows. A missing capability set, a revision not reached or a deny all give `false`. */
   can(permission: PermissionArg<P>, resource: Resource, field?: string): boolean {
     return this.decide(permission, resource, field).effect === 'allow';
   }

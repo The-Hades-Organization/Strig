@@ -30,11 +30,21 @@ import type {
   Subject,
 } from './index.js';
 
+/**
+ * Why a `PendingStore` refused a call.
+ *
+ * - `PENDING_DUPLICATE`: `put` with an id that is already taken.
+ * - `PENDING_UNKNOWN`: no request has that id.
+ * - `PENDING_NOT_PENDING`: `update` on a request that was already decided or has expired.
+ */
 export type PendingStoreErrorCode = 'PENDING_DUPLICATE' | 'PENDING_UNKNOWN' | 'PENDING_NOT_PENDING';
 
+/** Thrown by a `PendingStore`, and by the flows that read one, when a request is missing, duplicated or already decided. */
 export class PendingStoreError extends Error {
+  /** The reason; match on it, not on the message. */
   readonly code: PendingStoreErrorCode;
 
+  /** Builds the error with `code` and a message that names the request. */
   constructor(code: PendingStoreErrorCode, message: string) {
     super(message);
     this.name = 'PendingStoreError';
@@ -44,8 +54,11 @@ export class PendingStoreError extends Error {
 
 /** Where the requests are kept. `put` refuses a taken id; `update` refuses a request that is no longer pending. */
 export interface PendingStore {
+  /** The request with this id, or `undefined`. */
   get(id: string): Promise<PendingRequest | undefined> | PendingRequest | undefined;
+  /** Stores a new request. Throws `PENDING_DUPLICATE` when the id is taken. */
   put(request: PendingRequest): Promise<void> | void;
+  /** Replaces a request that is still pending with its decided form. Throws `PENDING_UNKNOWN` or `PENDING_NOT_PENDING`. */
   update(request: PendingRequest): Promise<void> | void;
   /** Every request, whatever its status, oldest first. */
   list(): Promise<PendingRequest[]> | PendingRequest[];
@@ -58,26 +71,33 @@ export interface PendingStore {
 
 /** The three calls of the engine the flow needs. `Engine` has them. */
 export interface ApprovalEngine {
+  /** Applies a change at once, or turns it into a pending request, according to the approval rules. */
   propose(input: ProposeInput): ProposeResult;
+  /** Approves or rejects a pending request. */
   resolve(input: ResolveInput): ResolveResult;
+  /** Marks the pending requests whose expiry has come as expired. */
   expire(input: ExpireInput): ExpireResult;
   /** Needed by `Approvals.reviewImpact`. `Engine` has it. */
   reviewImpact?(input: ReviewImpactInput): ReviewImpactResult;
 }
 
+/** A `PendingStore` that keeps the requests in memory, for tests and single-process use. It copies what it stores and returns. */
 export class MemoryPendingStore implements PendingStore {
   private readonly requests = new Map<string, PendingRequest>();
 
+  /** A copy of the request with this id, or `undefined`. */
   get(id: string): PendingRequest | undefined {
     const found = this.requests.get(id);
     return found && structuredClone(found);
   }
 
+  /** Stores a copy of the request. Throws `PENDING_DUPLICATE` when the id is taken. */
   put(request: PendingRequest): void {
     if (this.requests.has(request.id)) throw new PendingStoreError('PENDING_DUPLICATE', `request "${request.id}" already exists`);
     this.requests.set(request.id, structuredClone(request));
   }
 
+  /** Replaces a pending request. Throws `PENDING_UNKNOWN`, or `PENDING_NOT_PENDING` when the stored one is already decided. */
   update(request: PendingRequest): void {
     const stored = this.requests.get(request.id);
     if (!stored) throw new PendingStoreError('PENDING_UNKNOWN', `request "${request.id}" does not exist`);
@@ -85,6 +105,7 @@ export class MemoryPendingStore implements PendingStore {
     this.requests.set(request.id, structuredClone(request));
   }
 
+  /** Replaces a request whatever its status, provided the state is the same as the stored one; otherwise `PENDING_NOT_PENDING`. */
   annotate(request: PendingRequest): void {
     const stored = this.requests.get(request.id);
     if (!stored) throw new PendingStoreError('PENDING_UNKNOWN', `request "${request.id}" does not exist`);
@@ -92,14 +113,17 @@ export class MemoryPendingStore implements PendingStore {
     this.requests.set(request.id, structuredClone(request));
   }
 
+  /** Copies of every request, oldest `requestedAt` first and by id on a tie. */
   list(): PendingRequest[] {
     return [...this.requests.values()].map((r) => structuredClone(r)).sort((a, b) => a.requestedAt - b.requestedAt || (a.id < b.id ? -1 : 1));
   }
 }
 
+/** Configuration of {@link Approvals}. */
 export interface ApprovalsOptions {
   /** Which kinds of change wait for approval, and who approves them. Without a rule for a kind, it applies at once. */
   approval: ApprovalRule[];
+  /** Rules checked when a change is proposed and again when it is approved; a violation refuses the step. */
   invariants?: InvariantSpec[];
   /** The audit of every step. `prevHash` starts the chain; the flow carries the head from one call to the next. */
   audit?: ApplyInput['audit'];
@@ -111,9 +135,13 @@ export interface ApprovalsOptions {
   now?: () => number;
 }
 
+/** Options every call of the flows accepts. */
 export interface CallOptions {
+  /** The instant of the step, in milliseconds UTC. Without it the flow's `now` option applies, then the engine's clock. */
   now?: number;
+  /** Extra fields recorded in the audit of the step. */
   meta?: Record<string, unknown>;
+  /** Relation tuples that hold for this call only, for invariants that read relations. */
   tuples?: unknown[];
   /**
    * The subjects as the host stores them now, with their current roles. An approval of a role change reads the
@@ -122,19 +150,51 @@ export interface CallOptions {
   subjects?: Subject[];
 }
 
+/** Options of {@link Approvals.propose}. */
 export interface ProposeOptions extends CallOptions {
+  /** The id of the request. Default: `newId()` of the options, then `crypto.randomUUID()`. A taken id throws `PENDING_DUPLICATE`. */
   id?: string;
+  /** From this instant (ms UTC) on nobody can decide the request. */
   expiresAt?: number;
 }
 
+/** Options of {@link Approvals.approve} and {@link Approvals.reject}. */
 export interface DecideOptions extends CallOptions {
   /** Runs after the engine accepts an approval and before the request is marked approved: persist the grants (and the roles) here. A throw leaves the request pending. */
   persist?: (result: Extract<ResolveResult, { ok: true }>) => Promise<void> | void;
 }
 
+/**
+ * Approval flow for changes to the grants. A change the policy covers waits as a pending request; another actor
+ * approves or rejects it, and the author never approves their own.
+ *
+ * The engine judges every step and the invariants run again at approval over the grants passed then. A request
+ * left undecided past its `expiresAt` cannot be decided. When `options.audit` is set, each step is audited and the
+ * hash chain carries from one call to the next.
+ *
+ * @example
+ * ```ts
+ * import { Approvals, MemoryPendingStore } from '@the-hades-organization/strig/approvals';
+ *
+ * const flow = new Approvals(engine, new MemoryPendingStore(), {
+ *   approval: [{ kind: 'add', permission: 'grants.manage', resource: project }],
+ *   invariants: [{ kind: 'no_self_management' }],
+ * });
+ * const proposed = await flow.propose(ana, { add: grant }, currentGrants, { id: 'r1' });
+ * if (proposed.ok && !proposed.applied) {
+ *   // waits for someone else
+ *   const done = await flow.approve('r1', caio, currentGrants, { persist: (r) => saveGrants(r.grants) });
+ *   if (!done.ok) console.log(done.code); // 'REFUSED', 'EXPIRED' or 'NOT_PENDING'
+ * }
+ * ```
+ */
 export class Approvals {
   private head: string | undefined;
 
+  /**
+   * Builds the flow over an engine, a store for the requests and the rules. The audit chain starts at
+   * `options.audit.prevHash`; the flow keeps the head of the chain in memory, so use one instance per chain.
+   */
   constructor(
     private readonly engine: ApprovalEngine,
     readonly store: PendingStore,
@@ -250,19 +310,25 @@ export class Approvals {
 
 /** The one call of the engine the elevation flow needs. `Engine` has it. */
 export interface ElevationEngine {
+  /** Runs one step of the elevation flow (`request`, `approve`, `reject`, `revoke`, `close_review`). */
   elevate(input: ElevateInput): ElevateResult;
 }
 
+/** Configuration of {@link Elevations}. */
 export interface ElevationsOptions {
   /** What can be elevated and how: maximum duration, approver permission, justification and break-glass. Without a rule, the request is refused. */
   elevation: ElevationRule[];
+  /** Rules checked on every step that changes grants or roles; a violation refuses the step. */
   invariants?: InvariantSpec[];
   /** The audit of every step. Break-glass needs `level: 'forensic'`; its record is written in `closed` mode whatever `failMode` says. */
   audit?: ApplyInput['audit'];
+  /** Computes the impact of every change, as in `ApprovalsOptions.impact`. */
   impact?: ImpactOptions;
+  /** The instant of a step, in ms UTC, when the call gives none. Default: the engine's clock. */
   now?: () => number;
 }
 
+/** Options of the {@link Elevations} calls that can change grants or roles. */
 export interface ElevationPersistOptions extends CallOptions {
   /** Runs after the engine accepts the step and before the store keeps it: persist the grants (and the roles) here. A throw leaves the store as it was. */
   persist?: (result: Extract<ElevateResult, { ok: true }>) => Promise<void> | void;
@@ -276,6 +342,7 @@ export interface ElevationPersistOptions extends CallOptions {
 export class Elevations {
   private head: string | undefined;
 
+  /** Builds the flow over an engine, a store that has `annotate` and the rules. One instance keeps one audit chain. */
   constructor(
     private readonly engine: ElevationEngine,
     readonly store: PendingStore,
@@ -308,6 +375,7 @@ export class Elevations {
     return result;
   }
 
+  /** Refuses the pending elevation `id` with a reason. Nothing is persisted besides the new status. */
   async reject(id: string, approver: Subject, reason: string, current: Grant[], options: CallOptions = {}): Promise<ElevateResult> {
     const request = await this.load(id);
     const result = this.step({ op: 'reject', request, by: approver, reason }, current, options);
@@ -389,11 +457,22 @@ export class Elevations {
   }
 }
 
+/**
+ * Why a `RecertStore` refused a call.
+ *
+ * - `RECERT_DUPLICATE`: `put` with an id that is already taken.
+ * - `RECERT_UNKNOWN`: no campaign has that id.
+ * - `RECERT_CLOSED`: `update` on a campaign that is closed.
+ * - `RECERT_STALE`: `update` with a `revision` that is not the stored one plus one.
+ */
 export type RecertStoreErrorCode = 'RECERT_DUPLICATE' | 'RECERT_UNKNOWN' | 'RECERT_CLOSED' | 'RECERT_STALE';
 
+/** Thrown by a `RecertStore`, and by `Recertifications`, when a campaign is missing, duplicated, closed or stale. */
 export class RecertStoreError extends Error {
+  /** The reason; match on it, not on the message. */
   readonly code: RecertStoreErrorCode;
 
+  /** Builds the error with `code` and a message that names the campaign. */
   constructor(code: RecertStoreErrorCode, message: string) {
     super(message);
     this.name = 'RecertStoreError';
@@ -406,9 +485,13 @@ export class RecertStoreError extends Error {
  * one: a stale write is `RECERT_STALE` and a write to a closed campaign is `RECERT_CLOSED`.
  */
 export interface RecertStore {
+  /** The campaign with this id, or `undefined`. */
   get(id: string): Promise<Campaign | undefined> | Campaign | undefined;
+  /** Stores a new campaign. Throws `RECERT_DUPLICATE` when the id is taken. */
   put(campaign: Campaign): Promise<void> | void;
+  /** Replaces an open campaign with its next revision. Throws `RECERT_UNKNOWN`, `RECERT_CLOSED` or `RECERT_STALE`. */
   update(campaign: Campaign): Promise<void> | void;
+  /** Every campaign, whatever its status. */
   list(): Promise<Campaign[]> | Campaign[];
 }
 
@@ -419,24 +502,29 @@ export function checkRecertUpdate(stored: Campaign | undefined, next: Campaign):
   if (stored.revision + 1 !== next.revision) throw new RecertStoreError('RECERT_STALE', `campaign "${next.id}" changed since it was read`);
 }
 
+/** A `RecertStore` that keeps the campaigns in memory, for tests and single-process use. It copies what it stores and returns. */
 export class MemoryRecertStore implements RecertStore {
   private readonly campaigns = new Map<string, Campaign>();
 
+  /** A copy of the campaign with this id, or `undefined`. */
   get(id: string): Campaign | undefined {
     const found = this.campaigns.get(id);
     return found && structuredClone(found);
   }
 
+  /** Stores a copy of the campaign. Throws `RECERT_DUPLICATE` when the id is taken. */
   put(campaign: Campaign): void {
     if (this.campaigns.has(campaign.id)) throw new RecertStoreError('RECERT_DUPLICATE', `campaign "${campaign.id}" already exists`);
     this.campaigns.set(campaign.id, structuredClone(campaign));
   }
 
+  /** Replaces an open campaign with its next revision; the refusals are those of {@link checkRecertUpdate}. */
   update(campaign: Campaign): void {
     checkRecertUpdate(this.campaigns.get(campaign.id), campaign);
     this.campaigns.set(campaign.id, structuredClone(campaign));
   }
 
+  /** Copies of every campaign, oldest `openedAt` first and by id on a tie. */
   list(): Campaign[] {
     return [...this.campaigns.values()].map((c) => structuredClone(c)).sort((a, b) => a.openedAt - b.openedAt || (a.id < b.id ? -1 : 1));
   }
@@ -444,18 +532,23 @@ export class MemoryRecertStore implements RecertStore {
 
 /** The one call of the engine the recertification flow needs. `Engine` has it. */
 export interface RecertEngine {
+  /** Runs one step of the recertification flow (`open`, `decide`, `close`, `report`). */
   recertify(input: RecertifyInput): RecertifyResult;
 }
 
+/** Configuration of {@link Recertifications}. */
 export interface RecertificationsOptions {
+  /** Rules checked when a revocation goes through the governance; a violation refuses the decision. */
   invariants?: InvariantSpec[];
   /** The audit of every step: opening, each decision and the closing. */
   audit?: ApplyInput['audit'];
   /** Computes the impact of revoking every item when the campaign opens. */
   impact?: ImpactOptions;
+  /** The instant of a step, in ms UTC, when the call gives none. Default: the engine's clock. */
   now?: () => number;
 }
 
+/** Options of the {@link Recertifications} calls that can revoke grants or roles. */
 export interface RecertPersistOptions extends CallOptions {
   /** Runs after the engine accepts the step and before the store keeps it: persist the grants (and the roles) here. A throw leaves the store as it was. */
   persist?: (result: Extract<RecertifyResult, { ok: true }>) => Promise<void> | void;
@@ -470,6 +563,7 @@ export interface RecertPersistOptions extends CallOptions {
 export class Recertifications {
   private head: string | undefined;
 
+  /** Builds the flow over an engine and a store. One instance keeps one audit chain. */
   constructor(
     private readonly engine: RecertEngine,
     readonly store: RecertStore,

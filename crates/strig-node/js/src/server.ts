@@ -6,19 +6,28 @@ import type { CapabilitySet, Context as ContextClass, Engine, Grant, Subject } f
 import { changeAffects, encodeSse, PROTOCOL_VERSION, revisionReached, sameAnchor } from './protocol.js';
 import type { Anchor, Change, ChangeKind, ClientMessage, Resource, ServerMessage } from './protocol.js';
 
+/** A channel that carries changes between hub instances (memory, Redis, Postgres). */
 export interface Transport {
+  /** Sends a change to the other instances. */
   publish(change: Change): Promise<void>;
   /** Returns the function that cancels the subscription. `onReset` warns that changes may have been lost. */
   subscribe(onChange: (change: Change) => void, onReset?: () => void): Promise<() => Promise<unknown> | unknown>;
 }
 
+/** Computes the capability set of `subject` under `scope`. A rejection is reported as `source_unavailable` and never as an allow. */
 export type Provider = (subject: Subject, scope: Resource) => Promise<CapabilitySet>;
 
+/** Options for one client session. */
 export interface SessionOptions {
+  /** Hub whose changes the session follows. */
   hub: Hub;
+  /** The caller, already authenticated by you. A change addressed to another subject id does not reach this session. */
   subject: Subject;
+  /** Scopes watched from the start (after `scopeFilter` and `maxScopes`). */
   scopes?: Resource[];
+  /** Source of capabilities. Without it the session sends no capabilities. */
   provider?: Provider;
+  /** Interval between `ping` messages in milliseconds. Default 25000; `0` turns them off. */
   heartbeatMs?: number;
   /**
    * The revision (`scope@value`) of the data this instance has loaded, for read-your-writes. Without
@@ -53,30 +62,45 @@ const isScope = (value: unknown): value is Resource =>
 
 const isScopeList = (value: unknown): value is Resource[] => Array.isArray(value) && value.every(isScope);
 
+/** A running client session. */
 export interface Session {
+  /** Resolves once the capabilities of the starting scopes have been sent. */
   ready: Promise<void>;
+  /**
+   * Handles one client message, as an object or as the JSON text received over WebSocket. Answers go through
+   * `send`; a malformed message gets `invalid_message`. Text that is not JSON throws.
+   */
   handle(message: string | ClientMessage): Promise<void>;
+  /** Stops following the hub and the heartbeat. Call it when the connection ends. */
   close(): void;
 }
 
 const GLOBAL_ANCHOR: Anchor = { kind: 'global' };
 
+/** Builds a `Change` with the fields `Hub.publish` fills (`origin`, `seq`, `at`) left empty. `extra` overrides any field. */
 export function change(kind: ChangeKind, scope: Anchor, extra: Partial<Change> = {}): Change {
   return { kind, scope, origin: '', seq: 0, at: 0, ...extra };
 }
 
+/**
+ * Fan-out point for changes inside one process, optionally relayed to other instances through a `Transport`.
+ * A session follows the hub, and calling `publish` after a write tells every affected session to resend capabilities.
+ */
 export class Hub {
+  /** Id of this hub, stamped on what it publishes so a relay does not deliver it back. */
   readonly origin: string;
   private readonly transport: Transport | undefined;
   private seq = 0;
   private readonly listeners = new Set<(change: Change) => void>();
   private stopRelay: (() => Promise<unknown> | unknown) | undefined;
 
+  /** `origin` defaults to 16 random hex digits. Without a `transport` the hub is local to the process. */
   constructor(options: { origin?: string; transport?: Transport } = {}) {
     this.origin = options.origin ?? Math.random().toString(16).slice(2).padEnd(16, '0').slice(0, 16);
     this.transport = options.transport;
   }
 
+  /** Calls `listener` for every change the hub delivers and returns the function that stops it. */
   subscribe(listener: (change: Change) => void): () => void {
     this.listeners.add(listener);
     return () => {
@@ -84,6 +108,7 @@ export class Hub {
     };
   }
 
+  /** Hands a change to the local listeners as it is, without stamping or sending it on. A listener that throws does not stop the others. */
   deliver(item: Change): void {
     for (const listener of [...this.listeners]) {
       try {
@@ -94,6 +119,10 @@ export class Hub {
     }
   }
 
+  /**
+   * Stamps the change (`origin`, a new `seq`, and `at` when it is `0`), delivers it locally and then sends it through
+   * the transport. Returns the stamped change. It rejects if the transport fails, after local delivery.
+   */
   async publish(item: Change): Promise<Change> {
     const stamped = { ...item, origin: this.origin, seq: ++this.seq, at: item.at || Date.now() };
     this.deliver(stamped);
@@ -112,6 +141,7 @@ export class Hub {
     );
   }
 
+  /** Stops the relay started by `startRelay`. */
   async close(): Promise<void> {
     await this.stopRelay?.();
     this.stopRelay = undefined;
@@ -263,8 +293,29 @@ const SSE_HEADERS = {
 };
 
 /**
- * SSE `Response` (Bun.serve, Deno, Hono, any runtime with the Fetch API). It takes no request, so it reads nothing
- * from the query: pass the client's `min_revision` as `options.minRevision`.
+ * Opens a session and returns it as an SSE `Response` (Bun.serve, Deno, Hono, any runtime with the Fetch API).
+ * The session ends when the client disconnects. Authenticate the caller before building `subject`; the server
+ * takes it as given. The function takes no request, so it reads nothing from the query: pass the client's
+ * `min_revision` as `options.minRevision`.
+ *
+ * @example
+ * ```ts
+ * import { load, scopeFromString } from '@the-hades-organization/strig';
+ * import { Hub, change, engineProvider, sseResponse } from '@the-hades-organization/strig/server';
+ *
+ * const { Engine, Context } = await load();
+ * const engine = new Engine(spec);
+ * const hub = new Hub();
+ * const provider = engineProvider({ engine, Context, loadGrants: (subject, scope) => db.grantsFor(subject, scope) });
+ *
+ * Bun.serve({
+ *   fetch: (request) =>
+ *     sseResponse({ hub, provider, subject: authenticate(request), scopes: [scopeFromString('org:acme')] }),
+ * });
+ *
+ * // After writing a grant, tell the sessions that watch the scope.
+ * await hub.publish(change('grants', { kind: 'org', id: 'acme' }));
+ * ```
  */
 export function sseResponse(options: SessionOptions): Response {
   const encoder = new TextEncoder();
@@ -337,13 +388,19 @@ const parse = (text: string): Change | undefined => {
 
 /** `redis` (node-redis v4+) and Bun's `RedisClient`: `publish(channel, text)` and `subscribe(channel, (text) => ...)`. */
 export interface RedisPublisher {
+  /** Publishes `message` on `channel`. */
   publish(channel: string, message: string): unknown;
 }
 
+/** What `redisTransport` needs from the subscribing connection. */
 export interface RedisSubscriber {
+  /** Calls `listener` with each message published on `channel`. */
   subscribe(channel: string, listener: (message: string) => void): unknown;
+  /** Stops listening to `channel`. */
   unsubscribe(channel: string): unknown;
+  /** Optional. Lets the transport notice a reconnection, which becomes `resync` because messages may have been lost. */
   on?(event: 'reconnecting' | 'ready', listener: () => void): unknown;
+  /** Optional. Removes a listener added with `on`. */
   off?(event: 'reconnecting' | 'ready', listener: () => void): unknown;
 }
 
@@ -389,12 +446,19 @@ export function redisTransport({
   };
 }
 
+/** What `ioredisTransport` needs from the subscribing connection. */
 export interface IoredisSubscriber {
+  /** Subscribes to `channel`; messages arrive through the `message` event. */
   subscribe(channel: string): unknown;
+  /** Stops listening to `channel`. */
   unsubscribe(channel: string): unknown;
+  /** Listens for messages on subscribed channels. */
   on(event: 'message', listener: (channel: string, message: string) => void): unknown;
+  /** Listens for reconnections, which become `resync`. */
   on(event: 'reconnecting', listener: () => void): unknown;
+  /** Removes a `message` listener. */
   off(event: 'message', listener: (channel: string, message: string) => void): unknown;
+  /** Removes a `reconnecting` listener. */
   off(event: 'reconnecting', listener: () => void): unknown;
 }
 
@@ -433,13 +497,19 @@ export function ioredisTransport({
 
 /** What `notify` needs: a `Pool`, `Client` or the `pg` transaction. */
 export interface Queryable {
+  /** Runs `sql` with positional parameters (`$1`, `$2`...). */
   query(sql: string, params?: unknown[]): Promise<unknown>;
 }
 
+/** The dedicated, connected `pg` `Client` that `pgTransport` listens on. */
 export interface PgListener extends Queryable {
+  /** Listens for `NOTIFY` messages. */
   on(event: 'notification', listener: (message: { channel: string; payload?: string | undefined }) => void): unknown;
+  /** Listens for the end of the connection, which becomes `resync` because notices may have been lost. */
   on(event: 'end', listener: () => void): unknown;
+  /** Removes a `notification` listener. */
   off(event: 'notification', listener: (message: { channel: string; payload?: string | undefined }) => void): unknown;
+  /** Removes an `end` listener. */
   off(event: 'end', listener: () => void): unknown;
 }
 
@@ -481,6 +551,10 @@ export function pgTransport({
   };
 }
 
+/**
+ * Sends `item` as JSON with `pg_notify` on `channel`. Postgres limits a payload to under 8000 bytes. Inside a
+ * transaction the notice goes out only if the transaction commits.
+ */
 export async function notify(queryable: Queryable, channel: string, item: Change): Promise<void> {
   await queryable.query('SELECT pg_notify($1, $2)', [channel, JSON.stringify(item)]);
 }

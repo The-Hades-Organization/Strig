@@ -48,7 +48,7 @@ A release is its own pull request, made by a maintainer:
 
 1. Move `Unreleased` in `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD` and leave an empty `Unreleased`. Every breaking entry has its before, after and step in [docs/migration.md](docs/migration.md).
 2. Set the version in the workspace (`[workspace.package]` and `[workspace.dependencies]` in `Cargo.toml`), in `crates/strig-node/js/package.json` and in `Cargo.lock`. The crates and the npm package share one number, chosen by [docs/versioning.md](docs/versioning.md).
-3. After the pull request is merged, tag `vx.y.z` on `main`. The release workflow verifies, builds the native modules and the wasm, generates the SBOMs, creates the GitHub release with the notes from the changelog, publishes the crates in dependency order and the npm packages with provenance.
+3. After the pull request is merged and the CI of `main` passed on the merge commit, tag `vx.y.z` and `bindings/go/vx.y.z` on that commit and push both (only admins can create release tags). The Go module is resolved from the second tag. The release workflow verifies, builds the native modules and the wasm, generates the SBOMs, creates the GitHub release with the notes from the changelog, publishes the crates in dependency order and the npm packages with provenance.
 
 ## Deprecating
 
@@ -60,6 +60,7 @@ Follow the [deprecation policy](docs/versioning.md#deprecation-policy): mark the
 - A change that can open access where it was closed before (a strategy, an override, condition evaluation) needs a test showing the deny case still denies.
 - A breaking change needs a line under **Breaking** in `CHANGELOG.md` and an entry in [docs/migration.md](docs/migration.md).
 - Update both READMEs (`README.md` and `README.pt-BR.md`) when you change something documented there, and add a line to `CHANGELOG.md` under `Unreleased`.
+- Every public item of a binding needs documentation: TSDoc, a docstring, a Go doc comment that starts with the name, or Javadoc. CI measures it per binding (`node scripts/doc-coverage.mjs` in `crates/strig-node/js`; `python3 scripts/doc-coverage.py python|go|java`) and fails below 90%.
 - Commit messages follow `<type>: <description>` (`feat`, `fix`, `refactor`, `test`, `docs`, `chore`).
 
 By contributing you agree that your contribution is licensed under the [MIT License](LICENSE).
@@ -74,7 +75,7 @@ Issues e pull requests são bem-vindos em português ou inglês.
 - **Funcionalidade nova ou mudança de comportamento:** abra uma issue antes, para combinarmos o desenho antes do código.
 - **Segurança:** pelo [SECURITY.md](SECURITY.md), nunca por issue pública.
 - **Pacote npm:** o pacote principal leva JS, wasm e loader; cada plataforma tem o seu pacote nativo (`crates/strig-node/scripts/platforms.json`), montado e fixado em `optionalDependencies` pela release (`scripts/package-platforms.mjs`). Plataforma nova = entrada no `platforms.json`, na matriz do `release.yml` e no `switch` de `js/src/node.ts`.
-- **Release:** uma PR só dela, feita por quem mantém: `Unreleased` do `CHANGELOG.md` vira `## [x.y.z] - AAAA-MM-DD`, a versão sobe no workspace (`Cargo.toml`, `workspace.dependencies`), em `package.json` e no `Cargo.lock`, e depois do merge se cria a tag `vx.y.z` na `main`, que dispara o workflow de release. A versão segue o [docs/versioning.md](docs/versioning.md).
+- **Release:** uma PR só dela, feita por quem mantém: `Unreleased` do `CHANGELOG.md` vira `## [x.y.z] - AAAA-MM-DD`, a versão sobe no workspace (`Cargo.toml`, `workspace.dependencies`), em `package.json` e no `Cargo.lock`, e depois do merge, com o CI da `main` verde no commit, se criam as tags `vx.y.z` (que dispara o workflow de release) e `bindings/go/vx.y.z` (de onde o Go resolve o módulo) nesse commit; só admin cria tag de release. A versão segue o [docs/versioning.md](docs/versioning.md).
 - **Depreciação:** siga a [política](docs/versioning.md#deprecation-policy): `#[deprecated]` em Rust, `@deprecated` mais `process.emitWarning` com código `STRIG_DEPnnn` em JS, aviso na linguagem de políticas; o comportamento se mantém, entra em **Deprecated** no changelog com o substituto, e a remoção espera a próxima major (antes da 1.0, ao menos uma minor).
 - **Benchmarks:** `cargo bench -p strig --bench engine` e `node bench/bench.mjs` em `crates/strig-node/js`; ficam fora do CI. Atualize o [docs/benchmarks.md](docs/benchmarks.md) quando mexer no caminho da decisão.
 - **Fuzzing:** `./fuzz/run.sh <alvo> [segundos]` (nightly + `cargo install cargo-fuzz`); os alvos e as sementes ficam em `fuzz/`. Um crash vira teste de regressão comum; o workflow `fuzz` roda uma rodada curta por PR e uma longa à noite.

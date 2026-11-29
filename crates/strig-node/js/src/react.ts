@@ -17,14 +17,41 @@ const noopSubscribe = (): (() => void) => () => {};
 const alwaysDisconnected = (): StrigStatus => DISCONNECTED;
 const alwaysDenied = (): boolean => false;
 
+/** Props of `StrigProvider`. */
 export interface StrigProviderProps<P extends string = string> {
+  /** The client whose capabilities the hooks and `<Can>` read. */
   client: PermissionClient<P>;
   /** Open the stream on mount and close it on unmount. Default `true`; never connects on the server. */
   connect?: boolean;
+  /** The tree that can use the hooks. */
   children?: ReactNode;
 }
 
-/** Makes `client` available to `useCan`, `<Can>` and `useStrigStatus`. */
+/**
+ * Makes `client` available to `useCan`, `<Can>` and `useStrigStatus`, and connects it while mounted. Without a
+ * provider above them, every check denies.
+ *
+ * @example
+ * ```tsx
+ * import { Can, StrigProvider, useCan } from '@the-hades-organization/strig/react';
+ *
+ * const project = scopeFromString('project:p1/org:acme');
+ *
+ * function Toolbar() {
+ *   const canEdit = useCan('project.edit', project);
+ *   return canEdit ? <button>Edit</button> : null;
+ * }
+ *
+ * export const App = () => (
+ *   <StrigProvider client={client}>
+ *     <Toolbar />
+ *     <Can permission="project.delete" resource={project} fallback={null}>
+ *       <button>Delete</button>
+ *     </Can>
+ *   </StrigProvider>
+ * );
+ * ```
+ */
 export function StrigProvider<P extends string = string>({ client, connect = true, children }: StrigProviderProps<P>): ReactNode {
   const bridge = useMemo(() => bridgeFor(client), [client]);
   useEffect(() => (connect ? bridge.retain() : undefined), [bridge, connect]);
@@ -60,11 +87,15 @@ export function useRequireRevision(): (revision: string) => void {
   return useMemo(() => (revision: string) => bridge?.requireRevision(revision), [bridge]);
 }
 
+/** Props of `<Can>`. */
 export interface CanProps<P extends string = string> {
+  /** Permission to check. */
   permission: PermissionArg<P>;
+  /** Resource to check on. */
   resource: Resource;
   /** Rendered when access is not allowed (including while there is no decision). */
   fallback?: ReactNode;
+  /** Rendered when access is allowed. */
   children?: ReactNode;
 }
 
@@ -84,6 +115,7 @@ const LOADING: StrigEngineState = Object.freeze({ status: 'loading', strig: unde
 
 const EngineContext = createContext<StrigEngineState>(LOADING);
 
+/** Props of `StrigEngineProvider`. */
 export interface StrigEngineProviderProps<P extends string = string> {
   /**
    * Builds the client once the engine is loaded, for example `new PermissionClient({ strig, engine: new strig.Engine(spec), ... })`.
@@ -96,6 +128,7 @@ export interface StrigEngineProviderProps<P extends string = string> {
   wasm?: string | URL | Response | BufferSource | WebAssembly.Module;
   /** Open the stream once ready. Default `true`; never connects on the server. */
   connect?: boolean;
+  /** Rendered at once, before and after the engine loads. */
   children?: ReactNode;
 }
 
@@ -134,11 +167,12 @@ export function StrigEngineProvider<P extends string = string>({ create, load, w
   return createElement(EngineContext.Provider, { value: state }, inner);
 }
 
-/** State of the local engine. Without an `StrigEngineProvider` it stays `loading`. */
+/** State of the local engine. Without a `StrigEngineProvider` it stays `loading`. */
 export function useStrigEngine(): StrigEngineState {
   return useContext(EngineContext);
 }
 
+/** Answer of `useCanState`. */
 export interface CanState {
   /** `true` only when `ready` and the engine allowed. */
   allowed: boolean;
