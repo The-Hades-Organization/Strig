@@ -1,24 +1,24 @@
-//! `strig-inspect fmt`: reescreve arquivos `.strig` no layout canônico, ou só diz quais mudariam.
+//! `strig-inspect fmt`: rewrites `.strig` files in the canonical layout, or only says which would change.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use strig::dsl::{fs as policy_fs, print};
 
-/// O que o comando encontrou, na ordem em que olhou os arquivos.
+/// What the command found, in the order it looked at the files.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Os arquivos fora do layout canônico: reescritos, ou só listados com `--check`.
+    /// The files outside the canonical layout: rewritten, or only listed with `--check`.
     pub changed: Vec<PathBuf>,
-    /// Quantos já estavam formatados.
+    /// How many were already formatted.
     pub unchanged: usize,
-    /// Um erro por arquivo que não pôde ser lido ou compilado; o texto começa por `arquivo:linha:coluna`
-    /// quando o erro tem posição.
+    /// One error per file that could not be read or compiled; the text starts with `file:line:column`
+    /// when the error has a position.
     pub errors: Vec<String>,
 }
 
 impl Report {
-    /// Se tudo estava formatado e nada falhou.
+    /// Whether everything was formatted and nothing failed.
     pub fn is_clean(&self) -> bool {
         self.changed.is_empty() && self.errors.is_empty()
     }
@@ -40,7 +40,7 @@ fn files_of(path: &Path) -> Result<Vec<PathBuf>, String> {
     files.sort();
     if files.len() > policy_fs::MAX_FILES {
         return Err(format!(
-            "{}: mais de {} arquivos .strig",
+            "{}: more than {} .strig files",
             path.display(),
             policy_fs::MAX_FILES
         ));
@@ -61,11 +61,11 @@ fn one(file: &Path, check: bool) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Formata um arquivo, ou os `.strig` de um diretório (sem descer em subdiretórios). Com `check`
-/// nada é escrito. Um arquivo com erro não impede os outros.
+/// Formats a file, or the `.strig` files of a directory (without descending into subdirectories). With `check`
+/// nothing is written. A file with an error does not stop the others.
 ///
 /// # Errors
-/// O caminho não existe ou o diretório não pôde ser listado.
+/// The path does not exist or the directory could not be listed.
 pub fn run(path: &Path, check: bool) -> Result<Report, String> {
     let mut report = Report::default();
     for file in files_of(path)? {

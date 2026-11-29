@@ -1,8 +1,8 @@
-//! Servidor de demonstração: SSE, WebSocket, a spec do motor para o frontend e uma rota que
-//! concede permissão e avisa os clientes conectados.
+//! Demo server: SSE, WebSocket, the engine spec for the frontend and a route that
+//! grants a permission and notifies the connected clients.
 //!
-//! `cargo run -p strig-axum --example server` (porta em `PORT`, padrão 3000; a escolhida é
-//! impressa na saída). O usuário vem do cabeçalho `x-user` (padrão `alice`).
+//! `cargo run -p strig-axum --example server` (port in `PORT`, default 3000; the chosen one is
+//! printed to the output). The user comes from the `x-user` header (default `alice`).
 
 use std::sync::{Arc, RwLock};
 
@@ -98,7 +98,7 @@ async fn engine_spec() -> impl IntoResponse {
     Json(serde_json::from_str::<serde_json::Value>(SPEC).unwrap())
 }
 
-/// Concede `permission` a `user` em `project:<id>` e avisa os clientes.
+/// Grants `permission` to `user` on `project:<id>` and notifies the clients.
 async fn grant(
     State(app): State<App>,
     Path((project, user, permission)): Path<(String, String, String)>,

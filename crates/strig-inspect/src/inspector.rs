@@ -6,8 +6,8 @@ use strig::{
 
 use crate::scenario::{LoadError, Scenario};
 
-/// Um cenário carregado e o motor montado a partir dele, com um conjunto de grants que pode ser
-/// alterado para simular ("e se este grant não existisse?", "e se eu concedesse aquilo?").
+/// A loaded scenario and the engine built from it, with a set of grants that can be
+/// changed to simulate ("what if this grant did not exist?", "what if I granted that?").
 pub struct Inspector {
     scenario: Scenario,
     engine: Engine,
@@ -16,15 +16,15 @@ pub struct Inspector {
     added: Vec<Grant>,
 }
 
-/// Linha × coluna de uma matriz de acesso.
+/// Row × column of an access matrix.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Matrix {
     pub resource: String,
     pub permissions: Vec<String>,
     pub subjects: Vec<String>,
-    /// `cells[permissão][sujeito]`: efeito com os grants simulados.
+    /// `cells[permission][subject]`: effect with the simulated grants.
     pub cells: Vec<Vec<Effect>>,
-    /// O mesmo, com os grants originais do cenário.
+    /// The same, with the scenario's original grants.
     pub baseline: Vec<Vec<Effect>>,
 }
 
@@ -33,7 +33,7 @@ impl Matrix {
         self.cells[permission][subject] != self.baseline[permission][subject]
     }
 
-    /// Células que a simulação mudou: (permissão, sujeito, antes, depois).
+    /// Cells the simulation changed: (permission, subject, before, after).
     pub fn changes(&self) -> Vec<(&str, &str, Effect, Effect)> {
         let mut out = Vec::new();
         for (p, row) in self.cells.iter().enumerate() {
@@ -73,7 +73,7 @@ impl Inspector {
         })
     }
 
-    /// Troca o cenário mantendo a simulação (grants desligados e acrescentados).
+    /// Swaps the scenario keeping the simulation (disabled and added grants).
     pub fn replace(&mut self, scenario: Scenario) -> Result<(), LoadError> {
         let mut next = Self::new(scenario)?;
         next.disabled = std::mem::take(&mut self.disabled);
@@ -86,7 +86,7 @@ impl Inspector {
         &self.scenario
     }
 
-    /// As relações do cenário, para montar um `Context` igual ao que a avaliação usa.
+    /// The scenario's relations, to build a `Context` equal to the one the evaluation uses.
     pub fn tuples(&self) -> &InMemoryTuples {
         &self.tuples
     }
@@ -113,7 +113,7 @@ impl Inspector {
             .ok_or_else(|| InspectError::UnknownResource(name.to_string()))
     }
 
-    // Simulação
+    // Simulation
 
     pub fn is_enabled(&self, grant_id: &str) -> bool {
         !self.disabled.contains(grant_id)
@@ -125,7 +125,7 @@ impl Inspector {
         }
     }
 
-    /// Acrescenta um grant só na simulação. Um id repetido substitui o anterior.
+    /// Adds a grant only in the simulation. A repeated id replaces the previous one.
     pub fn add(&mut self, grant: Grant) {
         self.added.retain(|g| g.id != grant.id);
         self.added.push(grant);
@@ -144,7 +144,7 @@ impl Inspector {
         !self.disabled.is_empty() || !self.added.is_empty()
     }
 
-    /// Os grants em vigor na simulação.
+    /// The grants in effect in the simulation.
     pub fn active_grants(&self) -> Vec<Grant> {
         self.scenario
             .grants
@@ -155,7 +155,7 @@ impl Inspector {
             .collect()
     }
 
-    // Avaliação
+    // Evaluation
 
     fn explain_with(&self, grants: &[Grant], subject: &Subject, permission: &str, resource: &Resource) -> Explanation {
         let ctx = Context::new(&grants)
@@ -168,7 +168,7 @@ impl Inspector {
         self.explain_with(&self.active_grants(), subject, permission, resource)
     }
 
-    /// Como [`Inspector::explain`], com os grants originais do cenário.
+    /// Like [`Inspector::explain`], with the scenario's original grants.
     pub fn explain_baseline(&self, subject: &Subject, permission: &str, resource: &Resource) -> Explanation {
         self.explain_with(&self.scenario.grants, subject, permission, resource)
     }
@@ -217,7 +217,7 @@ impl Inspector {
             .collect()
     }
 
-    /// Cada permissão do catálogo para cada sujeito do cenário sobre `resource`.
+    /// Each catalog permission for each scenario subject on `resource`.
     pub fn matrix(&self, resource: &str) -> Result<Matrix, InspectError> {
         let target = self.resource(resource)?;
         let permissions = self.permissions();

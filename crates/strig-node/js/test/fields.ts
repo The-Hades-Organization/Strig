@@ -1,6 +1,6 @@
-// Permissão por campo: `allowedFields`, `field` no pedido (nas duas vias, objeto e texto), o
-// rastro por campo, a máscara `pickAllowed` e o formato de capacidades para leitores antigos. Roda nos
-// dois alvos (N-API e wasm); `run.js` importa este arquivo.
+// Per-field permission: `allowedFields`, `field` in the request (both ways, object and text), the
+// per-field trace, the `pickAllowed` mask and the capabilities format for old readers. Runs in
+// both targets (N-API and wasm); `run.js` imports this file.
 import assert from 'node:assert/strict';
 import { load, scopeFromString, pickAllowed } from '../dist/node.js';
 import type { BindingError, DecisionRequest, FieldSet, Grant, Subject } from '../dist/index.js';
@@ -41,7 +41,7 @@ const ask = (permission: string, field?: string): DecisionRequest => ({ subject:
 const grants = [grant('view', 'doc.view', 'allow'), grant('edit', 'doc.edit', 'allow'), grant('lock', 'doc.edit', 'deny', ['status'])];
 
 for (const backend of ['native', 'wasm'] as const) {
-  await test(`${backend}: allowedFields lista o que o editor pode mexer`, async () => {
+  await test(`${backend}: allowedFields lists what the editor can touch`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec(true));
     const ctx = new Context({ grants, now: NOW });
@@ -50,21 +50,21 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(engine.allowedFields(ctx, ask('doc.nope')), { kind: 'none' });
   });
 
-  await test(`${backend}: sem campos declarados, o resto vem como all_except`, async () => {
+  await test(`${backend}: without declared fields, the rest comes as all_except`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec(false));
     const ctx = new Context({ grants, now: NOW });
     assert.deepEqual(engine.allowedFields(ctx, ask('doc.edit')), { kind: 'all_except', fields: ['status'] });
   });
 
-  await test(`${backend}: o campo do pedido vale em check, decide e explain, pelo objeto e pelo texto`, async () => {
+  await test(`${backend}: the request field applies in check, decide and explain, by object and by text`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec(true));
     const ctx = new Context({ grants, now: NOW });
     assert.equal(engine.check(ctx, ask('doc.edit', 'title')), true);
     assert.equal(engine.check(ctx, ask('doc.edit', 'status')), false);
-    assert.equal(engine.check(ctx, ask('doc.edit', 'bogus')), false, 'campo fora do catálogo nega');
-    assert.equal(engine.check(ctx, ask('doc.edit')), false, 'o recurso inteiro inclui o campo negado');
+    assert.equal(engine.check(ctx, ask('doc.edit', 'bogus')), false, 'a field outside the catalog denies');
+    assert.equal(engine.check(ctx, ask('doc.edit')), false, 'the whole resource includes the denied field');
     const slow = Object.assign(Object.create({}), { ...ask('doc.edit', 'status'), subject: Object.assign(new (class Boxed {})(), ana) });
     assert.equal(engine.check(ctx, slow), false);
     assert.deepEqual(engine.checkMany(ctx, [ask('doc.edit', 'title'), ask('doc.edit', 'status')]), [true, false]);
@@ -73,7 +73,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(explanation.decision.effect, 'deny');
   });
 
-  await test(`${backend}: explainFields diz quem deu e quem tirou cada campo`, async () => {
+  await test(`${backend}: explainFields says who gave and who took away each field`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec(true));
     const ctx = new Context({ grants, now: NOW });
@@ -85,25 +85,25 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(explanation.fields.find((f) => f.field === 'title')!.deniedBy ?? [], []);
   });
 
-  await test(`${backend}: um grant com campo que o catálogo não declara é recusado`, async () => {
+  await test(`${backend}: a grant with a field the catalog does not declare is refused`, async () => {
     const { Engine } = await load({ backend });
     const engine = new Engine(spec(true));
     engine.validateGrant(grant('g', 'doc.edit', 'allow', ['title']));
     assert.throws(() => engine.validateGrant(grant('g', 'doc.edit', 'allow', ['titel'])), (e: BindingError) => /titel/.test(e.message));
   });
 
-  await test(`${backend}: capacidades com campos levam a forma segura e a real, e decidem iguais depois de recarregadas`, async () => {
+  await test(`${backend}: capabilities with fields carry the safe and the real form, and decide the same once reloaded`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec(true));
     const ctx = new Context({ grants: [grant('view', 'doc.view', 'allow'), grant('edit', 'doc.edit', 'allow', ['title'])], now: NOW });
     const set = engine.capabilities(ctx, ana, p1);
-    assert.deepEqual(set.grants.map((g) => g.id), ['view'], 'o leitor antigo não vê allow com campo');
+    assert.deepEqual(set.grants.map((g) => g.id), ['view'], 'the old reader does not see an allow with a field');
     assert.equal(set.withFields?.length, 2);
     const loaded = new Context({ now: NOW });
     loaded.loadCapabilities(JSON.parse(JSON.stringify(set)));
     assert.deepEqual(engine.allowedFields(loaded, ask('doc.edit')), { kind: 'only', fields: ['title'] });
     const plain = engine.capabilities(new Context({ grants: [grant('view', 'doc.view', 'allow')], now: NOW }), ana, p1);
-    assert.equal('withFields' in plain, false, 'sem campos o formato é o de sempre');
+    assert.equal('withFields' in plain, false, 'without fields the format is the usual one');
   });
 }
 
@@ -120,9 +120,9 @@ await test('pickAllowed mascara a resposta pelos campos permitidos', () => {
     body: 'b',
     address: { street: 's' },
   });
-  assert.equal(doc.address.city, 'c', 'a entrada não muda');
+  assert.equal(doc.address.city, 'c', 'the input does not change');
   assert.deepEqual(pickAllowed(doc, only('missing', '__proto__.x', 'constructor')), {});
   assert.equal(({} as Record<string, unknown>).x, undefined);
 });
 
-if (failures) console.log(`# fields: ${failures} falha(s)`);
+if (failures) console.log(`# fields: ${failures} failure(s)`);

@@ -1,4 +1,4 @@
-//! RBAC com herança, ABAC com condição e ReBAC no mesmo motor.
+//! RBAC with inheritance, ABAC with a condition and ReBAC in the same engine.
 
 mod support;
 

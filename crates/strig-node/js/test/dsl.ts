@@ -1,4 +1,4 @@
-// A linguagem de políticas no binding, nos dois alvos (N-API e wasm). `run.js` importa este arquivo.
+// The policy language in the binding, in both targets (N-API and wasm). `run.js` imports this file.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,7 @@ const CORPUS = new URL('../../../strig/tests/dsl/corpus/', import.meta.url);
 const LANGUAGES: PolicyLanguage[] = ['blocks', 'rules', 'actors'];
 const SCENARIOS = ['roles', 'relations', 'late', 'conditions'];
 const source = (scenario: string, language: string) => readFileSync(new URL(`${scenario}.${language}.strig`, CORPUS), 'utf8');
-// A origem dos comentários diz de onde eles vieram, e isso muda com a sintaxe.
+// The origin of the comments says where they came from, and that changes with the syntax.
 const content = (policy: PolicyDocument) => {
   const copy = structuredClone(policy) as Omit<PolicyDocument, 'notes'> & { notes?: Partial<PolicyNote>[] };
   for (const note of copy.notes ?? []) delete note.origin;
@@ -22,7 +22,7 @@ const failure = (fn: () => unknown): DslError => {
   } catch (error) {
     return error as DslError;
   }
-  assert.fail('devia lançar');
+  assert.fail('should have thrown');
 };
 
 let failures = 0;
@@ -38,7 +38,7 @@ async function test(name: string, fn: () => unknown) {
 }
 
 const KINDS = 'language blocks\n\ntarget_kinds = [org]\n';
-const READ = 'language blocks\n\npermission org.read {\n  targets = [org]\n}\n'; // sem o kind: não vale
+const READ = 'language blocks\n\npermission org.read {\n  targets = [org]\n}\n'; // without the kind: not valid
 const kindWith = (kind: string) => `${'language blocks'}\n\ntarget_kinds = [${kind}]\n\npermission ${kind}.read {\n  targets = [${kind}]\n}\n`;
 const ORG = kindWith('org');
 const DOC = kindWith('doc');
@@ -50,7 +50,7 @@ const invalid = <T>(value: unknown): T => value as unknown as T;
 for (const backend of ['native', 'wasm'] as const) {
   const strig = await load({ backend });
 
-  await test(`${backend}: os três tipos dão o mesmo JSON`, () => {
+  await test(`${backend}: the three kinds give the same JSON`, () => {
     for (const scenario of SCENARIOS) {
       const [blocks, rules, actors] = LANGUAGES.map((l) => content(strig.compile(source(scenario, l))));
       assert.deepEqual(rules, blocks, scenario);
@@ -58,7 +58,7 @@ for (const backend of ['native', 'wasm'] as const) {
     }
   });
 
-  await test(`${backend}: ida e volta pelo JSON em cada tipo`, () => {
+  await test(`${backend}: round trip through JSON in each kind`, () => {
     for (const scenario of SCENARIOS) {
       for (const language of LANGUAGES) {
         const policy = strig.compile(source(scenario, language));
@@ -68,7 +68,7 @@ for (const backend of ['native', 'wasm'] as const) {
     }
   });
 
-  await test(`${backend}: convert entre todos os pares`, () => {
+  await test(`${backend}: convert between all pairs`, () => {
     for (const from of LANGUAGES) {
       for (const to of LANGUAGES) {
         const converted = strig.convert(source('roles', from), to);
@@ -78,7 +78,7 @@ for (const backend of ['native', 'wasm'] as const) {
     }
   });
 
-  await test(`${backend}: erro de leitura traz posição e dica`, () => {
+  await test(`${backend}: a read error carries position and hint`, () => {
     const error = failure(() => strig.compile('language blocks\n\npermission {', { file: 'a.strig' }));
     assert.equal(error.code, 'DSL_PARSE');
     assert.ok(error instanceof Error);
@@ -92,14 +92,14 @@ for (const backend of ['native', 'wasm'] as const) {
     codes.parse = [...(codes.parse ?? []), error.code];
   });
 
-  await test(`${backend}: política que não vale é DSL_VALIDATE`, () => {
+  await test(`${backend}: a policy that is not valid is DSL_VALIDATE`, () => {
     const error = failure(() => strig.compile(READ));
     assert.equal(error.code, 'DSL_VALIDATE');
     assert.equal(error.diagnostics[0]?.file, '<input>');
     codes.validate = [...(codes.validate ?? []), error.code];
   });
 
-  await test(`${backend}: projeto misto junta fontes de tipos diferentes`, () => {
+  await test(`${backend}: a mixed project joins sources of different kinds`, () => {
     const policy = strig.loadProject([
       { path: 'org.strig', text: ORG },
       { path: 'doc.strig', text: strig.convert(DOC, 'rules') },
@@ -112,13 +112,13 @@ for (const backend of ['native', 'wasm'] as const) {
       { path: 'doc.strig', text: strig.convert(DOC, 'rules') },
       { path: 'org.strig', text: ORG },
     ]);
-    // Os kinds saem ordenados; a ordem das permissões é a das fontes, e não conta aqui.
+    // The kinds come out sorted; the order of the permissions is that of the sources, and does not count here.
     const byKey = (p: PolicyDocument) => ({ ...content(p), catalog: { ...p.catalog, permissions: [...p.catalog.permissions].sort((a, b) => a.key.localeCompare(b.key)) } });
     assert.deepEqual(byKey(reversed), byKey(policy));
     assert.deepEqual(policy.catalog.permissions.map((p) => p.key).sort(), ['doc.read', 'org.read', 'team.read']);
   });
 
-  await test(`${backend}: runTests devolve um resultado por caso`, () => {
+  await test(`${backend}: runTests returns one result per case`, () => {
     const policy = strig.compile(ORG);
     const ana = { kind: 'user', id: 'ana' };
     const check = (name: string, expect: 'allow' | 'deny', permission = 'org.read') => ({
@@ -139,7 +139,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.match(report.results[2]!.actual, /org\.raed/);
   });
 
-  await test(`${backend}: runTests recusa entrada que não é arquivo de teste`, () => {
+  await test(`${backend}: runTests refuses input that is not a test file`, () => {
     const policy = strig.compile(ORG);
     assert.equal(failure(() => strig.runTests(policy, [{ cases: [], extra: 1 } as never])).code, 'INVALID_INPUT');
     assert.equal(failure(() => strig.runTests(policy, { cases: [] } as never)).code, 'INVALID_ARGUMENT');
@@ -149,13 +149,13 @@ for (const backend of ['native', 'wasm'] as const) {
   const WITH_ROLE = `${ORG}\nrole r {\n}\n\nsubject user:ana {\n  assign r {\n  }\n}\n`;
   const GRANT_READ = '\ngrant g {\n  effect = allow\n  subject = role r\n  permission = org.read\n  target = org\n}\n';
 
-  await test(`${backend}: diff lista a decisão que muda e o grant responsável`, () => {
+  await test(`${backend}: diff lists the decision that changes and the responsible grant`, () => {
     const before = strig.compile(WITH_ROLE);
     const after = strig.compile(WITH_ROLE + GRANT_READ);
     const fixture = { resources: ['org:1'] };
     const found = strig.diff(before, after, { fixture });
     const ana = found.changes.find((c) => c.subject === 'user:ana');
-    assert.ok(ana, 'a mudança de user:ana');
+    assert.ok(ana, 'the change of user:ana');
     assert.deepEqual([ana.permission, ana.resource, ana.change], ['org.read', 'org:1', 'widened']);
     assert.equal(ana.after.grant, 'g');
     assert.equal(found.universe.partial, false);
@@ -163,14 +163,14 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(strig.diff(before, before, { fixture }).changes, []);
   });
 
-  await test(`${backend}: diff recusa opção e fixture inválidas`, () => {
+  await test(`${backend}: diff refuses an invalid option and fixture`, () => {
     const policy = strig.compile(WITH_ROLE);
     assert.equal(failure(() => strig.diff(policy, policy, { nope: 1 } as never)).code, 'INVALID_ARGUMENT');
     assert.equal(failure(() => strig.diff(policy, policy, { fixture: '{' })).code, 'INVALID_INPUT');
     assert.equal(failure(() => strig.diff({ nope: 1 } as never, policy)).code, 'INVALID_INPUT');
   });
 
-  await test(`${backend}: lint acha, ignora por código ou nome e recusa código desconhecido`, () => {
+  await test(`${backend}: lint finds, ignores by code or name and refuses an unknown code`, () => {
     const policy = strig.compile(WITH_ROLE);
     const found = strig.lint(policy);
     assert.ok(found.some((f) => f.name === 'unheld-permission' && f.code === 'L003'));
@@ -179,7 +179,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(failure(() => strig.lint(policy, { ignore: ['L999'] })).code, 'INVALID_ARGUMENT');
   });
 
-  await test(`${backend}: conflito entre fontes aponta os dois lados`, () => {
+  await test(`${backend}: a conflict between sources points at both sides`, () => {
     const full = ORG;
     const error = failure(() =>
       strig.loadProject([
@@ -189,14 +189,14 @@ for (const backend of ['native', 'wasm'] as const) {
     );
     assert.equal(error.code, 'DSL_CONFLICT');
     const clash = error.diagnostics.find((d) => d.related);
-    assert.ok(clash, 'um diagnóstico com os dois lados');
+    assert.ok(clash, 'a diagnostic with both sides');
     assert.equal(clash.file, 'b.strig');
     assert.equal(clash.related?.file, 'a.strig');
     assert.equal(typeof clash.related?.line, 'number');
     codes.conflict = [...(codes.conflict ?? []), error.code];
   });
 
-  await test(`${backend}: o que a sintaxe não diz é DSL_UNREPRESENTABLE`, () => {
+  await test(`${backend}: what the syntax cannot say is DSL_UNREPRESENTABLE`, () => {
     const policy = strig.compile(source('roles', 'blocks'));
     policy.notes = [
       { text: 'duas\nlinhas', anchor: { element: 'language', placement: 'before' }, origin: { file: 'f', language: 'blocks', line: 1, column: 1 } },
@@ -208,7 +208,7 @@ for (const backend of ['native', 'wasm'] as const) {
     }
   });
 
-  await test(`${backend}: format é canônico, idempotente e guarda os comentários`, () => {
+  await test(`${backend}: format is canonical, idempotent and keeps the comments`, () => {
     for (const scenario of SCENARIOS) {
       for (const language of LANGUAGES) {
         const text = source(scenario, language);
@@ -225,7 +225,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(strig.isFormatted(canonical), true);
   });
 
-  await test(`${backend}: format de fonte inválida diz a posição`, () => {
+  await test(`${backend}: format of an invalid source says the position`, () => {
     const error = failure(() => strig.format(READ, { file: 'x.strig' }));
     assert.equal(error.code, 'DSL_VALIDATE');
     assert.equal(error.diagnostics[0]?.file, 'x.strig');
@@ -233,16 +233,16 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(failure(() => strig.format(invalid(1))).code, 'INVALID_ARGUMENT');
   });
 
-  await test(`${backend}: argumento errado é INVALID_ARGUMENT`, () => {
+  await test(`${backend}: a wrong argument is INVALID_ARGUMENT`, () => {
     assert.equal(failure(() => strig.compile(invalid(1))).code, 'INVALID_ARGUMENT');
     assert.equal(failure(() => strig.convert(READ, invalid('yaml'))).code, 'INVALID_ARGUMENT');
     assert.equal(failure(() => strig.loadProject(invalid('x'))).code, 'INVALID_ARGUMENT');
-    // A mensagem de argumento errado também é a mesma nos dois alvos.
+    // The wrong-argument message is also the same in both targets.
     messages.push(failure(() => strig.compile(invalid(1))).message);
     assert.equal(failure(() => strig.print(invalid({ nada: 1 }), 'blocks')).code, 'INVALID_INPUT');
   });
 
-  await test(`${backend}: fonte repetida e fonte vazia`, () => {
+  await test(`${backend}: repeated source and empty source`, () => {
     const dup = failure(() =>
       strig.loadProject([
         { path: 'a.strig', text: KINDS },
@@ -255,7 +255,7 @@ for (const backend of ['native', 'wasm'] as const) {
   });
 }
 
-await test('N-API: loadProjectDir lê um diretório e o wasm não o tem', async () => {
+await test('N-API: loadProjectDir reads a directory and wasm does not have it', async () => {
   const native = (await load({ backend: 'native' })) as NativeStrig;
   const wasm = await load({ backend: 'wasm' });
   assert.equal((wasm as Partial<NativeStrig>).loadProjectDir, undefined);
@@ -272,12 +272,12 @@ await test('N-API: loadProjectDir lê um diretório e o wasm não o tem', async 
   }
 });
 
-await test(`os dois alvos recusam o que passa dos limites`, async () => {
+await test(`both targets refuse what exceeds the limits`, async () => {
   for (const backend of ['native', 'wasm'] as const) {
     const strig = await load({ backend });
     const big = `${KINDS}// ${'x'.repeat(4 * 1024 * 1024)}\n`;
     assert.equal(failure(() => strig.loadProject([{ path: 'big.strig', text: big }])).code, 'DSL_LIMIT', backend);
-    // Mais de 100 diagnósticos: o corte é em 100 e o 101º diz quantos ficaram de fora.
+    // More than 100 diagnostics: the cut is at 100 and the 101st says how many were left out.
     const many = Array.from({ length: 150 }, (_, i) => `permission org.p${i} {\n  targets = [org]\n}\n`).join('\n');
     const error = failure(() => strig.compile(`language blocks\n\n${many}`));
     assert.equal(error.diagnostics.length, 101, backend);
@@ -285,17 +285,17 @@ await test(`os dois alvos recusam o que passa dos limites`, async () => {
   }
 });
 
-await test('N-API: limites, links e diretório vazio em loadProjectDir', async () => {
+await test('N-API: limits, links and empty directory in loadProjectDir', async () => {
   const native = (await load({ backend: 'native' })) as NativeStrig;
   const dir = mkdtempSync(join(tmpdir(), 'strig-dsl-lim-'));
   const outside = mkdtempSync(join(tmpdir(), 'strig-dsl-out-'));
   try {
-    // diretório vazio: o que o núcleo já faz, uma política sem nada declarado
+    // empty directory: what the core already does, a policy with nothing declared
     const empty = join(dir, 'empty');
     mkdirSync(empty);
     assert.deepEqual(native.loadProjectDir(empty).catalog.permissions, []);
 
-    // symlink para fora e para dentro: recusado, e a mensagem nomeia o arquivo
+    // symlink outside and inside: refused, and the message names the file
     const real = join(dir, 'real');
     mkdirSync(real);
     writeFileSync(join(outside, 'secret.strig'), ORG);
@@ -310,13 +310,13 @@ await test('N-API: limites, links e diretório vazio em loadProjectDir', async (
     assert.equal(error.code, 'DSL_IO');
     assert.ok(error.message.includes('b.strig'), error.message);
 
-    // arquivo acima de 4 MiB
+    // file above 4 MiB
     const large = join(dir, 'large');
     mkdirSync(large);
     writeFileSync(join(large, 'big.strig'), `${KINDS}// ${'x'.repeat(4 * 1024 * 1024)}\n`);
     assert.equal(failure(() => native.loadProjectDir(large)).code, 'DSL_LIMIT');
 
-    // mais de 1024 arquivos
+    // more than 1024 files
     const many = join(dir, 'many');
     mkdirSync(many);
     for (let i = 0; i < 1025; i += 1) writeFileSync(join(many, `f${i}.strig`), KINDS);
@@ -327,14 +327,14 @@ await test('N-API: limites, links e diretório vazio em loadProjectDir', async (
   }
 });
 
-await test('paridade: os dois alvos dão os mesmos code e diagnósticos', async () => {
+await test('parity: both targets give the same code and diagnostics', async () => {
   for (const [name, list] of Object.entries(codes)) {
     assert.equal(list.length >= 2, true, name);
     assert.equal(new Set(list).size, 1, name);
   }
   const [native, wasm] = await Promise.all([load({ backend: 'native' }), load({ backend: 'wasm' })]);
   const bad = 'language blocks\n\npermission {';
-  assert.equal(new Set(messages).size, 1, 'mensagem de INVALID_ARGUMENT');
+  assert.equal(new Set(messages).size, 1, 'INVALID_ARGUMENT message');
   assert.deepEqual(failure(() => native.compile(bad)).diagnostics, failure(() => wasm.compile(bad)).diagnostics);
   assert.deepEqual(native.compile(source('roles', 'rules')), wasm.compile(source('roles', 'rules')));
 });

@@ -180,51 +180,53 @@ fn is_false(flag: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CatalogError {
-    #[error("chave inválida '{0}': use segmentos [a-z0-9_] separados por ponto")]
+    #[error("invalid key '{0}': use dot-separated segments of [a-z0-9_]")]
     InvalidKey(String),
-    #[error("chave duplicada '{0}'")]
+    #[error("duplicate key '{0}'")]
     DuplicateKey(String),
-    #[error("'{key}' é implicada por chave inexistente '{parent}'")]
+    #[error("'{key}' is implied by nonexistent key '{parent}'")]
     UnknownParent { key: String, parent: String },
-    #[error("'{key}' depende de chave inexistente '{prerequisite}'")]
+    #[error("'{key}' depends on nonexistent key '{prerequisite}'")]
     UnknownPrerequisite { key: String, prerequisite: String },
-    #[error("'{key}' mira o tipo '{target}', que o pré-requisito '{prerequisite}' não aceita: nunca seria permitida")]
+    #[error(
+        "'{key}' targets kind '{target}', which prerequisite '{prerequisite}' does not accept: it could never be allowed"
+    )]
     UnreachablePrerequisite {
         key: String,
         prerequisite: String,
         target: String,
     },
-    #[error("ciclo de pré-requisitos: {}", .0.join(" -> "))]
+    #[error("prerequisite cycle: {}", .0.join(" -> "))]
     PrerequisiteCycle(Vec<String>),
-    #[error("'{key}' mira tipo de alvo não registrado '{target}'")]
+    #[error("'{key}' targets unregistered target kind '{target}'")]
     UnknownTarget { key: String, target: String },
-    #[error("'{0}' não declara nenhum alvo")]
+    #[error("'{0}' declares no target")]
     NoTargets(String),
-    #[error("ciclo de implicação: {}", .0.join(" -> "))]
+    #[error("implication cycle: {}", .0.join(" -> "))]
     Cycle(Vec<String>),
-    #[error("'{key}' declara campo inválido '{field}': use segmentos [A-Za-z_][A-Za-z0-9_]* separados por ponto")]
+    #[error("'{key}' declares invalid field '{field}': use dot-separated segments of [A-Za-z_][A-Za-z0-9_]*")]
     InvalidField { key: String, field: String },
-    #[error("'{key}' declara o campo '{field}' mais de uma vez")]
+    #[error("'{key}' declares field '{field}' more than once")]
     DuplicateField { key: String, field: String },
     #[error("'{key}' viola a regra {rule}: {message}")]
     Rule { rule: String, key: String, message: String },
-    #[error("nome de conjunto inválido '{0}': use [a-z0-9_.-]")]
+    #[error("invalid set name '{0}': use [a-z0-9_.-]")]
     InvalidSetName(String),
-    #[error("conjunto '{0}' declarado mais de uma vez")]
+    #[error("set '{0}' declared more than once")]
     DuplicateSet(String),
-    #[error("o conjunto '{0}' precisa de ao menos dois membros distintos")]
+    #[error("set '{0}' needs at least two distinct members")]
     SetTooSmall(String),
     #[error("o conjunto '{set}' repete o membro '{member}'")]
     DuplicateSetMember { set: String, member: String },
-    #[error("o conjunto '{set}' cita a permissão inexistente '{member}'")]
+    #[error("set '{set}' names nonexistent permission '{member}'")]
     UnknownSetMember { set: String, member: String },
-    #[error("o conjunto '{set}' usa o escopo '{anchor}', que não é um tipo de alvo do catálogo")]
+    #[error("set '{set}' uses scope '{anchor}', which is not a target kind of the catalog")]
     UnknownSetAnchor { set: String, anchor: String },
-    #[error("a regra '{rule}' não declara permissões em '{side}'")]
+    #[error("rule '{rule}' declares no permissions in '{side}'")]
     EmptyConflictSide { rule: String, side: String },
-    #[error("a regra '{rule}' cita a permissão inexistente '{permission}'")]
+    #[error("rule '{rule}' names nonexistent permission '{permission}'")]
     UnknownConflictPermission { rule: String, permission: String },
-    #[error("a regra '{rule}' usa o atributo de histórico inválido '{attr}'")]
+    #[error("rule '{rule}' uses invalid history attribute '{attr}'")]
     InvalidHistoryAttr { rule: String, attr: String },
 }
 
@@ -234,7 +236,7 @@ pub struct CatalogErrors(pub Vec<CatalogError>);
 
 impl fmt::Display for CatalogErrors {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "catálogo inválido ({} erro(s)):", self.0.len())?;
+        writeln!(f, "invalid catalog ({} error(s)):", self.0.len())?;
         for error in &self.0 {
             writeln!(f, "  - {error}")?;
         }
@@ -298,9 +300,9 @@ impl CatalogRule for RequireMeta {
             return None;
         }
         match def.meta.get(&self.meta) {
-            None => Some(format!("falta o metadado '{}'", self.meta)),
+            None => Some(format!("missing metadata '{}'", self.meta)),
             Some(value) if !self.allowed.is_empty() && !self.allowed.contains(value) => {
-                Some(format!("'{}' fora dos valores aceitos: {value:?}", self.meta))
+                Some(format!("'{}' is outside the accepted values: {value:?}", self.meta))
             }
             Some(_) => None,
         }
@@ -974,7 +976,7 @@ mod tests {
     fn closure_rule() {
         let errors = base()
             .rule(FnRule::new("has_label", |def: &PermissionDef| {
-                def.label.is_none().then(|| "sem rótulo".to_string())
+                def.label.is_none().then(|| "no label".to_string())
             }))
             .permission(PermissionDef::new("a.edit").targets(["project"]))
             .build()

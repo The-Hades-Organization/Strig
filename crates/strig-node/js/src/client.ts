@@ -1,5 +1,5 @@
-// Cliente de tempo real: recebe as capacidades do servidor por SSE ou WebSocket e decide localmente
-// com o mesmo motor do servidor. Roda no navegador, no Node (>= 22 para WebSocket global) e no Bun.
+// Real-time client: receives the server's capabilities over SSE or WebSocket and decides locally
+// with the same engine as the server. Runs in the browser, in Node (>= 22 for global WebSocket) and in Bun.
 import type { CapabilitySet, Context, Decision, Engine, FieldSet, PermissionArg, Strig } from './index.js';
 import { parseRevision, readSse, resourceWithin, revisionReached, scopeToString, sameAnchor } from './protocol.js';
 import type { Change, Resource, ServerMessage } from './protocol.js';
@@ -8,13 +8,13 @@ const sameScope = (a: Resource, b: Resource): boolean =>
   a.path.length === b.path.length && a.path.every((x, i) => sameAnchor(x, b.path[i]!));
 
 export interface PermissionClientOptions {
-  /** endpoint SSE ou WebSocket */
+  /** SSE or WebSocket endpoint */
   url: string | URL;
   transport?: 'sse' | 'websocket';
   scopes?: Resource[];
-  /** resultado de `load()` */
+  /** result of `load()` */
   strig: Pick<Strig, 'Context'>;
-  /** motor montado com a mesma spec do servidor */
+  /** engine built with the same spec as the server */
   engine: Engine<string>;
   headers?: Record<string, string>;
   fetch?: typeof fetch;
@@ -200,10 +200,10 @@ export class PermissionClient<P extends string = string> {
     return this.entries.get(scopeToString(scope))?.set;
   }
 
-  /** Decisão local. Sem capacidades de um escopo que contenha o recurso, nega. Com `field`, decide só esse campo. */
+  /** Local decision. Without capabilities of a scope that contains the resource, it denies. With `field`, it decides only that field. */
   decide(permission: PermissionArg<P>, resource: Resource, field?: string): Decision {
     const entry = [...this.entries.values()].find((e) => resourceWithin(resource, e.scope));
-    if (!entry) return { effect: 'deny', reason: { kind: 'no_applicable_grant' }, warnings: ['sem capacidades para o escopo'] };
+    if (!entry) return { effect: 'deny', reason: { kind: 'no_applicable_grant' }, warnings: ['no capabilities for the scope'] };
     if (this.required !== undefined) {
       const reached = revisionReached(this.required, entry.revision);
       if (reached !== 'yes') {
@@ -219,8 +219,8 @@ export class PermissionClient<P extends string = string> {
   }
 
   /**
-   * Os campos que o sujeito pode usar, decididos localmente com as capacidades recebidas (que
-   * carregam os campos dos grants). Sem capacidades de um escopo que contenha o recurso, nenhum.
+   * The fields the subject can use, decided locally with the capabilities received (which
+   * carry the grants' fields). Without capabilities of a scope that contains the resource, none.
    */
   allowedFields(permission: PermissionArg<P>, resource: Resource): FieldSet {
     const entry = [...this.entries.values()].find((e) => resourceWithin(resource, e.scope));
@@ -310,7 +310,7 @@ export class PermissionClient<P extends string = string> {
         if (this.required !== undefined) socket.send(JSON.stringify({ type: 'refresh_at_least', revision: this.required }));
       };
       socket.onmessage = (event) => this.handle(JSON.parse(typeof event.data === 'string' ? event.data : String(event.data)) as ServerMessage);
-      socket.onerror = (event) => reject((event as ErrorEvent | undefined)?.error ?? new Error('erro no WebSocket'));
+      socket.onerror = (event) => reject((event as ErrorEvent | undefined)?.error ?? new Error('WebSocket error'));
       socket.onclose = () => resolve();
     });
   }

@@ -163,7 +163,7 @@ fn a_grant_to_a_user_is_judged_with_the_roles_the_source_reads() {
 #[test]
 fn a_source_that_fails_refuses_the_grant() {
     let engine = engine();
-    let down = |_: &Subject| -> Result<Subject, String> { Err("fora do ar".into()) };
+    let down = |_: &Subject| -> Result<Subject, String> { Err("unavailable".into()) };
     let governance = Governance::new().with(SeparationOfDuties::new().with_source(down));
     assert_eq!(
         refused(governance.apply(

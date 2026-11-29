@@ -1,5 +1,5 @@
-// Separação de funções no binding: o catálogo carrega os conjuntos e as regras, o invariante recusa o
-// acúmulo e a decisão nega quem fez a primeira ação no mesmo recurso. Roda nos dois alvos.
+// Separation of duties in the binding: the catalog carries the sets and the rules, the invariant refuses
+// accumulation and the decision denies whoever did the first action on the same resource. Runs in both targets.
 import assert from 'node:assert/strict';
 import { load, scopeFromString } from '../dist/node.js';
 import type { ApplyInput, Grant, Subject } from '../dist/index.js';
@@ -38,7 +38,7 @@ for (const backend of ['native', 'wasm'] as const) {
   const { Engine, Context } = await load({ backend });
   const tag = (name: string) => `${backend}: ${name}`;
 
-  await test(tag('o invariante recusa o papel que completa o conjunto, também por herança'), () => {
+  await test(tag('the invariant refuses the role that completes the set, also by inheritance'), () => {
     const engine = new Engine(SPEC);
     const ana = user('ana', [{ role: 'maker', scope: org('o1') }]);
     for (const role of ['checker', 'lead']) {
@@ -58,10 +58,10 @@ for (const backend of ['native', 'wasm'] as const) {
       mutation: assign(ana, 'checker', org('o2')),
       invariants: [{ kind: 'separation_of_duties' }],
     });
-    assert.equal(other.ok, true, 'outra organização não conflita');
+    assert.equal(other.ok, true, 'another organization does not conflict');
   });
 
-  await test(tag('a decisão nega quem fez a primeira ação no mesmo recurso'), () => {
+  await test(tag('the decision denies whoever did the first action on the same resource'), () => {
     const engine = new Engine(SPEC);
     const approve: Grant = {
       id: 'approve',
@@ -79,7 +79,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(engine.decide(ctx, { subject: ana, permission: 'payment.approve', resource }).reason.kind, 'override');
   });
 
-  await test(tag('o impacto lista o conflito mesmo sem o invariante'), () => {
+  await test(tag('the impact lists the conflict'), () => {
     const engine = new Engine(SPEC);
     const ana = user('ana', [{ role: 'maker', scope: org('o1') }]);
     const out = engine.apply({ actor: user('admin'), current: [], mutation: assign(ana, 'checker', org('o1')), impact: {} });

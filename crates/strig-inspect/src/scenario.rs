@@ -4,8 +4,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use strig::{Attributes, EngineSpec, Grant, Resource, Subject, Tuple};
 
-/// Tudo que uma avaliação precisa, num arquivo JSON: a política (`spec`), os dados (`grants`,
-/// `tuples`, `env`) e os sujeitos e recursos que se quer examinar, por nome.
+/// Everything an evaluation needs, in a JSON file: the policy (`spec`), the data (`grants`,
+/// `tuples`, `env`) and the subjects and resources to examine, by name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scenario {

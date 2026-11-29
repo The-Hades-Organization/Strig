@@ -70,7 +70,7 @@ for (const backend of ['native', 'wasm'] as const) {
   };
   const current = [adminGrant];
 
-  await test(`${backend}: o pedido espera, a aprovação abre a janela a partir dela e o prazo a fecha`, async () => {
+  await test(`${backend}: the request waits, approval opens the window from then on and the deadline closes it`, async () => {
     const { flow } = await setup();
     const asked = await flow.request(ask('e1', 2 * HOUR), current, { now: T0 });
     assert.ok(asked.ok && asked.applied === false);
@@ -86,7 +86,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal((await flow.active(T0 + 500 + 2 * HOUR)).length, 0);
   });
 
-  await test(`${backend}: prazo além do máximo, justificativa ausente e alvo fora da política são recusados`, async () => {
+  await test(`${backend}: a deadline beyond the maximum, a missing justification and a target outside the policy are refused`, async () => {
     const { flow, store } = await setup();
     const over = await flow.request(ask('e1', 4 * HOUR + 1), current, { now: T0 });
     assert.ok(!over.ok && over.code === 'REFUSED');
@@ -99,7 +99,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(await store.list(), []);
   });
 
-  await test(`${backend}: o autor não aprova o próprio pedido e quem não tem a permissão também não`, async () => {
+  await test(`${backend}: the author does not approve their own request and neither does anyone without the permission`, async () => {
     const { flow, store } = await setup();
     const author = admin('ana');
     await flow.request(ask('e1', HOUR, { actor: author }), current, { now: T0 });
@@ -110,7 +110,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal((await store.get('e1'))?.status.state, 'pending');
   });
 
-  await test(`${backend}: revogação pelo ator ou por um aprovador, e só uma vez`, async () => {
+  await test(`${backend}: revocation by the actor or by an approver, and only once`, async () => {
     const { flow } = await setup();
     let grants = current;
     await flow.request(ask('e1', 2 * HOUR), grants, { now: T0 });
@@ -131,7 +131,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(!again.ok && again.code === 'REFUSED');
   });
 
-  await test(`${backend}: break-glass vale na hora, fica marcado, grava forensic e a revisão a fecha outro ator`, async () => {
+  await test(`${backend}: break-glass takes effect at once, is marked, writes forensic and another actor closes the review`, async () => {
     const records: Array<Record<string, unknown>> = [];
     const { flow } = await setup({ rule: rule({ breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' } } }), hooks: { auditSink: (record) => void records.push(record) } });
     const result = await flow.request(ask('e1', HOUR, { breakGlass: true }), current, { now: T0 });
@@ -151,7 +151,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal((await flow.pendingReviews()).length, 0);
   });
 
-  await test(`${backend}: break-glass proibido pela política, longo demais ou sem justificativa é recusado`, async () => {
+  await test(`${backend}: break-glass forbidden by the policy, too long or without justification is refused`, async () => {
     const forbidden = await setup();
     const no = await forbidden.flow.request(ask('e1', HOUR, { breakGlass: true }), current, { now: T0 });
     assert.ok(!no.ok && no.code === 'REFUSED');
@@ -165,7 +165,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(await allowed.store.list(), []);
   });
 
-  await test(`${backend}: break-glass pede auditor forensic, e um sink que falha o nega`, async () => {
+  await test(`${backend}: break-glass needs a forensic auditor, and a failing sink denies it`, async () => {
     const standard = await setup({ rule: rule({ breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' } } }), level: 'standard' });
     const low = await standard.flow.request(ask('e1', HOUR, { breakGlass: true }), current, { now: T0 });
     assert.ok(!low.ok && low.code === 'REFUSED');
@@ -185,7 +185,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(await broken.flow.active(T0 + 1), []);
   });
 
-  await test(`${backend}: a elevação de papel vira atribuição de papel com janela`, async () => {
+  await test(`${backend}: a role elevation becomes a role assignment with a window`, async () => {
     const { Engine } = await load({ backend });
     const flow = new Elevations(new Engine(SPEC), new MemoryPendingStore(), {
       elevation: [{ key: { role: 'admin' }, maxDurationMs: HOUR, approverPermission: 'grants.manage', approverResource: project }],
@@ -203,7 +203,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(subject?.roles?.some((r) => r.role === 'admin' && r.validUntil === T0 + 10 + HOUR), 'the approved role is in the returned subject');
   });
 
-  await test(`${backend}: o JSON store guarda a elevação, a revogação e a revisão`, async (dir) => {
+  await test(`${backend}: the JSON store keeps the elevation, the revocation and the review`, async (dir) => {
     const { Engine } = await load({ backend });
     const store = await openJsonStore({ path: join(dir, 'strig.json'), createIfMissing: true });
     await store.addGrant(adminGrant);

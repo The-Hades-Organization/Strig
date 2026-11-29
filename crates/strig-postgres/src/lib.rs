@@ -203,7 +203,7 @@ impl Transport for PgTransport {
             let (client, _notifications) = (self.connect)().await?;
             *publisher = Some(client);
         }
-        let client = publisher.as_ref().expect("cliente recém-conectado");
+        let client = publisher.as_ref().expect("freshly connected client");
         let result = notify(client, &self.channel, change).await;
         if result.is_err() && client.is_closed() {
             #[cfg(feature = "tracing")]

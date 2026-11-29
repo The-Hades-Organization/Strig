@@ -1,4 +1,4 @@
-// O gerador de tipos do catálogo: snapshot do arquivo gerado e um uso tipado que o `tsc` compila.
+// The type generator for the catalog: snapshot of the generated file and a typed use that the `tsc` compiles.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

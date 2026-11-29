@@ -56,7 +56,7 @@ for (const backend of ['native', 'wasm'] as const) {
     return new Approvals(new Engine(SPEC), new MemoryPendingStore(), { approval, invariants });
   };
 
-  await test(tag('aprovar mudança de papel aplica o delta sobre os papéis de agora'), async () => {
+  await test(tag('approving a role change applies the delta over the current roles'), async () => {
     const flow = await approvals();
     const stale = user('bob', [{ role: 'admin' }]);
     const proposed = await flow.propose(user('ana'), assign(stale, 'viewer'), [adminGrant], { id: 'q1', now: T0 });
@@ -68,7 +68,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(roleNames(done.subject), ['viewer']);
   });
 
-  await test(tag('sem a fonte de sujeitos a aprovação de papel é recusada e o pedido segue pendente'), async () => {
+  await test(tag('without the subject source, role approval is refused and the request stays pending'), async () => {
     const flow = await approvals();
     await flow.propose(user('ana'), assign(user('bob'), 'viewer'), [adminGrant], { id: 'q1', now: T0 });
     const refused = await flow.approve('q1', bia, [adminGrant], { now: T0 + 1 });
@@ -77,7 +77,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal((await flow.pending(T0 + 1)).length, 1);
   });
 
-  await test(tag('um sujeito que a fonte não conhece recusa a aprovação'), async () => {
+  await test(tag('a subject the source does not know refuses the approval'), async () => {
     const flow = await approvals();
     await flow.propose(user('ana'), assign(user('bob'), 'viewer'), [adminGrant], { id: 'q1', now: T0 });
     const refused = await flow.approve('q1', bia, [adminGrant], { now: T0 + 1, subjects: [user('ana'), bia] });
@@ -85,7 +85,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(refused.violations[0]?.invariant, 'current_subject');
   });
 
-  await test(tag('mudança só de grant não pede a fonte'), async () => {
+  await test(tag('a grant-only change does not ask the source'), async () => {
     const { Engine } = await load({ backend });
     const flow = new Approvals(new Engine(SPEC), new MemoryPendingStore(), { approval: [{ kind: 'add', permission: 'grants.manage', resource: project }] });
     const extra: Grant = { id: 'g1', subject: { kind: 'any' }, permission: 'project.view', target: { kind: 'project' }, effect: 'allow' };
@@ -94,7 +94,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(done.ok && done.roleDelta === undefined && done.grants?.length === 2);
   });
 
-  await test(tag('a recertificação tira todos os papéis vencidos do sujeito, sobre os papéis de agora'), async () => {
+  await test(tag('recertification removes all of the subject\'s expired roles, over the current roles'), async () => {
     const { Engine } = await load({ backend });
     const flow = new Recertifications(new Engine(SPEC), new MemoryRecertStore(), {});
     const dan = user('dan', [{ role: 'auditor', scope: org }, { role: 'treasurer', scope: org }]);
@@ -125,7 +125,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(left.map((r) => r.role), ['viewer']);
   });
 
-  await test(tag('revogar um papel na decisão devolve o delta, não o sujeito do retrato'), async () => {
+  await test(tag('revoking a role in the decision returns the delta, not the snapshot subject'), async () => {
     const { Engine } = await load({ backend });
     const flow = new Recertifications(new Engine(SPEC), new MemoryRecertStore(), {});
     const dan = user('dan', [{ role: 'auditor', scope: org }]);
@@ -174,7 +174,7 @@ for (const backend of ['native', 'wasm'] as const) {
   };
   const invariantsOf = (result: { ok: boolean; violations?: Array<{ invariant: string }> }) => (result.violations ?? []).map((v) => v.invariant);
 
-  await test(tag('o break-glass fica dentro do alvo e do escopo que a regra limita'), async () => {
+  await test(tag('break-glass stays within the target and scope the rule limits'), async () => {
     const flow = await elevations([rule({ breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' }, scope: org } })]);
     const wider = [
       { ...editOne, target: { kind: 'project' } },
@@ -191,7 +191,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(inside.ok && inside.applied, JSON.stringify(inside));
   });
 
-  await test(tag('regra com break-glass e sem limite recusa o break-glass'), async () => {
+  await test(tag('a rule with break-glass and no limit refuses break-glass'), async () => {
     const flow = await elevations([rule({ breakGlass: { maxDurationMs: HOUR } })]);
     const refused = await flow.request(ask('b1', editOne, { breakGlass: true }), [adminGrant], { now: T0 });
     assert.ok(!refused.ok && refused.code === 'REFUSED');
@@ -202,7 +202,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(waiting.ok && !waiting.applied);
   });
 
-  await test(tag('um pedido comum além do limite é recusado, e a aprovação também'), async () => {
+  await test(tag('an ordinary request beyond the limit is refused, and so is the approval'), async () => {
     const flow = await elevations([rule({ limit: { target: { kind: 'project', id: 'p1' }, scope: org } })]);
     const beyond = await flow.request(ask('e1', { ...editOne, target: { kind: 'project', id: 'p2' } }), [adminGrant], { now: T0 });
     assert.ok(!beyond.ok && beyond.code === 'REFUSED');
@@ -232,7 +232,7 @@ for (const backend of ['native', 'wasm'] as const) {
     return { path, store: await openJsonStore({ path }) };
   };
 
-  await test(tag('store: aprovar não devolve o papel revogado depois do pedido'), async (dir) => {
+  await test(tag('store: approving does not return the role revoked after the request'), async (dir) => {
     const { Engine } = await load({ backend });
     const { store } = await seeded(dir, { bob: [{ role: 'admin' }], bia: [{ role: 'admin' }] });
     const flow = new Approvals(new Engine(SPEC), store.pendingStore, { approval, invariants: [] });
@@ -244,7 +244,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(store.rolesOf('bob'), [{ role: 'viewer' }]);
   });
 
-  await test(tag('store: um grant gravado durante a aprovação não some'), async (dir) => {
+  await test(tag('store: a grant written during the approval does not vanish'), async (dir) => {
     const { Engine } = await load({ backend });
     const { store } = await seeded(dir, { bia: [{ role: 'admin' }] });
     const inner = store.pendingStore;
@@ -261,7 +261,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(store.rolesOf('bob'), [{ role: 'viewer' }]);
   });
 
-  await test(tag('store: apply com o sujeito de um retrato velho não restaura papel revogado'), async (dir) => {
+  await test(tag('store: apply with the subject of an old snapshot does not restore a revoked role'), async (dir) => {
     const { Engine } = await load({ backend });
     const { store } = await seeded(dir, { bob: [{ role: 'admin' }] });
     const snapshot = user('bob', [{ role: 'admin' }]);
@@ -271,7 +271,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(store.rolesOf('bob'), [{ role: 'viewer' }]);
   });
 
-  await test(tag('store: papéis passados em subject.roles não driblam as invariantes'), async (dir) => {
+  await test(tag('store: roles passed in subject.roles do not get around the invariants'), async (dir) => {
     const { Engine } = await load({ backend });
     const { store } = await seeded(dir, { dan: [{ role: 'maker', scope: org }] });
     const claimsNothing = user('dan', []);

@@ -1,4 +1,4 @@
-//! `strig-inspect fmt`: reescreve no lugar, `--check` não escreve e sai com 1, erro traz a posição.
+//! `strig-inspect fmt`: rewrites in place, `--check` writes nothing and exits with 1, an error carries the position.
 
 use std::fs;
 use std::path::PathBuf;

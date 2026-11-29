@@ -1,4 +1,4 @@
-//! RBAC, ABAC e ReBAC juntos sobre um domínio de documentos.
+//! RBAC, ABAC and ReBAC together over a document domain.
 //!
 //! `cargo run -p strig --example documents`
 
@@ -85,18 +85,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let people = [
         (
-            "bob edita (relação editor)",
+            "bob edits (editor relation)",
             Subject::user("bob"),
             "project.edit",
             &project,
         ),
         (
-            "carol vê (membro da org pai)",
+            "carol views (member of the parent org)",
             Subject::user("carol"),
             "project.view",
             &project,
         ),
-        ("carol não edita", Subject::user("carol"), "project.edit", &project),
+        ("carol cannot edit", Subject::user("carol"), "project.edit", &project),
         (
             "dave exporta fatura (maintainer herda member, plano pro)",
             Subject::user("dave")
@@ -106,7 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &invoice,
         ),
         (
-            "erin não exporta (plano free)",
+            "erin cannot export (free plan)",
             Subject::user("erin")
                 .with_role_in("member", org)
                 .with_attr("plan", "free"),

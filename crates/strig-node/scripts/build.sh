@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Gera js/native/strig.<plataforma>-<arch>.node (Node e Bun) e js/wasm/ (navegador e fallback).
-# Uso: scripts/build.sh [native|wasm|all]   (padrão: all)
+# Usage: scripts/build.sh [native|wasm|all]   (default: all)
 set -eu
 cd "$(dirname "$0")/.."
 TARGET_DIR="${CARGO_TARGET_DIR:-$(cd ../.. && pwd)/target}"

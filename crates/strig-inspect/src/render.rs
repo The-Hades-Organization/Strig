@@ -1,4 +1,4 @@
-//! Textos curtos compartilhados pela janela e pelo terminal.
+//! Short texts shared by the window and the terminal.
 
 use std::fmt::Write;
 
@@ -10,7 +10,7 @@ use strig::{
 use crate::inspector::Matrix;
 use crate::trail::{ChainStatus, Replay};
 
-/// A palavra do efeito como no catálogo: `allow` ou `deny`.
+/// The effect word as in the catalog: `allow` or `deny`.
 pub fn effect_word(effect: Effect) -> &'static str {
     match effect {
         Effect::Allow => "allow",
@@ -208,7 +208,7 @@ pub fn remedies(r: &Remedies) -> String {
     out
 }
 
-/// Rastro completo em texto, para o terminal.
+/// Full trace as text, for the terminal.
 pub fn explanation(e: &Explanation) -> String {
     let mut out = String::new();
     let subject = e.subject.id.clone().unwrap_or_else(|| e.subject.kind.clone());
