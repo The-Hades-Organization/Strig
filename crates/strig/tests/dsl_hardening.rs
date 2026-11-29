@@ -1,6 +1,6 @@
 //! The language on hostile input, and the printer refusing what it cannot say.
 
-use strig::dsl::{Language, MAX_SOURCE_BYTES, PrintError, Project, parse, print};
+use strig::dsl::{Language, MAX_SOURCE_BYTES, PrintError, Project, convert, parse, print};
 
 const HEADER: &str = "language blocks\n";
 
@@ -184,4 +184,24 @@ fn a_project_clash_report_stays_capped() {
     project.add_source("b.strig", &text).unwrap();
     let errors = project.build().unwrap_err();
     assert!(errors.len() <= 102);
+}
+
+#[test]
+fn a_comment_on_a_rule_that_wraps_converts_and_comes_back() {
+    // The rule is long enough to print its clauses on continuation lines; its comment must stay on
+    // the first line, the only one a reader takes as the element's own.
+    for comment in ["", "open", "A temporary assignment.\u{11}renewed"] {
+        let text = format!(
+            "language rules\nkinds project\npermission project.view on project\n\n\
+             star_with: allow role aeeeeEtor to project.view on project \
+             from 2026-03-01T08:30:00Z until 2026-06-30//{comment}\n"
+        );
+        let original = parse("a.strig", &text).unwrap();
+        for to in [Language::Blocks, Language::Rules] {
+            let converted = convert(&text, to).unwrap();
+            let back = convert(&converted, Language::Rules).unwrap();
+            let round = parse("b.strig", &back).unwrap();
+            assert!(round.policy.equivalent(&original.policy), "{comment:?} to {to}");
+        }
+    }
 }

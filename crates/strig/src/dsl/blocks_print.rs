@@ -487,7 +487,12 @@ impl Printer {
     pub(crate) fn leaf(&mut self, indent: usize, id: &str, text: &str, last: bool) {
         let inline = self.begin(indent, id);
         match inline {
-            Some(note) => self.push(indent, &format!("{text}  {note}")),
+            // A comment is inline only on the line that opens the element: when the text wraps
+            // onto continuation lines, it goes after the first one, not at the end.
+            Some(note) => match text.split_once('\n') {
+                Some((first, rest)) => self.push(indent, &format!("{first}  {note}\n{rest}")),
+                None => self.push(indent, &format!("{text}  {note}")),
+            },
             None => self.push(indent, text),
         }
         self.inside_below(indent, id);
