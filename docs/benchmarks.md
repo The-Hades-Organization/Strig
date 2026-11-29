@@ -128,3 +128,102 @@ bun bench/bench.mjs
 
 The `Benchmarks` workflow (Actions, run by hand) does the same on a GitHub runner. It is not part of CI, and runner
 numbers are noisier than a dedicated machine, so compare only runs from the same kind of machine.
+
+## Scale: memory, load and changes of `PgStore`
+
+`PgStore` keeps every grant and every tuple of the tables in memory, so the first question before putting it in
+production is how much memory a given number of rows takes, how long a start takes and what a change costs. The
+`scale` example answers it against a real Postgres.
+
+| | |
+|---|---|
+| Machine | the one above (8 cores, 15 GiB), Postgres 16 in a local container with `fsync=off`, the client over loopback |
+| Build | `--release`, no debug info |
+| Data | `N` grants and `N` tuples generated inside the database from the row number (same `N`, same rows) |
+| Grants | `allow` on one of 8 permissions for one of 1,000 roles on target kind `project`; every 50th is a `deny` |
+| Tuples | 5 per object (`doc:dK#r0..r4`), 90% to `user:` subjects out of 100,000, 10% usersets of 5,000 groups |
+| Sizes run | 10^5 and 10^6 rows of each. 10^7 was **not run**: its tables alone are about 4.5 GB, and a full reload holds the old and the new snapshot at once, which does not fit 15 GiB. Extrapolate from the table below |
+
+### Results
+
+| Per `N` grants and `N` tuples | N = 10^5 | N = 10^6 |
+|---|---:|---:|
+| Table size on disk, grants / tuples (with indexes) | 30 / 15 MB | 303 / 146 MB |
+| Memory held, grants | 58 MB (about 610 B per grant) | 538 MB (about 565 B per grant) |
+| Memory held, tuples | 59 MB (about 620 B per tuple) | 617 MB (about 650 B per tuple) |
+| Peak memory while the grants load | 88 MB | 836 MB |
+| `PgStore::load`, grants / tuples / both | 0.19 / 0.13 / 0.29 s | 1.9 / 1.4 / 3.1 s |
+| Full reload (`PgStore::reload`) | 0.33 s | 3.4 s |
+| Process peak after reloading three times | 315 MB | 2.9 GB |
+| `check` (`decide`, scans the grants) p50 / p99 | 2.8 / 3.3 ms | 28.6 / 30.1 ms |
+| `list` p50 / p99 | 0.85 / 1.05 ms | 10.2 / 10.9 ms |
+| `visit_by_permission` p50 | 0.65 ms | 9.4 ms |
+| `TupleStore::visit` of one object and relation | under 1 µs | under 1 µs |
+| `visit_objects` of a kind, p50 | 2.0 ms | 36.5 ms |
+| **Apply one grant change** (`apply_change`) p50 / p99 | 0.17 / 0.33 ms | 0.21 / 0.30 ms |
+| **Apply one tuple change** p50 / p99 | 0.30 / 0.44 ms | 0.87 / 1.23 ms |
+
+The memory figures are the growth of the resident set of the process, so they include the allocator's overhead and
+are good to about 10%. The two sizes agree on the order of magnitude.
+
+### Before and after applying changes incrementally
+
+Before, a notice made every receiver read the whole table again: 0.33 s at 10^5 rows and 3.4 s at 10^6, with the old
+and the new snapshot in memory at the same time (the peak after reloads in the table), once per notice and again for
+every notice that arrived while it ran. Now a notice that names a grant or a tuple reads that one row and updates the
+snapshot with it:
+
+| | Reload everything | Apply the notice | Faster by |
+|---|---:|---:|---:|
+| 10^5 rows, one grant | 328 ms | 0.17 ms | about 1,900× |
+| 10^5 rows, one tuple | 328 ms | 0.30 ms | about 1,100× |
+| 10^6 rows, one grant | 3,397 ms | 0.21 ms | about 16,000× |
+| 10^6 rows, one tuple | 3,397 ms | 0.87 ms | about 3,900× |
+
+The cost of a change no longer grows with the table. For a grant it is the read of one row by primary key plus the
+copy of one chunk of 512 to 1,024 grants; for a tuple, the copy of one of 1,024 shards, which does grow with the
+number of tuples (0.30 ms at 10^5, 0.87 ms at 10^6, about 8 ms expected at 10^7). The full reload stays for the
+recovery paths: a receiver that lagged behind the hub, a `Resync`, and a notice that does not say which row changed.
+
+### Sizing guide
+
+- **Memory.** About 600 bytes per grant and about 650 bytes per tuple, in steady state. A million of each is about
+  1.2 GB; ten million of each, about 12 GB. Leave room for the process peak when a full reload runs: plan for
+  **2.5× the steady figure** (the old snapshot, the new one and the rows being decoded).
+- **Start.** About 3 s per million grants plus million tuples, linear. Start-up reads the whole table before the
+  instance answers, so a rollout of instances with ten million rows each takes half a minute of load per instance.
+- **`check` over `PgGrants` scans every grant**: 2.8 ms at 10^5 and 29 ms at 10^6. That is the cost of the
+  `GrantSource` over the whole snapshot, and it is why a large deployment should not decide through it for every
+  request. Put `EngineProvider` with a `CapabilityCache` in front (it asks the loader for the grants of one subject
+  and scope), or keep the grants that one instance serves to a scope it owns. Up to about 10^4 grants a scan is
+  under 0.5 ms.
+- **`TupleStore::visit` does not depend on the size**: it is a hash lookup. `list`, `who_can` and `visit_objects`
+  walk the snapshot and grow linearly (36 ms for a kind with 200,000 objects).
+- **Past what one instance can hold**, the data does not have to be loaded whole: see
+  [the `TupleStore` contract](#a-store-that-loads-on-demand).
+
+### A store that loads on demand
+
+`TupleStore` asks one `(object, relation)` at a time and the engine drains each answer before asking the next, never
+from inside a visitor. A backend that queries Postgres by object and relation and keeps the answers in a cache can
+implement it after 1.0 without changing the trait. It needs one thing the trait lacked, an answer for "I could not
+read": an empty answer would be read as "no tuples", and under an exclusion (`viewer but not blocked`) that opens
+access. `TupleStore::try_visit` is that: a method with a default that calls `visit`, so existing stores do not change,
+and an `Err` ends the check with `RebacError::Unavailable`, which denies. The engine's relation checks call
+`try_visit`. The backend itself is not part of this release.
+
+## Reproduce the scale numbers
+
+Start a throwaway Postgres, run the example with the number of rows of each kind, and drop the container:
+
+```sh
+docker run -d --name strig-scale-pg -e POSTGRES_PASSWORD=pw -p 127.0.0.1:55433:5432 postgres:16-alpine \
+  -c fsync=off -c synchronous_commit=off -c max_wal_size=2GB
+export STRIG_PG_URL=postgres://postgres:pw@127.0.0.1:55433/postgres
+cargo run --release -p strig-postgres --example scale -- 1000000    # one JSON report on standard output
+docker rm -f strig-scale-pg
+```
+
+The example creates the schema `strig_scale`, fills it with `generate_series`, measures, and drops the schema. Check
+the free disk first: the tables of `N = 10^6` take about 450 MB, plus the write-ahead log. The report lists the same
+fields as the table above.

@@ -90,7 +90,7 @@ async fn generate_grants(client: &tokio_postgres::Client, count: u64) -> Duratio
                               'project.p' || (n % {PERMISSIONS}) AS perm, \
                               'role' || (n % {ROLES}) AS role, \
                               CASE WHEN n % 50 = 0 THEN 'deny' ELSE 'allow' END AS effect \
-                       FROM generate_series({from}, {to}) AS n) rows"
+                       FROM generate_series({from}::bigint, {to}::bigint) AS n) rows"
             ))
             .await
             .unwrap();
@@ -112,7 +112,7 @@ async fn generate_tuples(client: &tokio_postgres::Client, count: u64) -> Duratio
                         CASE WHEN n % 10 = 0 THEN 'group' ELSE 'user' END, \
                         CASE WHEN n % 10 = 0 THEN 'g' || (n % {GROUPS}) ELSE 'u' || ((n * 7919) % {USERS}) END, \
                         CASE WHEN n % 10 = 0 THEN 'member' ELSE '' END \
-                 FROM generate_series({from}, {to}) AS n \
+                 FROM generate_series({from}::bigint, {to}::bigint) AS n \
                  ON CONFLICT DO NOTHING"
             ))
             .await
