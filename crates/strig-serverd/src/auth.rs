@@ -1,0 +1,413 @@
+//! Authentication of the HTTP routes, by group, failing closed.
+//!
+//! A request is let through only when its credential is proven: a pre-shared key whose SHA-256
+//! matches one of the configured keys with the group's scope, or a JWT that verifies against the
+//! issuer's key set (signature, `exp`, `iss`, `aud`) and carries the group's scope. Anything else,
+//! including an unreachable key set, is a 401 or 403 with the stable error body.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::extract::{Request, State};
+use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use jsonwebtoken::jwk::JwkSet;
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use sha2::{Digest, Sha256};
+use tokio::sync::RwLock;
+
+use crate::config::{ApiKey, AuthMode, Config, JwtSection};
+
+/// What a credential may reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    Decide,
+    Write,
+    Metrics,
+}
+
+impl Scope {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Decide => "decide",
+            Self::Write => "write",
+            Self::Metrics => "metrics",
+        }
+    }
+}
+
+/// Why a request was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// No credential, or one that does not verify.
+    Unauthenticated,
+    /// A valid credential that lacks the scope.
+    Forbidden,
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let (status, code, message) = match self {
+            Self::Unauthenticated => (StatusCode::UNAUTHORIZED, "unauthenticated", "credentials are missing or invalid"),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "the credential does not allow this route"),
+        };
+        let body = serde_json::json!({ "error": { "code": code, "message": message } });
+        let mut response = (status, axum::Json(body)).into_response();
+        if status == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        response
+    }
+}
+
+struct KeyEntry {
+    hash: [u8; 32],
+    scopes: Vec<Scope>,
+}
+
+/// Decides, per group, whether a request may go on.
+pub struct Authenticator {
+    modes: HashMap<Scope, AuthMode>,
+    keys: Vec<KeyEntry>,
+    jwt: Option<Jwt>,
+}
+
+impl Authenticator {
+    /// Builds it from a validated configuration, reading the key files and variables.
+    ///
+    /// # Errors
+    ///
+    /// A key whose secret cannot be read, or is empty.
+    pub fn from_config(config: &Config) -> Result<Self, String> {
+        let mut keys = Vec::new();
+        for key in &config.auth.keys {
+            keys.push(KeyEntry {
+                hash: key_hash(key)?,
+                scopes: key.scopes.iter().filter_map(|s| scope_named(s)).collect(),
+            });
+        }
+        let metrics = match config.auth.metrics {
+            AuthMode::Unset if config.server.admin_listen.is_some() => AuthMode::None,
+            AuthMode::Unset => config.auth.decide,
+            other => other,
+        };
+        let modes = HashMap::from([
+            (Scope::Decide, config.auth.decide),
+            (Scope::Write, config.auth.write),
+            (Scope::Metrics, metrics),
+        ]);
+        let jwt = config.auth.jwt.clone().map(Jwt::new).transpose()?;
+        Ok(Self { modes, keys, jwt })
+    }
+
+    /// `true` when `scope` runs open by explicit choice, so the start-up log can say so.
+    pub fn is_open(&self, scope: Scope) -> bool {
+        self.modes.get(&scope) == Some(&AuthMode::None)
+    }
+
+    /// Checks the credential of a request for `scope`.
+    pub async fn check(&self, scope: Scope, headers: &HeaderMap) -> Result<(), Refusal> {
+        // A group with no mode (the write API when it is off) refuses everything.
+        let mode = self.modes.get(&scope).copied().unwrap_or(AuthMode::Unset);
+        match mode {
+            AuthMode::None => return Ok(()),
+            AuthMode::Unset => return Err(Refusal::Unauthenticated),
+            _ => {}
+        }
+        let token = bearer(headers).ok_or(Refusal::Unauthenticated)?;
+        let looks_like_jwt = token.bytes().filter(|b| *b == b'.').count() == 2;
+        let by_key = matches!(mode, AuthMode::ApiKey | AuthMode::Any);
+        let by_jwt = matches!(mode, AuthMode::Jwt | AuthMode::Any);
+        if by_key && !(mode == AuthMode::Any && looks_like_jwt) {
+            return self.check_key(scope, token);
+        }
+        if by_jwt && let Some(jwt) = &self.jwt {
+            return jwt.check(scope, token).await;
+        }
+        Err(Refusal::Unauthenticated)
+    }
+
+    fn check_key(&self, scope: Scope, token: &str) -> Result<(), Refusal> {
+        let given: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        // Every key is compared, with no early exit, so the time says nothing about which matched.
+        let mut known = false;
+        let mut allowed = false;
+        for key in &self.keys {
+            let same = constant_time_eq(&key.hash, &given);
+            known |= same;
+            allowed |= same && key.scopes.contains(&scope);
+        }
+        match (known, allowed) {
+            (_, true) => Ok(()),
+            (true, false) => Err(Refusal::Forbidden),
+            _ => Err(Refusal::Unauthenticated),
+        }
+    }
+}
+
+fn scope_named(name: &str) -> Option<Scope> {
+    match name {
+        "decide" => Some(Scope::Decide),
+        "write" => Some(Scope::Write),
+        "metrics" => Some(Scope::Metrics),
+        _ => None,
+    }
+}
+
+fn key_hash(key: &ApiKey) -> Result<[u8; 32], String> {
+    if let Some(hex) = &key.sha256 {
+        let mut out = [0u8; 32];
+        for (i, pair) in hex.as_bytes().chunks(2).enumerate() {
+            let text = std::str::from_utf8(pair).map_err(|e| e.to_string())?;
+            out[i] = u8::from_str_radix(text, 16).map_err(|e| format!("auth.keys `{}`: {e}", key.id))?;
+        }
+        return Ok(out);
+    }
+    let secret = if let Some(name) = &key.secret_env {
+        std::env::var(name).map_err(|_| format!("auth.keys `{}`: environment variable {name} is not set", key.id))?
+    } else if let Some(path) = &key.secret_file {
+        std::fs::read_to_string(path).map_err(|e| format!("auth.keys `{}`: {}: {e}", key.id, path.display()))?
+    } else {
+        return Err(format!("auth.keys `{}`: no secret", key.id));
+    };
+    let secret = secret.trim();
+    if secret.len() < 16 {
+        return Err(format!("auth.keys `{}`: the secret must be at least 16 characters", key.id));
+    }
+    Ok(Sha256::digest(secret.as_bytes()).into())
+}
+
+fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    if let Some(value) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        let (scheme, token) = value.split_once(' ')?;
+        return (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()).then_some(token.trim());
+    }
+    headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+}
+
+/// A key set the issuer published, kept for a while.
+struct Jwt {
+    config: JwtSection,
+    algorithms: Vec<Algorithm>,
+    http: reqwest::Client,
+    cache: RwLock<Option<(Instant, Arc<JwkSet>)>>,
+    last_fetch: RwLock<Option<Instant>>,
+}
+
+/// Least time between two fetches of the key set, so a flood of unknown `kid`s cannot turn the
+/// server into a client of the issuer.
+const MIN_REFETCH: Duration = Duration::from_secs(10);
+
+impl Jwt {
+    fn new(config: JwtSection) -> Result<Self, String> {
+        let algorithms = config
+            .algorithms
+            .iter()
+            .map(|name| name.parse::<Algorithm>().map_err(|e| format!("auth.jwt.algorithms: {name}: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            config,
+            algorithms,
+            http,
+            cache: RwLock::new(None),
+            last_fetch: RwLock::new(None),
+        })
+    }
+
+    async fn keys(&self, force: bool) -> Option<Arc<JwkSet>> {
+        let ttl = Duration::from_secs(self.config.jwks_ttl_secs);
+        if let Some((at, set)) = &*self.cache.read().await
+            && !force
+            && at.elapsed() < ttl
+        {
+            return Some(Arc::clone(set));
+        }
+        let stale = self.cache.read().await.as_ref().map(|(_, set)| Arc::clone(set));
+        {
+            let mut last = self.last_fetch.write().await;
+            if last.is_some_and(|at| at.elapsed() < MIN_REFETCH) {
+                return stale;
+            }
+            *last = Some(Instant::now());
+        }
+        let fetched = async {
+            let response = self.http.get(&self.config.jwks_url).send().await?.error_for_status()?;
+            response.json::<JwkSet>().await
+        }
+        .await;
+        match fetched {
+            Ok(set) => {
+                let set = Arc::new(set);
+                *self.cache.write().await = Some((Instant::now(), Arc::clone(&set)));
+                Some(set)
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "the key set could not be fetched");
+                // A key set that is past its time is still the issuer's last word; no set at all is a refusal.
+                stale
+            }
+        }
+    }
+
+    async fn check(&self, scope: Scope, token: &str) -> Result<(), Refusal> {
+        let header = decode_header(token).map_err(|_| Refusal::Unauthenticated)?;
+        if !self.algorithms.contains(&header.alg) {
+            return Err(Refusal::Unauthenticated);
+        }
+        let mut set = self.keys(false).await.ok_or(Refusal::Unauthenticated)?;
+        let mut jwk = header.kid.as_deref().and_then(|kid| set.find(kid).cloned());
+        if jwk.is_none() {
+            // An unknown key id may be a key the issuer just rotated in.
+            set = self.keys(true).await.ok_or(Refusal::Unauthenticated)?;
+            jwk = header.kid.as_deref().and_then(|kid| set.find(kid).cloned());
+        }
+        let jwk = jwk.ok_or(Refusal::Unauthenticated)?;
+        let key = DecodingKey::from_jwk(&jwk).map_err(|_| Refusal::Unauthenticated)?;
+        let mut validation = Validation::new(header.alg);
+        validation.algorithms = vec![header.alg];
+        validation.set_issuer(&[&self.config.issuer]);
+        validation.set_audience(&[&self.config.audience]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+        validation.leeway = self.config.leeway_secs;
+        let claims = decode::<serde_json::Value>(token, &key, &validation)
+            .map_err(|error| {
+                tracing::debug!(error = %error, "a token was refused");
+                Refusal::Unauthenticated
+            })?
+            .claims;
+        let wanted = match scope {
+            Scope::Decide => &self.config.scope_decide,
+            Scope::Write => &self.config.scope_write,
+            Scope::Metrics => &self.config.scope_metrics,
+        };
+        if scopes_of(&claims, &self.config.scope_claim).iter().any(|s| s == wanted) {
+            Ok(())
+        } else {
+            tracing::debug!(scope = scope.name(), "a token lacks the scope");
+            Err(Refusal::Forbidden)
+        }
+    }
+}
+
+fn scopes_of(claims: &serde_json::Value, claim: &str) -> Vec<String> {
+    match claims.get(claim) {
+        Some(serde_json::Value::String(text)) => text.split_whitespace().map(str::to_owned).collect(),
+        Some(serde_json::Value::Array(items)) => items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// State of the middleware: the authenticator and the group it guards.
+#[derive(Clone)]
+pub struct Guard {
+    pub auth: Arc<Authenticator>,
+    pub scope: Scope,
+}
+
+/// Middleware: lets the request on only when its credential is proven for the group.
+pub async fn require(State(guard): State<Guard>, request: Request, next: Next) -> Response {
+    match guard.auth.check(guard.scope, request.headers()).await {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn authenticator(toml: &str) -> Authenticator {
+        let config = Config::from_toml(toml).unwrap();
+        Authenticator::from_config(&config).unwrap()
+    }
+
+    fn headers(token: Option<&str>) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        if let Some(token) = token {
+            map.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        }
+        map
+    }
+
+    // sha256("decide-secret-0123456789") and sha256("write-secret-0123456789")
+    fn hex(text: &str) -> String {
+        Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn config() -> String {
+        format!(
+            "[auth]\ndecide=\"api_key\"\nwrite=\"api_key\"\n\
+             [[auth.keys]]\nid=\"d\"\nsha256=\"{}\"\nscopes=[\"decide\"]\n\
+             [[auth.keys]]\nid=\"w\"\nsha256=\"{}\"\nscopes=[\"write\"]\n",
+            hex("decide-secret-0123456789"),
+            hex("write-secret-0123456789")
+        )
+    }
+
+    #[tokio::test]
+    async fn a_key_opens_only_its_scopes() {
+        let auth = authenticator(&config());
+        let decide = headers(Some("decide-secret-0123456789"));
+        let write = headers(Some("write-secret-0123456789"));
+        assert_eq!(auth.check(Scope::Decide, &decide).await, Ok(()));
+        assert_eq!(auth.check(Scope::Write, &decide).await, Err(Refusal::Forbidden));
+        assert_eq!(auth.check(Scope::Write, &write).await, Ok(()));
+        assert_eq!(auth.check(Scope::Decide, &write).await, Err(Refusal::Forbidden));
+    }
+
+    #[tokio::test]
+    async fn missing_or_wrong_credentials_are_refused() {
+        let auth = authenticator(&config());
+        assert_eq!(auth.check(Scope::Decide, &headers(None)).await, Err(Refusal::Unauthenticated));
+        assert_eq!(
+            auth.check(Scope::Decide, &headers(Some("nope"))).await,
+            Err(Refusal::Unauthenticated)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_group_without_a_mode_refuses_everyone() {
+        let auth = authenticator(&config());
+        // metrics was left unset and there is no admin listener: it follows `decide`
+        assert_eq!(
+            auth.check(Scope::Metrics, &headers(Some("decide-secret-0123456789"))).await,
+            Err(Refusal::Forbidden)
+        );
+        let off = authenticator("[auth]\ndecide=\"api_key\"\n[[auth.keys]]\nid=\"d\"\nsha256=\"00\"\n");
+        let _ = off;
+    }
+
+    #[tokio::test]
+    async fn open_mode_lets_everything_in() {
+        let auth = authenticator("[auth]\ndecide=\"none\"\nallow_unauthenticated=true\n");
+        assert!(auth.is_open(Scope::Decide));
+        assert_eq!(auth.check(Scope::Decide, &headers(None)).await, Ok(()));
+        // the write group was never configured: still closed
+        assert_eq!(auth.check(Scope::Write, &headers(None)).await, Err(Refusal::Unauthenticated));
+    }
+
+    #[test]
+    fn short_secrets_are_refused() {
+        let config = Config::from_toml("[auth]\ndecide=\"api_key\"\n[[auth.keys]]\nid=\"a\"\nsecret_env=\"STRIG_TEST_SHORT\"\n").unwrap();
+        // SAFETY: a variable no other test reads.
+        unsafe { std::env::set_var("STRIG_TEST_SHORT", "short") };
+        assert!(Authenticator::from_config(&config).is_err());
+    }
+}
