@@ -14,7 +14,7 @@ use crate::{
 /// How deep nested groups, lists and conditions may go: input is external and unbounded.
 const MAX_DEPTH: u32 = 64;
 /// The roots an attribute path may start at.
-const ATTR_ROOTS: [&str; 3] = ["subject", "resource", "env"];
+const ATTR_ROOTS: [&str; 4] = ["subject", "resource", "env", "tuple"];
 
 /// A value with the place it was read at.
 #[derive(Debug, Clone, PartialEq)]
@@ -464,7 +464,9 @@ fn object_ref(at: AnchorAt, what: &str) -> PResult<ObjectRef> {
     }
 }
 
-/// `kind:id#relation@kind:id` or `kind:id#relation@kind:id#relation`
+/// `kind:id#relation@kind:id` or `kind:id#relation@kind:id#relation`, then optionally
+/// `with name = value, ...` (parameters stored with the tuple, read as `tuple.name`),
+/// `when <condition>` and `until <date>`, each once and in any order.
 pub(crate) fn tuple(cur: &mut Cursor) -> PResult<(Tuple, Span)> {
     let first = anchor(cur)?;
     let span = first.span;
@@ -479,11 +481,40 @@ pub(crate) fn tuple(cur: &mut Cursor) -> PResult<(Tuple, Span)> {
     } else {
         TupleSubject::Object(subject)
     };
+    let mut caveat = crate::TupleCaveat::default();
+    let (mut with, mut when, mut until) = (false, false, false);
+    loop {
+        let clause = if cur.is_word("with") {
+            "with"
+        } else if cur.is_word("when") {
+            "when"
+        } else if cur.is_word("until") {
+            "until"
+        } else {
+            break;
+        };
+        let at = cur.span();
+        cur.word("a clause")?;
+        let seen = match clause {
+            "with" => std::mem::replace(&mut with, true),
+            "when" => std::mem::replace(&mut when, true),
+            _ => std::mem::replace(&mut until, true),
+        };
+        if seen {
+            return Err(Raw::new(at, format!("`{clause}` is given twice")));
+        }
+        match clause {
+            "with" => caveat.params = pairs(cur)?,
+            "when" => caveat.condition = Some(condition(cur)?),
+            _ => caveat.expires_at = Some(cur.date()?.v),
+        }
+    }
     Ok((
         Tuple {
             object,
             relation: relation.v,
             subject,
+            caveat,
         },
         span,
     ))

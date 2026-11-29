@@ -24,7 +24,7 @@ use crate::engine::{Context, Engine};
 use crate::explain::Explanation;
 use crate::grant::{Effect, Grant, GrantIndex, SubjectMatcher, TargetSelector};
 use crate::overrides::{OverrideGate, OverrideReach, ReachRequest, SubjectsRequest};
-use crate::rebac::{RebacError, TupleIndex, TupleStore, TupleStoreError, TupleSubject};
+use crate::rebac::{CaveatContext, RebacError, TupleCaveat, TupleIndex, TupleStore, TupleStoreError, TupleSubject};
 use crate::resource::{Anchor, GLOBAL, ObjectRef, Resource};
 use crate::strategy::{Candidate, NativeStrategy, Strategy};
 use crate::subject::{AUTHENTICATED, RoleAssignment, Subject};
@@ -966,6 +966,7 @@ impl AccessFilter {
                     subject: &self.subject,
                     resource,
                     env: &self.env,
+                    tuple: None,
                 };
                 condition.evaluate_at(&ctx, &self.conditions, self.now).ok()
             }
@@ -1347,6 +1348,7 @@ impl Engine {
                     subject,
                     resource: probe,
                     env: ctx.env,
+                    tuple: None,
                 };
                 match condition.evaluate_at(&eval, &self.conditions, ctx.now) {
                     Ok(true) => {}
@@ -1419,28 +1421,35 @@ impl Engine {
         if target.kind == GLOBAL {
             return None;
         }
+        // The resource is not known yet: a condition of a tuple that reads it stays unresolved.
+        let caveats = CaveatContext::new(&self.conditions)
+            .with_subject(subject)
+            .with_env(ctx.env)
+            .at(ctx.now);
         if let Some(id) = &target.id {
             let object = ObjectRef::new(target.kind.clone(), id.clone());
-            return match schema.check_bounded(
+            return match schema.check_with(
                 tuples,
                 &object,
                 relation,
                 &who,
                 self.max_relation_depth,
                 self.max_relation_nodes,
+                &caveats,
             ) {
                 Ok(true) => Some(Expr::True),
                 Ok(false) => None,
                 Err(error) => problem(filter, &error.to_string()),
             };
         }
-        let (holds, failed) = schema.objects_with_bounded(
+        let (holds, failed) = schema.objects_with_in(
             tuples,
             &target.kind,
             relation,
             &who,
             self.max_relation_depth,
             self.max_relation_nodes,
+            &caveats,
         );
         let mut ids: BTreeSet<String> = holds.into_iter().map(|o| o.id).collect();
         if !failed.is_empty() {
@@ -1599,14 +1608,19 @@ impl WhoCan {
                 else {
                     return false;
                 };
+                let mut caveats = CaveatContext::new(&engine.conditions).with_subject(subject).at(now);
+                if let Some(resource) = self.resource.as_ref() {
+                    caveats = caveats.with_resource(resource);
+                }
                 schema
-                    .check_bounded(
+                    .check_with(
                         store,
                         object,
                         relation,
                         &who,
                         engine.max_relation_depth,
                         engine.max_relation_nodes,
+                        &caveats,
                     )
                     .unwrap_or(false)
             }
@@ -1653,6 +1667,23 @@ impl TupleStore for Overlay<'_> {
         for (o, r, s) in &self.extra {
             if o == object && r == relation {
                 visitor(s);
+            }
+        }
+        Ok(())
+    }
+
+    fn try_visit_guarded(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject, Option<&TupleCaveat>),
+    ) -> Result<(), TupleStoreError> {
+        if let Some(inner) = self.inner {
+            inner.try_visit_guarded(object, relation, visitor)?;
+        }
+        for (o, r, s) in &self.extra {
+            if o == object && r == relation {
+                visitor(s, None);
             }
         }
         Ok(())
@@ -1839,7 +1870,8 @@ impl Engine {
         let (Some(schema), Some(tuples), Some(object)) = (self.relations.as_ref(), ctx.tuples, object) else {
             return Ok(Vec::new());
         };
-        let subjects = schema.subjects_of(tuples, &object, relation, self.max_relation_depth)?;
+        let caveats = CaveatContext::new(&self.conditions).with_env(ctx.env).at(ctx.now);
+        let subjects = schema.subjects_of_in(tuples, &object, relation, self.max_relation_depth, &caveats)?;
         Ok(subjects
             .into_iter()
             .map(|subject| match subject {

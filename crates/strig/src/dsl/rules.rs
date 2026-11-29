@@ -1094,7 +1094,8 @@ pub(crate) fn tuple_text(tuple: &crate::Tuple) -> Printed<(String, String)> {
         bp::word(relation, "tuple subject relation")?;
     }
     let text = tuple.to_string();
-    Ok((ids::tuple(&text), text))
+    let shown = format!("{text}{}", bp::tuple_clauses(tuple)?);
+    Ok((ids::tuple(&text), shown))
 }
 
 pub(crate) fn override_text(spec: &OverrideSpec) -> Printed<(String, String)> {

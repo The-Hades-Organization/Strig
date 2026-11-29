@@ -63,6 +63,7 @@ pub(crate) fn validate(policy: &Policy, origins: Option<&Origins>) -> Vec<Diagno
     roles(policy, &mut report);
     relations(policy, &mut report);
     grants(policy, catalog.as_ref(), &mut report);
+    tuples(policy, &mut report);
     assignments(policy, &mut report);
     overrides(policy, catalog.as_ref(), &mut report);
     invariants(policy, catalog.as_ref(), &mut report);
@@ -425,6 +426,15 @@ fn window_inverted(from: Option<u64>, until: Option<u64>) -> bool {
     matches!((from, until), (Some(from), Some(until)) if from >= until)
 }
 
+fn tuples(policy: &Policy, report: &mut Report<'_>) {
+    for tuple in &policy.tuples {
+        let id = ids::tuple(&tuple.to_string());
+        if let Some(condition) = &tuple.caveat.condition {
+            condition_names(condition, &ids::field(&id, "when"), report);
+        }
+    }
+}
+
 fn grants(policy: &Policy, catalog: Option<&Catalog>, report: &mut Report<'_>) {
     let mut seen: HashSet<&str> = HashSet::new();
     for grant in &policy.grants {
@@ -527,7 +537,7 @@ fn is_name(text: &str) -> bool {
 /// An attribute path is `subject.`, `resource.` or `env.` and a name.
 pub(crate) fn is_attr_path(text: &str) -> bool {
     text.split_once('.')
-        .is_some_and(|(root, rest)| matches!(root, "subject" | "resource" | "env") && is_name(rest))
+        .is_some_and(|(root, rest)| matches!(root, "subject" | "resource" | "env" | "tuple") && is_name(rest))
 }
 
 fn operand_names(operand: &Operand, id: &str, report: &mut Report<'_>) {
@@ -541,7 +551,7 @@ fn attr_name(attr: &str, id: &str, report: &mut Report<'_>) {
         report.error(
             id,
             format!("`{attr}` is not an attribute path"),
-            Some("attributes start with subject., resource. or env. and are made of words".into()),
+            Some("attributes start with subject., resource., env. or tuple. and are made of words".into()),
         );
     }
 }

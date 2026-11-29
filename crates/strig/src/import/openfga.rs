@@ -818,6 +818,7 @@ fn read_tuples(
             object,
             relation: item.relation,
             subject,
+            caveat: Default::default(),
         };
         // OpenFGA ignores a tuple whose user the relation's list of types does not admit.
         if let Some(admitted) = admitted
