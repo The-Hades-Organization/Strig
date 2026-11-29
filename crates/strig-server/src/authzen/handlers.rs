@@ -127,7 +127,7 @@ fn evaluate(
         Err(ResourceError::Malformed(error)) => return Err(error.into()),
         Err(ResourceError::Unknown) => return Ok(DecisionOut::error(404, "resource not found")),
     };
-    let decision = decide_parts(snapshot, run.now, &subject, &item.action.name, &resource, &env)?;
+    let decision = decide_parts(snapshot, run.now, &subject, &item.action.name, &resource, &env, &[])?;
     Ok(DecisionOut::of(&decision, explain))
 }
 
@@ -398,7 +398,7 @@ pub(crate) async fn search_subject(
                 Err(ResourceError::Malformed(error)) => return Err(invalid(&error)),
                 Err(ResourceError::Unknown) => return Ok(paging.page(Vec::new(), None)),
             };
-            let ctx = query_context(snapshot, &env, run);
+            let ctx = query_context(snapshot, &env, &[], run);
             run.ensure_live()?;
             let found = snapshot.engine.who_can_on(&ctx, &action.name, &resource)?;
             let mut named = BTreeSet::new();
@@ -421,7 +421,7 @@ pub(crate) async fn search_subject(
             for id in named {
                 run.ensure_live()?;
                 let subject = bare_subject(&config, kind, &id);
-                if decide_parts(snapshot, run.now, &subject, &action.name, &resource, &env)?.is_allowed() {
+                if decide_parts(snapshot, run.now, &subject, &action.name, &resource, &env, &[])?.is_allowed() {
                     results.push(EntityOut {
                         id,
                         kind: kind.to_string(),
@@ -467,7 +467,7 @@ pub(crate) async fn search_action(
             let mut results = Vec::new();
             for def in permissions {
                 run.ensure_live()?;
-                if decide_parts(snapshot, run.now, &subject, &def.key, &resource, &env)?.is_allowed() {
+                if decide_parts(snapshot, run.now, &subject, &def.key, &resource, &env, &[])?.is_allowed() {
                     results.push(ActionOut { name: def.key.clone() });
                 }
             }
@@ -521,7 +521,7 @@ pub(crate) async fn search_resource(
                     continue;
                 };
                 let Some(id) = anchor.id.clone() else { continue };
-                if decide_parts(snapshot, run.now, &subject, &action.name, candidate, &env)?.is_allowed() {
+                if decide_parts(snapshot, run.now, &subject, &action.name, candidate, &env, &[])?.is_allowed() {
                     results.push(EntityOut {
                         id,
                         kind: kind.to_string(),

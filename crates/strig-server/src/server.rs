@@ -17,7 +17,9 @@ use axum::{Json, response::IntoResponse};
 use futures_util::FutureExt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use strig::{Attributes, Context, PathLayout, QueryContext, QueryLimits, Reached, Request, Revision, Subject, Value};
+use strig::{
+    Attributes, Context, PathLayout, QueryContext, QueryLimits, Reached, Request, Revision, Subject, Tuple, Value,
+};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout_at};
 
@@ -469,6 +471,7 @@ async fn check(
     deadline: Deadline,
     ApiJson(request): ApiJson<CheckRequest>,
 ) -> Result<Json<CheckResponse>, ApiError> {
+    state.config.ensure_contextual(&request.contextual_tuples)?;
     state
         .answer(
             deadline.requiring(request.min_revision.clone()),
@@ -484,6 +487,9 @@ async fn check_batch(
 ) -> Result<Json<BatchResponse>, ApiError> {
     if request.checks.len() > state.config.max_batch {
         return Err(ApiError::new(ErrorCode::BatchTooLarge));
+    }
+    for check in &request.checks {
+        state.config.ensure_contextual(&check.contextual_tuples)?;
     }
     state
         .answer(
@@ -521,6 +527,7 @@ async fn list(
     {
         return Err(ApiError::new(ErrorCode::TooManyResources));
     }
+    state.config.ensure_contextual(&request.contextual_tuples)?;
     // Checked before the source is asked: a request that cannot be right is a 400 whatever the
     // source is doing.
     let layout = layout_of(&request)?;
@@ -536,6 +543,7 @@ async fn who(
     deadline: Deadline,
     ApiJson(request): ApiJson<WhoRequest>,
 ) -> Result<Json<WhoResponse>, ApiError> {
+    state.config.ensure_contextual(&request.contextual_tuples)?;
     state
         .answer(deadline, move |snapshot, run| who_holds(snapshot, run, &request))
         .await
@@ -546,6 +554,7 @@ async fn access(
     deadline: Deadline,
     ApiJson(request): ApiJson<AccessRequest>,
 ) -> Result<Json<AccessResponse>, ApiError> {
+    state.config.ensure_contextual(&request.contextual_tuples)?;
     state
         .answer(deadline, move |snapshot, run| access_on(snapshot, run, &request))
         .await
@@ -610,10 +619,17 @@ fn layout_of(request: &ListRequest) -> Result<PathLayout, ApiError> {
     }
 }
 
-pub(crate) fn query_context<'a>(snapshot: &'a Snapshot, env: &'a Attributes, run: &Run) -> QueryContext<'a> {
+/// `contextual` holds for this request only: it is laid over the stored tuples, never written.
+pub(crate) fn query_context<'a>(
+    snapshot: &'a Snapshot,
+    env: &'a Attributes,
+    contextual: &'a [Tuple],
+    run: &Run,
+) -> QueryContext<'a> {
     let mut ctx = QueryContext::new(&snapshot.grants)
         .with_limits(run.limits)
         .with_env(env)
+        .with_contextual_tuples(contextual)
         .at(run.now);
     if let Some(tuples) = &snapshot.tuples {
         ctx = ctx.with_tuples(tuples);
@@ -630,6 +646,7 @@ fn decide(snapshot: &Snapshot, now: u64, request: &CheckRequest) -> Result<Check
             &request.permission,
             &request.resource,
             &request.env,
+            &request.contextual_tuples,
         )?,
         evaluated_at: now,
         requested_at: request.at,
@@ -637,7 +654,8 @@ fn decide(snapshot: &Snapshot, now: u64, request: &CheckRequest) -> Result<Check
     })
 }
 
-/// One decision at `now`, with the request's `env` and the server clock in `env.now`.
+/// One decision at `now`, with the request's `env` and the server clock in `env.now`, and the
+/// `contextual` tuples that hold for this decision only.
 pub(crate) fn decide_parts(
     snapshot: &Snapshot,
     now: u64,
@@ -645,9 +663,13 @@ pub(crate) fn decide_parts(
     permission: &str,
     resource: &strig::Resource,
     env: &Attributes,
+    contextual: &[Tuple],
 ) -> Result<strig::Decision, ApiError> {
     let env = env_at(env, now)?;
-    let mut ctx = Context::new(&snapshot.grants).with_env(&env).at(now);
+    let mut ctx = Context::new(&snapshot.grants)
+        .with_env(&env)
+        .with_contextual_tuples(contextual)
+        .at(now);
     if let Some(tuples) = &snapshot.tuples {
         ctx = ctx.with_tuples(tuples);
     }
@@ -665,7 +687,7 @@ fn list_filter(
         run.ensure_budget(resources.len(), snapshot.grants.len())?;
     }
     let env = env_at(&request.env, run.now)?;
-    let ctx = query_context(snapshot, &env, run);
+    let ctx = query_context(snapshot, &env, &request.contextual_tuples, run);
     let filter = snapshot
         .engine
         .list(&ctx, &request.subject, &request.permission, &request.kind);
@@ -697,7 +719,7 @@ fn list_filter(
 
 fn who_holds(snapshot: &Snapshot, run: &Run, request: &WhoRequest) -> Result<WhoResponse, ApiError> {
     let env = env_at(&request.env, run.now)?;
-    let ctx = query_context(snapshot, &env, run);
+    let ctx = query_context(snapshot, &env, &request.contextual_tuples, run);
     run.ensure_live()?;
     let (entries, except) = match &request.resource {
         Some(resource) => {
@@ -750,7 +772,7 @@ fn who_holds(snapshot: &Snapshot, run: &Run, request: &WhoRequest) -> Result<Who
 
 fn access_on(snapshot: &Snapshot, run: &Run, request: &AccessRequest) -> Result<AccessResponse, ApiError> {
     let env = env_at(&request.env, run.now)?;
-    let ctx = query_context(snapshot, &env, run);
+    let ctx = query_context(snapshot, &env, &request.contextual_tuples, run);
     run.ensure_live()?;
     let parties = snapshot
         .engine

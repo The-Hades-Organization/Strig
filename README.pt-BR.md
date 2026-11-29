@@ -814,6 +814,8 @@ O router atende `POST /v1/check`, `/v1/check/batch`, `/v1/list`, `/v1/who` e `/v
 
 > **O servidor não autentica e não tem limite de taxa.** `/v1/list`, `/v1/who` e `/v1/access` dizem a quem alcançar a porta quem pode fazer o quê. Faça o bind numa interface privada (o exemplo usa `127.0.0.1`) e ponha-o atrás de um gateway ou de uma malha de serviço que autentique quem chama e limite a taxa, como o [`API.md`](crates/strig-server/API.md) descreve.
 
+**Tuplas contextuais no servidor.** `check` (cada check de um batch também), `list`, `who` e `access` aceitam um array opcional `contextualTuples`: tuplas de relação, com condição e expiração, que valem só para aquele pedido. Uma tupla contextual com a identidade de uma guardada a substitui, e entre contextuais com a mesma identidade a última vence; nenhuma é gravada no store nem vista por outro pedido. Elas têm de vir do código da sua aplicação, nunca de entrada do usuário final, porque uma que substitui uma tupla guardada pode levantar um ban. `ServerConfig::with_max_contextual_tuples` (`limits.max_contextual_tuples` no binário, padrão 100) limita a quantidade por pedido; acima disso a resposta é `400 invalid_request`. As rotas AuthZEN não as aceitam. Veja [`docs/server.md`](docs/server.md).
+
 O cliente falha fechado. Só um `200` conta como resposta: timeout, conexão recusada, `503` ou corpo ilegível vira `ClientDecision::Denied` com o motivo, e um circuit breaker deixa de chamar um servidor que segue falhando.
 
 ```rust

@@ -152,6 +152,9 @@ fn server_config(config: &Config) -> ServerConfig {
     if let Some(v) = l.max_resources {
         out = out.with_max_resources(v);
     }
+    if let Some(v) = l.max_contextual_tuples {
+        out = out.with_max_contextual_tuples(v);
+    }
     if let Some(v) = l.default_timeout_ms {
         out = out.with_default_timeout(Duration::from_millis(v));
     }

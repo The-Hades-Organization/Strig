@@ -98,6 +98,33 @@ fn the_query_requests_are_frozen() {
     freeze::<AccessRequest>("access-request", &format!(r#"{{"resource":{RESOURCE}}}"#));
 }
 
+const TUPLES: &str = r#"[{"object":{"kind":"document","id":"d1"},"relation":"viewer","subject":{"object":{"kind":"user","id":"u1"}}},{"object":{"kind":"document","id":"d1"},"relation":"editor","subject":{"object":{"kind":"user","id":"u1"}},"expiresAt":1700000060000}]"#;
+
+/// The field is additive: the fixtures above stay as they were, these carry it.
+#[test]
+fn the_contextual_tuples_are_frozen_on_every_request() {
+    freeze::<CheckRequest>(
+        "check-request-contextual",
+        &format!(
+            r#"{{"subject":{SUBJECT},"permission":"document.view","resource":{RESOURCE},"contextualTuples":{TUPLES}}}"#
+        ),
+    );
+    freeze::<ListRequest>(
+        "list-request-contextual",
+        &format!(
+            r#"{{"subject":{SUBJECT},"permission":"document.view","kind":"document","contextualTuples":{TUPLES}}}"#
+        ),
+    );
+    freeze::<WhoRequest>(
+        "who-request-contextual",
+        &format!(r#"{{"permission":"document.view","resource":{RESOURCE},"contextualTuples":{TUPLES}}}"#),
+    );
+    freeze::<AccessRequest>(
+        "access-request-contextual",
+        &format!(r#"{{"resource":{RESOURCE},"contextualTuples":{TUPLES}}}"#),
+    );
+}
+
 const CODES: [(&str, u16); 17] = [
     ("malformed_json", 400),
     ("invalid_request", 400),
