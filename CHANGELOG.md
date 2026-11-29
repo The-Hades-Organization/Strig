@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- The `timestamp` feature verifies the RSA signatures of an RFC 3161 response with `rsa` 0.10 (it was 0.9). Nothing changes in the public API or in what is accepted, with one tightening that comes from the new crate: an RSA key shorter than 1024 bits is refused as a bad signature. The Go module is rebuilt because its sources hash includes `Cargo.lock`.
+
 ## [1.0.2] - 2026-11-29
 
 ### Fixed
