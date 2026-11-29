@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- Dev, example and editor dependencies: NestJS 12, jsdom 31, Kysely 0.29 and `@types/node` 26 in the binding tests; TypeScript 7 and `@types/node` 26 in the playground and the Next.js and Tauri examples; vite 8 and `playwright-core` 1.65 in the Tauri example; `@vscode/vsce` 4 in the VS Code extension. Nothing here ships in the published packages. TypeScript 7 stays out of the binding, whose build runs the Angular compiler.
+
 ## [1.0.2] - 2026-11-29
 
 ### Fixed
