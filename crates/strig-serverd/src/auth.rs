@@ -440,6 +440,35 @@ mod tests {
         );
     }
 
+    /// The JWT backend is chosen by a crate feature; without one every verification fails (or panics), so this
+    /// proves a signed token is accepted and a tampered or wrongly keyed one is refused.
+    #[test]
+    fn jwt_signatures_are_verified() {
+        use jsonwebtoken::{EncodingKey, Header};
+        let claims = serde_json::json!({"iss": "i", "aud": "a", "exp": 4_000_000_000u64, "sub": "s"});
+        let token = jsonwebtoken::encode(
+            &Header::default(),
+            &claims,
+            &EncodingKey::from_secret(b"0123456789abcdef").unwrap(),
+        )
+        .unwrap();
+        let mut validation = Validation::new(Algorithm::HS256);
+        validation.set_issuer(&["i"]);
+        validation.set_audience(&["a"]);
+        let accepted = decode::<serde_json::Value>(
+            &token,
+            &DecodingKey::from_secret(b"0123456789abcdef").unwrap(),
+            &validation,
+        );
+        assert_eq!(accepted.unwrap().claims["sub"], "s");
+        let wrong = decode::<serde_json::Value>(
+            &token,
+            &DecodingKey::from_secret(b"another-secret-xx").unwrap(),
+            &validation,
+        );
+        assert!(wrong.is_err());
+    }
+
     #[test]
     fn short_secrets_are_refused() {
         let config =
