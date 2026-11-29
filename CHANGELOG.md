@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- The `timestamp` feature verifies the RSA signatures of an RFC 3161 response with `rsa` 0.10 (it was 0.9). Nothing changes in the public API or in what is accepted, with one tightening that comes from the new crate: an RSA key shorter than 1024 bits is refused as a bad signature. The Go module is rebuilt because its sources hash includes `Cargo.lock`.
 - `strig-mcp` 0.1.1 depends on `@the-hades-organization/strig` 1.0.2.
 - The release workflow no longer creates the `bindings/go/vX.Y.Z` tag: only admins can create release tags, so the maintainer pushes it with `vX.Y.Z`, and the job checks that it points at the release commit.
 
