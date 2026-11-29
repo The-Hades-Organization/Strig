@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- `strig convert` keeps a comment on a rule that wraps onto continuation lines. The Rules printer put the end-of-line comment after the last continuation line, where the reader takes it as a comment below the rule, so the text did not read back as the same policy and the conversion was refused. The comment now goes on the first line, the one the reader treats as the rule's own. A comment's text, control characters included, is unchanged.
+
 ## [1.0.0] - 2026-11-29
 
 First stable release. The public API is frozen: only a major version breaks it from here on.

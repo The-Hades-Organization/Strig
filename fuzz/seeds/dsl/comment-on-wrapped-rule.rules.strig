@@ -1,0 +1,5 @@
+language rules
+kinds project
+permission project.view on project
+
+star_with: allow role aeeeeEtor to project.view on project from 2026-03-01T08:30:00Z until 2026-06-30// 
