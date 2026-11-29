@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use strig::{
-    Anchor, Grant, GrantIndex, GrantSource, ObjectRef, Resource, Revision, Subject, SubjectMatcher, TargetSelector,
-    Tuple, TupleIndex, TupleStore,
+    Anchor, Grant, GrantSource, ObjectRef, Resource, Revision, Subject, SubjectMatcher, TargetSelector, Tuple,
+    TupleIndex, TupleStore,
 };
 use strig_postgres::{Applied, PgStore, PgTables, connect, migrate_with};
 use strig_sync::Change;
@@ -30,7 +30,11 @@ impl Db {
             eprintln!("STRIG_PG_URL absent: test skipped");
             return None;
         };
-        let schema = format!("strig_d{}_{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+        let schema = format!(
+            "strig_d{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
         let tables = PgTables::default().in_schema(&schema).unwrap();
         let client = connect(&url).await.unwrap();
         migrate_with(&client, &tables).await.unwrap();
@@ -55,7 +59,10 @@ struct Lcg(u64);
 
 impl Lcg {
     fn next(&mut self, below: u64) -> u64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (self.0 >> 33) % below
     }
 }
@@ -73,7 +80,12 @@ fn tuple(object: u64, relation: u64, subject: u64, userset: bool) -> Tuple {
     let object = ObjectRef::new("doc", format!("d{object}"));
     let relation = format!("r{relation}");
     if userset {
-        Tuple::userset(object, relation, ObjectRef::new("group", format!("g{subject}")), "member")
+        Tuple::userset(
+            object,
+            relation,
+            ObjectRef::new("group", format!("g{subject}")),
+            "member",
+        )
     } else {
         Tuple::new(object, relation, ObjectRef::new("user", format!("u{subject}")))
     }
@@ -82,9 +94,11 @@ fn tuple(object: u64, relation: u64, subject: u64, userset: bool) -> Tuple {
 /// Everything a snapshot answers, in a form two snapshots can be compared by.
 fn picture(store: &PgStore) -> (Vec<String>, BTreeSet<String>, BTreeSet<String>) {
     let mut grants = Vec::new();
-    store.grants().visit(&Subject::user("x"), &Resource::new("project", "p"), &mut |grant| {
-        grants.push(serde_json::to_string(grant).unwrap());
-    });
+    store
+        .grants()
+        .visit(&Subject::user("x"), &Resource::new("project", "p"), &mut |grant| {
+            grants.push(serde_json::to_string(grant).unwrap());
+        });
     let tuples = store.tuples();
     let mut objects = BTreeSet::new();
     tuples.visit_objects("doc", &mut |object| {
@@ -155,11 +169,19 @@ async fn a_notice_applies_the_state_of_the_table_now_so_an_old_one_cannot_bring_
     let store = PgStore::load(&db.client, db.tables.clone()).await.unwrap();
     let first = grant(1, "project.view");
     db.tables.put_grant(&db.client, &first).await.unwrap();
-    let old_notice = Change::grants(Anchor::global()).with_id("g001").with_revision(Revision::new("t", 5));
+    let old_notice = Change::grants(Anchor::global())
+        .with_id("g001")
+        .with_revision(Revision::new("t", 5));
     // The grant is replaced and then removed before the first notice is read.
-    db.tables.put_grant(&db.client, &grant(1, "project.edit")).await.unwrap();
+    db.tables
+        .put_grant(&db.client, &grant(1, "project.edit"))
+        .await
+        .unwrap();
     db.tables.delete_grant(&db.client, "g001").await.unwrap();
-    assert_eq!(store.apply_change(&db.client, &old_notice).await.unwrap(), Applied::Delta);
+    assert_eq!(
+        store.apply_change(&db.client, &old_notice).await.unwrap(),
+        Applied::Delta
+    );
     assert_eq!(picture(&store).0.len(), 0);
     // Nothing named in the notice is in the table: a removal for a grant the store never held.
     store
@@ -187,26 +209,44 @@ async fn a_notice_applies_the_state_of_the_table_now_so_an_old_one_cannot_bring_
 async fn a_notice_that_names_nothing_reloads_and_other_kinds_change_nothing() {
     let Some(db) = Db::new().await else { return };
     let store = PgStore::load(&db.client, db.tables.clone()).await.unwrap();
-    db.tables.put_grant(&db.client, &grant(1, "project.view")).await.unwrap();
+    db.tables
+        .put_grant(&db.client, &grant(1, "project.view"))
+        .await
+        .unwrap();
     db.tables.put_tuple(&db.client, &tuple(1, 1, 1, false)).await.unwrap();
     assert_eq!(picture(&store).0.len(), 0);
 
     assert_eq!(
-        store.apply_change(&db.client, &Change::roles("u", Anchor::global())).await.unwrap(),
+        store
+            .apply_change(&db.client, &Change::roles("u", Anchor::global()))
+            .await
+            .unwrap(),
         Applied::Ignored
     );
     assert_eq!(picture(&store).0.len(), 0);
     // An id that is not a tuple falls back to the full reload instead of guessing.
     let broken = Change::tuples(Anchor::global()).with_id("not a tuple");
-    assert_eq!(store.apply_change(&db.client, &broken).await.unwrap(), Applied::Reloaded);
+    assert_eq!(
+        store.apply_change(&db.client, &broken).await.unwrap(),
+        Applied::Reloaded
+    );
     assert_eq!(picture(&store).2.len(), 1);
     assert_eq!(
-        store.apply_change(&db.client, &Change::grants(Anchor::global())).await.unwrap(),
+        store
+            .apply_change(&db.client, &Change::grants(Anchor::global()))
+            .await
+            .unwrap(),
         Applied::Reloaded
     );
     assert_eq!(picture(&store).0.len(), 1);
-    db.tables.put_grant(&db.client, &grant(2, "project.edit")).await.unwrap();
-    assert_eq!(store.apply_change(&db.client, &Change::resync()).await.unwrap(), Applied::Reloaded);
+    db.tables
+        .put_grant(&db.client, &grant(2, "project.edit"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.apply_change(&db.client, &Change::resync()).await.unwrap(),
+        Applied::Reloaded
+    );
     assert_eq!(picture(&store).0.len(), 2);
     db.drop_schema().await;
 }
@@ -253,7 +293,10 @@ async fn an_apply_that_fails_leaves_the_snapshot_untouched_and_marks_it_stale() 
 async fn a_delta_removes_a_grant_from_a_loaded_set() {
     let Some(db) = Db::new().await else { return };
     for n in 0..50 {
-        db.tables.put_grant(&db.client, &grant(n, "project.view")).await.unwrap();
+        db.tables
+            .put_grant(&db.client, &grant(n, "project.view"))
+            .await
+            .unwrap();
     }
     let store = PgStore::load(&db.client, db.tables.clone()).await.unwrap();
     assert_eq!(store.grant_count(), 50);

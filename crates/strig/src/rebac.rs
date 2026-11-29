@@ -490,15 +490,13 @@ impl RelationSchema {
         out: &mut Collected,
     ) -> Result<(), RebacError> {
         match rewrite {
-            Rewrite::This => {
-                index
-                    .try_visit(object, relation, &mut |s| {
-                        if out.seen.insert(s.clone()) {
-                            out.list.push(s.clone());
-                        }
-                    })
-                    .map_err(|error| RebacError::Unavailable(error.message))
-            }
+            Rewrite::This => index
+                .try_visit(object, relation, &mut |s| {
+                    if out.seen.insert(s.clone()) {
+                        out.list.push(s.clone());
+                    }
+                })
+                .map_err(|error| RebacError::Unavailable(error.message)),
             Rewrite::Computed { relation: other } => {
                 self.collect_subjects(index, object, other, depth + 1, max_depth, visiting, out)
             }
@@ -830,8 +828,12 @@ mod tests {
             "doc",
             "viewer",
             Rewrite::exclusion(
-                Rewrite::Computed { relation: "reader".into() },
-                Rewrite::Computed { relation: "blocked".into() },
+                Rewrite::Computed {
+                    relation: "reader".into(),
+                },
+                Rewrite::Computed {
+                    relation: "blocked".into(),
+                },
             ),
         );
         let tuples: InMemoryTuples = [
@@ -841,7 +843,10 @@ mod tests {
         .into_iter()
         .collect();
         assert!(!schema.check(&tuples, &doc, "viewer", &ana, 8).unwrap());
-        let flaky = Flaky { inner: tuples, broken: "blocked" };
+        let flaky = Flaky {
+            inner: tuples,
+            broken: "blocked",
+        };
         // Read as "no blocked tuples" the exclusion would allow ana; undecided, it is an error.
         assert_eq!(
             schema.check(&flaky, &doc, "viewer", &ana, 8),

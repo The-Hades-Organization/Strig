@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use strig::{Grant, GrantIndex, GrantSource, ObjectRef, Reached, Resource, Revision, Subject, SubjectMatcher, TupleIndex};
+use strig::{
+    Grant, GrantIndex, GrantSource, ObjectRef, Reached, Resource, Revision, Subject, SubjectMatcher, TupleIndex,
+};
 use strig::{TupleStore, TupleSubject};
 use strig_sync::{Change, ChangeKind};
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -220,7 +222,11 @@ impl PgStore {
     }
 
     fn note_revision(&self, revision: &Revision) {
-        let mut known = self.shared.revision.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut known = self
+            .shared
+            .revision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if known
             .as_ref()
             .is_none_or(|have| have.scope() != revision.scope() || have.reaches(revision) == Reached::Behind)

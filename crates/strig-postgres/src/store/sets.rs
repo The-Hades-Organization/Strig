@@ -220,21 +220,6 @@ impl TupleSet {
         self.shards[shard_of(object)].written.get(object)
     }
 
-    /// Every tuple, for comparing two sets.
-    #[cfg(test)]
-    pub(crate) fn all(&self) -> Vec<String> {
-        let mut all: Vec<String> = self
-            .shards
-            .iter()
-            .flat_map(|shard| shard.subjects.iter())
-            .flat_map(|((object, relation), subjects)| {
-                subjects.iter().map(move |subject| format!("{object}#{relation}@{subject}"))
-            })
-            .collect();
-        all.sort();
-        all
-    }
-
     /// The set with `tuple` present (`true`) or absent (`false`); either is a no-op when the set
     /// already says so.
     #[must_use]
@@ -293,7 +278,10 @@ mod tests {
         let listed = ids(&set);
         assert!(listed.windows(2).all(|pair| pair[0] < pair[1]));
         assert!(set.chunks.len() > 1);
-        assert_eq!(GrantSet::build((0..count).map(|n| grant(&format!("g{n:06}"))).collect()).len(), count);
+        assert_eq!(
+            GrantSet::build((0..count).map(|n| grant(&format!("g{n:06}"))).collect()).len(),
+            count
+        );
     }
 
     #[test]
@@ -308,7 +296,9 @@ mod tests {
     fn tuples_come_and_go_in_the_three_indexes() {
         let doc = ObjectRef::new("doc", "d1");
         let tuple = Tuple::new(doc.clone(), "viewer", ObjectRef::new("user", "ana"));
-        let set = TupleSet::default().with_presence(&tuple, true).with_presence(&tuple, true);
+        let set = TupleSet::default()
+            .with_presence(&tuple, true)
+            .with_presence(&tuple, true);
         assert_eq!(set.subjects(&doc, "viewer").map(Vec::len), Some(1));
         assert_eq!(set.objects_of("doc").count(), 1);
         assert_eq!(set.written(&doc).map(Vec::len), Some(1));
