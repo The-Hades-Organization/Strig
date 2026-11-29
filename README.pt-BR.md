@@ -1606,6 +1606,12 @@ permission org.read {
 let from_file: strig::dsl::Policy = include_policy!("policies/main.strig");
 ```
 
+## Para agentes de IA: receitas e um servidor MCP
+
+[`docs/agents/`](docs/agents/README.md) responde cinco perguntas comuns com a política e a verificação em TypeScript e Rust: multi-tenant (organização, depois projeto), compartilhamento de documento com leitores, editores e grupos, um administrador por organização, acesso temporário com uma tupla que expira e negar sobrepõe permitir. O CI roda cada exemplo.
+
+[`@the-hades-organization/strig-mcp`](packages/strig-mcp/README.md) é um servidor MCP por stdio que carrega o arquivo de política que você indicar e oferece `check`, `explain`, `why_not`, `lint`, `convert`, `list` e `who_can` a um agente, sem rede. Ainda não foi publicado; o README do pacote traz a configuração para Claude Code, Claude Desktop e Cursor.
+
 ## Migrando do Casbin / OpenFGA
 
 `strig import` lê o modelo e a política de outra biblioteca e escreve um arquivo `.strig`. Nada roda o Casbin nem o OpenFGA: o conversor é um módulo da biblioteca (feature `import`, ligada no `strig-cli`, sem IO) que recebe texto e devolve uma política e um relatório.

@@ -1,0 +1,44 @@
+// Sharing: a document has editors and viewers, and a viewer may be a whole group. Editors are viewers too.
+language blocks
+
+target_kinds = [doc, group]
+
+permission doc.view {
+  targets = [doc]
+}
+
+permission doc.edit {
+  targets = [doc]
+}
+
+relation doc#editor {
+  rewrite = this
+}
+
+relation doc#viewer {
+  rewrite = this | editor
+}
+
+relation group#member {
+  rewrite = this
+}
+
+tuples {
+  doc:d1#editor@user:bob
+  doc:d1#viewer@group:eng#member
+  group:eng#member@user:ana
+}
+
+grant viewers-view {
+  effect = allow
+  subject = relation viewer
+  permission = doc.view
+  target = doc
+}
+
+grant editors-edit {
+  effect = allow
+  subject = relation editor
+  permission = doc.edit
+  target = doc
+}

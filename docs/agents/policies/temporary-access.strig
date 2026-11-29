@@ -1,0 +1,23 @@
+// Temporary access: Carol may view the document until the end of June 2026. The tuple expires by itself.
+language blocks
+
+target_kinds = [doc]
+
+permission doc.view {
+  targets = [doc]
+}
+
+relation doc#viewer {
+  rewrite = this
+}
+
+tuples {
+  doc:d1#viewer@user:carol until 2026-06-30
+}
+
+grant viewers-view {
+  effect = allow
+  subject = relation viewer
+  permission = doc.view
+  target = doc
+}

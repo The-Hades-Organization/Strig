@@ -1,0 +1,41 @@
+// A deny wins over every allow, at any level. Editors edit, unless they are suspended.
+language blocks
+
+target_kinds = [doc]
+strategy = deny_overrides
+
+permission doc.edit {
+  targets = [doc]
+}
+
+role editor {
+}
+
+role suspended {
+}
+
+subject user:ana {
+  assign editor {
+  }
+}
+
+subject user:bruno {
+  assign editor {
+  }
+  assign suspended {
+  }
+}
+
+grant editors-edit {
+  effect = allow
+  subject = role editor
+  permission = doc.edit
+  target = doc
+}
+
+grant suspended-cannot-edit {
+  effect = deny
+  subject = role suspended
+  permission = doc.edit
+  target = doc
+}

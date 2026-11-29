@@ -1,0 +1,41 @@
+// Organization admins: an admin of one organization manages its settings and edits its projects, and nothing elsewhere.
+language blocks
+
+target_kinds = [org, project]
+
+permission org.settings {
+  targets = [org]
+}
+
+permission project.edit {
+  targets = [project]
+}
+
+role admin {
+}
+
+subject user:ana {
+  assign admin {
+    scope = org:acme
+  }
+}
+
+subject user:bruno {
+  assign admin {
+    scope = org:globex
+  }
+}
+
+grant admin-settings {
+  effect = allow
+  subject = role admin
+  permission = org.settings
+  target = org
+}
+
+grant admin-edits-projects {
+  effect = allow
+  subject = role admin
+  permission = project.edit
+  target = project
+}
