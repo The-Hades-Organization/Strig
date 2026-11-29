@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- CI: `release-mcp.yml` publishes `@the-hades-organization/strig-mcp` to npm when a tag `mcp-v<version>` is pushed, with the same guard as the release (commit on `main`, CI passed, tag equal to the package version).
 - Docs: the READMEs note that Strig was previously named Themis and describe it as an authorization library and policy engine.
 
 ## [1.0.1] - 2026-11-29

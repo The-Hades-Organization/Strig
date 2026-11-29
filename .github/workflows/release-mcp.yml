@@ -1,0 +1,95 @@
+name: Release MCP
+
+# Publishes packages/strig-mcp to npm when the owner pushes a tag `mcp-v<version>` (for example `mcp-v0.1.0`).
+# The `v*` filter of release.yml does not match these tags: a glob `v*` needs the name to start with `v`.
+on:
+  push:
+    tags: ["mcp-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: tag matches version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: The tagged commit is on main and its CI passed
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          passed="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
+          echo "successful CI runs for $GITHUB_SHA: $passed"
+          test "$passed" -ge 1
+      - name: Compare the tag and the package version
+        run: |
+          tag="${GITHUB_REF_NAME#mcp-v}"
+          npm="$(node -p "require('./packages/strig-mcp/package.json').version")"
+          echo "tag=$tag npm=$npm"
+          test -n "$tag"
+          test "$tag" = "$npm"
+
+  publish:
+    name: npm
+    needs: [verify]
+    runs-on: ubuntu-latest
+    # The token is a fallback until npm trusted publishing is configured for the package (see the npm job of release.yml).
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: packages/strig-mcp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: npm with trusted publishing support (11.5.1 or later)
+        run: npm install -g npm@^11.5.1
+      - name: Install
+        run: npm ci
+      - name: Test
+        run: npm test
+      - name: Check the package contents and its dependency on strig
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e '
+            // npm 11 prints an array, later majors an object keyed by package name.
+            const out = JSON.parse(require("fs").readFileSync("pack.json", "utf8"));
+            const files = (Array.isArray(out) ? out[0] : Object.values(out)[0]).files.map((f) => f.path);
+            for (const need of ["dist/src/cli.js", "README.md"]) {
+              if (!files.includes(need)) { console.error("missing from the package: " + need); process.exit(1); }
+            }
+          '
+          rm pack.json
+          dep="$(node -p "require('./package.json').dependencies['@the-hades-organization/strig']")"
+          echo "depends on @the-hades-organization/strig@$dep"
+          npm view "@the-hades-organization/strig@$dep" version
+      - name: Publish
+        run: |
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          # A version with a hyphen (such as 0.2.0-rc.1) is a pre-release: publish it under `next` so `latest` stays on the
+          # last stable version.
+          case "$version" in
+            *-*) npm_tag="next" ;;
+            *) npm_tag="latest" ;;
+          esac
+          # A rerun after a publish skips what is already out.
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already on npm"
+          else
+            npm publish --provenance --access public --tag "$npm_tag"
+          fi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
