@@ -868,10 +868,7 @@ impl Invariant for NoSelfManagement {
         let actor = proposal.actor;
         if let Some((subject, _, _)) = proposal.mutation.role_change() {
             return if same_subject(subject, actor) {
-                Err(Violation::new(
-                    self.name(),
-                    "managing your own roles is not allowed",
-                ))
+                Err(Violation::new(self.name(), "managing your own roles is not allowed"))
             } else {
                 Ok(())
             };
