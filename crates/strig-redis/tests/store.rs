@@ -1,6 +1,9 @@
 //! Needs a Redis in `STRIG_REDIS_URL`; without it the tests do nothing.
 
-use strig::{Grant, Mutation, ObjectRef, RoleAssignment, Subject, SubjectMatcher, TargetSelector, Tuple};
+use strig::{
+    Catalog, Context, Engine, Grant, InMemoryTuples, Mutation, ObjectRef, PermissionDef, RelationSchema, Request,
+    Resource, RoleAssignment, Subject, SubjectMatcher, TargetSelector, Tuple,
+};
 use strig_redis::{RedisStore, RedisStoreError};
 
 fn store(tag: &str) -> Option<RedisStore> {
@@ -118,4 +121,77 @@ async fn another_schema_version_is_refused() {
 async fn an_unreachable_redis_is_an_error() {
     let store = RedisStore::new("redis://127.0.0.1:1/", "x").unwrap();
     assert!(store.snapshot().await.is_err());
+}
+
+fn viewer() -> Tuple {
+    Tuple::new(ObjectRef::new("doc", "d1"), "viewer", ObjectRef::new("user", "ana"))
+}
+
+#[tokio::test]
+async fn writing_a_tuple_again_with_another_caveat_replaces_it() {
+    let Some(store) = store("tuple-replace") else { return };
+    store.init().await.unwrap();
+    store.put_tuple(&viewer().expires_at(100)).await.unwrap();
+    store
+        .put_tuple(&viewer().expires_at(900).with_param("tier", 2))
+        .await
+        .unwrap();
+    let held = store.all_tuples().await.unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].caveat.expires_at, Some(900));
+    assert_eq!(held[0], viewer().expires_at(900).with_param("tier", 2));
+    // a plain write drops the caveat again
+    store.put_tuple(&viewer()).await.unwrap();
+    let held = store.all_tuples().await.unwrap();
+    assert_eq!(held.len(), 1);
+    assert!(held[0].caveat.is_empty());
+}
+
+#[tokio::test]
+async fn a_tuple_is_deleted_by_its_identity() {
+    let Some(store) = store("tuple-delete") else { return };
+    store.init().await.unwrap();
+    store.put_tuple(&viewer().expires_at(100)).await.unwrap();
+    let other = Tuple::new(ObjectRef::new("doc", "d1"), "viewer", ObjectRef::new("user", "bob"));
+    store.put_tuple(&other).await.unwrap();
+    // the caveat of the one passed in does not matter
+    assert!(store.delete_tuple(&viewer()).await.unwrap());
+    assert!(!store.delete_tuple(&viewer().expires_at(5)).await.unwrap());
+    assert_eq!(store.all_tuples().await.unwrap(), vec![other]);
+}
+
+#[tokio::test]
+async fn an_expired_tuple_read_back_from_redis_does_not_grant() {
+    let Some(store) = store("tuple-expiry") else { return };
+    store.init().await.unwrap();
+    store.put_tuple(&viewer().expires_at(1_000)).await.unwrap();
+    let catalog = Catalog::builder()
+        .target_kinds(["doc"])
+        .permission(PermissionDef::new("doc.view").targets(["doc"]))
+        .build()
+        .unwrap();
+    let engine = Engine::builder(catalog)
+        .relations(RelationSchema::new())
+        .build()
+        .unwrap();
+    let grants = vec![Grant::allow(
+        "g",
+        SubjectMatcher::relation("viewer"),
+        "doc.view",
+        TargetSelector::exact("doc", "d1"),
+    )];
+    let snapshot = store.snapshot().await.unwrap();
+    let tuples: InMemoryTuples = snapshot.tuples.into_iter().collect();
+    let ana = Subject::user("ana");
+    let doc = Resource::new("doc", "d1");
+    let at = |now: Option<u64>| {
+        let mut ctx = Context::new(&grants).with_tuples(&tuples);
+        if let Some(now) = now {
+            ctx = ctx.at(now);
+        }
+        engine.check(&ctx, &Request::new(&ana, "doc.view", &doc))
+    };
+    assert!(at(Some(999)));
+    assert!(!at(Some(1_000)));
+    assert!(!at(None), "no instant: an expiry is unresolved and denies");
 }

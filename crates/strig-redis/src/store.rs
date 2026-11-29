@@ -10,8 +10,11 @@
 //! | `{<prefix>}:schema` | string | `"1"`, written by [`RedisStore::init`] |
 //! | `{<prefix>}:rev` | string | integer, `INCR`ed in the same `MULTI` as every write |
 //! | `{<prefix>}:grants` | hash | grant id to the grant as JSON |
-//! | `{<prefix>}:tuples` | set | one tuple as JSON per member |
+//! | `{<prefix>}:tuples` | hash | JSON `[object, relation, subject]` (the identity of the fact) to the tuple as JSON, condition and expiry included |
 //! | `{<prefix>}:roles:<len(kind)>:<kind>:<id>` | hash | JSON `[role, scope_kind, scope_id]` to the assignment as JSON |
+//!
+//! A tuple is the fact `object#relation@subject`; its condition and expiry are not part of the
+//! identity, so writing the same fact again replaces them instead of adding a second tuple.
 //!
 //! The JSON is the one of the JSON spec (camelCase fields). A store that finds another schema
 //! version, or a value it cannot decode, refuses to answer: it never decides over a partial set.
@@ -221,10 +224,16 @@ impl RedisStore {
     /// [`RedisStoreError::Decode`] when a tuple does not decode.
     pub async fn all_tuples(&self) -> Result<Vec<Tuple>, RedisStoreError> {
         let mut con = self.con().await?;
-        let raw: Vec<String> = con.smembers(self.key("tuples")).await.map_err(connection)?;
+        let raw: Vec<(String, String)> = con.hgetall(self.key("tuples")).await.map_err(connection)?;
         let mut tuples = raw
-            .iter()
-            .map(|json| serde_json::from_str::<Tuple>(json).map_err(|e| decode(format!("tuple: {e}"))))
+            .into_iter()
+            .map(|(field, json)| {
+                let tuple = serde_json::from_str::<Tuple>(&json).map_err(|e| decode(format!("tuple {field}: {e}")))?;
+                if tuple_field(&tuple)? != field {
+                    return Err(decode(format!("tuple {field} holds another fact: {tuple}")));
+                }
+                Ok(tuple)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         tuples.sort_by_key(ToString::to_string);
         Ok(tuples)
@@ -273,17 +282,19 @@ impl RedisStore {
         Ok((removed > 0).then_some(grant))
     }
 
-    /// Stores a tuple; storing one that is there is not an error.
+    /// Stores a tuple. The identity is object, relation and subject: one already there is replaced,
+    /// condition and expiry included, never duplicated.
     ///
     /// # Errors
     ///
     /// [`RedisStoreError::Connection`] when Redis fails.
     pub async fn put_tuple(&self, tuple: &Tuple) -> Result<(), RedisStoreError> {
         let json = serde_json::to_string(tuple).map_err(decode)?;
+        let field = tuple_field(tuple)?;
         let mut con = self.con().await?;
         redis::pipe()
             .atomic()
-            .sadd(self.key("tuples"), json)
+            .hset(self.key("tuples"), field, json)
             .ignore()
             .incr(self.key("rev"), 1)
             .ignore()
@@ -292,17 +303,18 @@ impl RedisStore {
             .map_err(connection)
     }
 
-    /// Removes a tuple; `false` if it was not there.
+    /// Removes the tuple with this identity (the condition and expiry of `tuple` are ignored);
+    /// `false` if it was not there.
     ///
     /// # Errors
     ///
     /// [`RedisStoreError::Connection`] when Redis fails.
     pub async fn delete_tuple(&self, tuple: &Tuple) -> Result<bool, RedisStoreError> {
-        let json = serde_json::to_string(tuple).map_err(decode)?;
+        let field = tuple_field(tuple)?;
         let mut con = self.con().await?;
         let (removed,): (u64,) = redis::pipe()
             .atomic()
-            .srem(self.key("tuples"), json)
+            .hdel(self.key("tuples"), field)
             .incr(self.key("rev"), 1)
             .ignore()
             .query_async(&mut con)
@@ -505,6 +517,12 @@ impl RedisStore {
                 .then(|| role_change(subject, role)),
         })
     }
+}
+
+/// The hash field of a tuple: its identity (object, relation, subject) as JSON, stable because the
+/// fields serialise in declaration order.
+fn tuple_field(tuple: &Tuple) -> Result<String, RedisStoreError> {
+    serde_json::to_string(&(&tuple.object, &tuple.relation, &tuple.subject)).map_err(decode)
 }
 
 fn grant_scope(grant: &Grant) -> Anchor {
