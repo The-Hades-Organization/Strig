@@ -66,13 +66,61 @@ impl Tuple {
 }
 
 /// Storage of the tuples. A database implementation queries by `(object, relation)`.
+///
+/// The engine asks for one `(object, relation)` at a time and drains the answer before it asks the
+/// next, never from inside a visitor, so an implementation may answer from a cache it fills on demand
+/// (a query per object and relation, memoised) instead of holding every tuple.
 pub trait TupleStore {
     fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject));
+
+    /// Like [`TupleStore::visit`], for a store that can fail to answer (a lazy backend whose query
+    /// failed or timed out). The relation checks of the engine call this one, and an error ends the
+    /// check with [`RebacError::Unavailable`]: it is never read as "no tuples", which would let a
+    /// relation that is subtracted (`Rewrite::Exclusion`) open access. A store that cannot fail keeps
+    /// the default, which delegates to `visit`.
+    ///
+    /// # Errors
+    ///
+    /// [`TupleStoreError`] when the answer is unknown. The visitor may already have seen some tuples.
+    fn try_visit(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject),
+    ) -> Result<(), TupleStoreError> {
+        self.visit(object, relation, visitor);
+        Ok(())
+    }
+}
+
+/// A [`TupleStore`] could not answer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("{message}")]
+pub struct TupleStoreError {
+    pub message: String,
+}
+
+impl TupleStoreError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
 }
 
 impl<T: TupleStore + ?Sized> TupleStore for &T {
     fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject)) {
         (**self).visit(object, relation, visitor);
+    }
+
+    fn try_visit(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject),
+    ) -> Result<(), TupleStoreError> {
+        (**self).try_visit(object, relation, visitor)
     }
 }
 
@@ -259,6 +307,9 @@ pub enum RebacError {
     /// The relation being exclusion-subtracted is derived from itself, so its answer is undefined.
     #[error("ciclo de relação sob uma exclusão")]
     Cycle,
+    /// The tuple store could not answer ([`TupleStore::try_visit`]); the check is undecided.
+    #[error("repositório de tuplas indisponível: {0}")]
+    Unavailable(String),
 }
 
 /// Default of the most `(object, relation)` nodes one [`RelationSchema::check`] may evaluate.
@@ -440,19 +491,22 @@ impl RelationSchema {
     ) -> Result<(), RebacError> {
         match rewrite {
             Rewrite::This => {
-                index.visit(object, relation, &mut |s| {
-                    if out.seen.insert(s.clone()) {
-                        out.list.push(s.clone());
-                    }
-                });
-                Ok(())
+                index
+                    .try_visit(object, relation, &mut |s| {
+                        if out.seen.insert(s.clone()) {
+                            out.list.push(s.clone());
+                        }
+                    })
+                    .map_err(|error| RebacError::Unavailable(error.message))
             }
             Rewrite::Computed { relation: other } => {
                 self.collect_subjects(index, object, other, depth + 1, max_depth, visiting, out)
             }
             Rewrite::TupleToUserset { tupleset, computed } => {
                 let mut parents = Vec::new();
-                index.visit(object, tupleset, &mut |s| parents.push(s.clone()));
+                index
+                    .try_visit(object, tupleset, &mut |s| parents.push(s.clone()))
+                    .map_err(|error| RebacError::Unavailable(error.message))?;
                 for parent in parents {
                     let (TupleSubject::Object(p) | TupleSubject::Userset(p, _)) = parent;
                     self.collect_subjects(index, &p, computed, depth + 1, max_depth, visiting, out)?;
@@ -543,7 +597,7 @@ impl<'a> Checker<'a> {
             Rewrite::This => self.direct(object, relation, depth),
             Rewrite::Computed { relation: other } => self.relation(object, other, depth + 1),
             Rewrite::TupleToUserset { tupleset, computed } => {
-                for parent in self.subjects(object, tupleset) {
+                for parent in self.subjects(object, tupleset)? {
                     let parent = match parent {
                         TupleSubject::Object(o) | TupleSubject::Userset(o, _) => o,
                     };
@@ -592,7 +646,7 @@ impl<'a> Checker<'a> {
     }
 
     fn direct(&mut self, object: &ObjectRef, relation: &str, depth: usize) -> Result<bool, RebacError> {
-        for subject in self.subjects(object, relation) {
+        for subject in self.subjects(object, relation)? {
             match subject {
                 TupleSubject::Object(o) => {
                     let wildcard = o.id == WILDCARD && o.kind == self.subject.kind && self.subject.id != WILDCARD;
@@ -610,10 +664,12 @@ impl<'a> Checker<'a> {
         Ok(false)
     }
 
-    fn subjects(&self, object: &ObjectRef, relation: &str) -> Vec<TupleSubject> {
+    fn subjects(&self, object: &ObjectRef, relation: &str) -> Result<Vec<TupleSubject>, RebacError> {
         let mut out = Vec::new();
-        self.store.visit(object, relation, &mut |s| out.push(s.clone()));
-        out
+        self.store
+            .try_visit(object, relation, &mut |s| out.push(s.clone()))
+            .map_err(|error| RebacError::Unavailable(error.message))?;
+        Ok(out)
     }
 }
 
@@ -737,6 +793,69 @@ mod tests {
         });
         wait.recv_timeout(std::time::Duration::from_secs(seconds))
             .expect("the check finishes in time");
+    }
+
+    /// A store that holds the tuples but cannot answer for one relation, as a lazy backend whose
+    /// query failed.
+    struct Flaky {
+        inner: InMemoryTuples,
+        broken: &'static str,
+    }
+
+    impl TupleStore for Flaky {
+        fn visit(&self, object: &ObjectRef, relation: &str, visitor: &mut dyn FnMut(&TupleSubject)) {
+            // What a store that ignores errors would do: an empty answer.
+            if relation != self.broken {
+                self.inner.visit(object, relation, visitor);
+            }
+        }
+
+        fn try_visit(
+            &self,
+            object: &ObjectRef,
+            relation: &str,
+            visitor: &mut dyn FnMut(&TupleSubject),
+        ) -> Result<(), TupleStoreError> {
+            if relation == self.broken {
+                return Err(TupleStoreError::new("timeout"));
+            }
+            self.inner.try_visit(object, relation, visitor)
+        }
+    }
+
+    #[test]
+    fn a_store_that_cannot_answer_ends_the_check_instead_of_opening_an_exclusion() {
+        let (doc, ana) = (o("doc", "d1"), o("user", "ana"));
+        let schema = RelationSchema::new().relation(
+            "doc",
+            "viewer",
+            Rewrite::exclusion(
+                Rewrite::Computed { relation: "reader".into() },
+                Rewrite::Computed { relation: "blocked".into() },
+            ),
+        );
+        let tuples: InMemoryTuples = [
+            Tuple::new(doc.clone(), "reader", ana.clone()),
+            Tuple::new(doc.clone(), "blocked", ana.clone()),
+        ]
+        .into_iter()
+        .collect();
+        assert!(!schema.check(&tuples, &doc, "viewer", &ana, 8).unwrap());
+        let flaky = Flaky { inner: tuples, broken: "blocked" };
+        // Read as "no blocked tuples" the exclusion would allow ana; undecided, it is an error.
+        assert_eq!(
+            schema.check(&flaky, &doc, "viewer", &ana, 8),
+            Err(RebacError::Unavailable("timeout".to_string()))
+        );
+    }
+
+    #[test]
+    fn the_default_try_visit_is_visit() {
+        let (doc, ana) = (o("doc", "d1"), o("user", "ana"));
+        let tuples: InMemoryTuples = [Tuple::new(doc.clone(), "reader", ana.clone())].into_iter().collect();
+        let mut seen = Vec::new();
+        tuples.try_visit(&doc, "reader", &mut |s| seen.push(s.clone())).unwrap();
+        assert_eq!(seen, [TupleSubject::Object(ana)]);
     }
 
     #[test]
