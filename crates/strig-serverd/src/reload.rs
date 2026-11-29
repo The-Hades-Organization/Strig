@@ -8,6 +8,7 @@ use strig::Auditor;
 use tokio::sync::watch;
 
 use crate::policy::{LoadedPolicy, Origin, PolicyHandle, load};
+use crate::remote::Remote;
 use crate::source::Source;
 
 /// Loads `origin` once and installs it.
@@ -57,9 +58,10 @@ pub async fn reload_once(
     true
 }
 
-/// Polls the files every `every` until shutdown.
+/// Polls the files (after fetching them, for a remote source) every `every` until shutdown.
 pub async fn watch_files(
     origin: Origin,
+    mut remote: Option<Remote>,
     version: Option<String>,
     auditor: Option<Arc<Auditor>>,
     source: Arc<Source>,
@@ -70,6 +72,14 @@ pub async fn watch_files(
         tokio::select! {
             () = tokio::time::sleep(every) => {}
             _ = shutdown.changed() => return,
+        }
+        if let Some(remote) = remote.as_mut()
+            && let Err(error) = remote.sync().await
+        {
+            metrics::counter!("strig_policy_reload_total", "outcome" => "error").increment(1);
+            metrics::gauge!("strig_policy_last_reload_ok").set(0.0);
+            tracing::error!(error = %error, "the policy source could not be fetched; keeping the policy in force");
+            continue;
         }
         reload_once(&origin, version.as_deref(), auditor.as_ref(), &source).await;
     }

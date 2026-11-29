@@ -39,14 +39,25 @@ fn start(tag: &str, extra: &str, envs: &[(&str, String)]) -> Server {
 }
 
 fn start_with(tag: &str, policy: &str, extra: &str, envs: &[(&str, String)]) -> Server {
+    launch(
+        tag,
+        policy,
+        "[policy]\nfile = \"{dir}/policy.strig\"\n[reload]\nwatch_secs = 1\n",
+        extra,
+        envs,
+    )
+}
+
+/// `sections` holds the `[policy]` and `[reload]` tables; `{dir}` stands for the server's directory.
+fn launch(tag: &str, policy: &str, sections: &str, extra: &str, envs: &[(&str, String)]) -> Server {
     let dir = std::env::temp_dir().join(format!("strig-serverd-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("policy.strig"), policy).unwrap();
     let port = free_port();
+    let sections = sections.replace("{dir}", &dir.display().to_string());
     let config = format!(
         "[server]\nlisten = \"127.0.0.1:{port}\"\nshutdown_grace_secs = 2\n\
-         [policy]\nfile = \"{dir}/policy.strig\"\n\
-         [reload]\nwatch_secs = 1\n\
+         {sections}\
          [write]\nenabled = true\n\
          [audit]\npath = \"{dir}/audit.jsonl\"\n\
          [auth]\ndecide = \"api_key\"\nwrite = \"api_key\"\nmetrics = \"api_key\"\n\
@@ -165,6 +176,193 @@ async fn it_starts_authenticates_decides_and_writes() {
         std::fs::read_to_string(server.dir.join("audit.jsonl"))
             .unwrap()
             .contains("g1")
+    );
+}
+
+/// Whether the policy in force has `project.edit`: asking for a permission the catalog lacks is
+/// answered as an unknown permission.
+async fn knows_edit(server: &Server) -> bool {
+    let (status, body) = check(server, Some(DECIDE_KEY), "project.edit").await;
+    assert_eq!(status, 200, "{body}");
+    !body["decision"].to_string().to_lowercase().contains("unknown")
+}
+
+async fn metrics_text(server: &Server) -> String {
+    reqwest::Client::new()
+        .get(format!("{}/metrics", server.base))
+        .bearer_auth(DECIDE_KEY)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+}
+
+async fn wait_metric(server: &Server, needle: &str) -> bool {
+    for _ in 0..80 {
+        if metrics_text(server).await.contains(needle) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    false
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[tokio::test]
+async fn a_git_source_reloads_valid_commits_and_keeps_the_policy_on_an_invalid_one() {
+    let root = std::env::temp_dir().join(format!("strig-serverd-gitsrc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let bare = root.join("origin.git");
+    let work = root.join("work");
+    std::fs::create_dir_all(&bare).unwrap();
+    std::fs::create_dir_all(work.join("policy")).unwrap();
+    git(&bare, &["init", "--bare", "--quiet", "--initial-branch=main"]);
+    git(&work, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(work.join("policy/p.strig"), POLICY).unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "--quiet", "-m", "one"]);
+    git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
+
+    let sections = format!(
+        "[reload.git]\nurl = \"{}\"\nreference = \"main\"\npath = \"policy\"\nworkdir = \"{{dir}}/checkout\"\npoll_secs = 1\n",
+        bare.display()
+    );
+    let server = launch("git", POLICY, &sections, "", &[]);
+    // the policy comes from the repository, not from the local file the helper wrote
+    wait_ready(&server).await;
+    assert_eq!(check(&server, Some(DECIDE_KEY), "project.view").await.0, 200);
+    assert!(!knows_edit(&server).await, "the first policy has no project.edit");
+
+    std::fs::write(work.join("policy/p.strig"), POLICY_TWO).unwrap();
+    git(&work, &["commit", "--quiet", "-am", "two"]);
+    git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
+    assert!(
+        wait_metric(&server, "strig_policy_reload_total{outcome=\"ok\"}").await,
+        "the new commit was not loaded"
+    );
+    assert!(knows_edit(&server).await, "the new policy is the one deciding");
+
+    std::fs::write(work.join("policy/p.strig"), "permission nope {").unwrap();
+    git(&work, &["commit", "--quiet", "-am", "broken"]);
+    git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
+    assert!(
+        wait_metric(&server, "strig_policy_reload_total{outcome=\"error\"}").await,
+        "the invalid commit was not reported"
+    );
+    assert!(
+        knows_edit(&server).await,
+        "the invalid policy did not replace the one in force"
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A tiny S3: one object, ETag, `If-None-Match`, and a check that the request is SigV4 signed.
+struct FakeS3 {
+    port: u16,
+    body: std::sync::Arc<std::sync::Mutex<(String, String)>>,
+    not_modified: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+fn fake_s3(body: &str) -> FakeS3 {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Arc::new(Mutex::new((body.to_string(), "\"v1\"".to_string())));
+    let not_modified = Arc::new(AtomicUsize::new(0));
+    let (shared, counter) = (Arc::clone(&state), Arc::clone(&not_modified));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buffer = [0_u8; 8192];
+            let n = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).to_string();
+            let lower = request.to_lowercase();
+            let signed = lower.contains("authorization: aws4-hmac-sha256 credential=akiatest/")
+                && lower.contains("x-amz-date:")
+                && request.starts_with("GET /bucket/policy.strig ");
+            let (text, etag) = shared.lock().unwrap().clone();
+            let matches = lower.contains(&format!("if-none-match: {}", etag.to_lowercase()));
+            let response = if !signed {
+                "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
+            } else if matches {
+                counter.fetch_add(1, Ordering::SeqCst);
+                format!("HTTP/1.1 304 Not Modified\r\netag: {etag}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\netag: {etag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                    text.len()
+                )
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    FakeS3 {
+        port,
+        body: state,
+        not_modified,
+    }
+}
+
+#[tokio::test]
+async fn an_s3_source_reloads_on_a_new_etag_and_keeps_the_policy_on_an_invalid_object() {
+    let s3 = fake_s3(POLICY);
+    let sections = format!(
+        "[reload.s3]\nbucket = \"bucket\"\nkey = \"policy.strig\"\nregion = \"us-east-1\"\n\
+         endpoint = \"http://127.0.0.1:{}\"\nworkdir = \"{{dir}}/s3\"\npoll_secs = 1\n",
+        s3.port
+    );
+    let envs = [
+        ("AWS_ACCESS_KEY_ID", "AKIATEST".to_string()),
+        ("AWS_SECRET_ACCESS_KEY", "secret".to_string()),
+    ];
+    let server = launch("s3", POLICY, &sections, "", &envs);
+    wait_ready(&server).await;
+    assert_eq!(check(&server, Some(DECIDE_KEY), "project.view").await.0, 200);
+    assert!(!knows_edit(&server).await, "the first policy has no project.edit");
+
+    // unchanged object: answered with 304, nothing reloaded
+    for _ in 0..40 {
+        if s3.not_modified.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        s3.not_modified.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "no conditional request"
+    );
+
+    *s3.body.lock().unwrap() = (POLICY_TWO.to_string(), "\"v2\"".to_string());
+    assert!(wait_metric(&server, "strig_policy_reload_total{outcome=\"ok\"}").await);
+    assert!(knows_edit(&server).await, "the new policy is the one deciding");
+
+    *s3.body.lock().unwrap() = ("permission nope {".to_string(), "\"v3\"".to_string());
+    assert!(wait_metric(&server, "strig_policy_reload_total{outcome=\"error\"}").await);
+    assert!(
+        knows_edit(&server).await,
+        "the invalid policy did not replace the one in force"
     );
 }
 

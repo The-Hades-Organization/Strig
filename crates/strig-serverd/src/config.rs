@@ -346,7 +346,6 @@ pub struct ReloadSection {
 /// A git repository polled for the policy. The checkout lives under `workdir`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(dead_code, reason = "read by the GitSource reload source, added next")]
 pub struct GitSource {
     pub url: String,
     #[serde(default = "default_ref")]
@@ -362,15 +361,26 @@ pub struct GitSource {
 /// An S3 object polled for the policy; the ETag says when it changed.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(dead_code, reason = "read by the S3Source reload source, added next")]
 pub struct S3Source {
     pub bucket: String,
     pub key: String,
     pub region: String,
     /// For S3 compatible stores. Default `https://s3.<region>.amazonaws.com`.
     pub endpoint: Option<String>,
+    /// Where the object is stored locally. Default: a `strig-policy` directory under the system
+    /// temporary directory.
+    pub workdir: Option<PathBuf>,
     #[serde(default = "default_poll")]
     pub poll_secs: u64,
+}
+
+impl S3Source {
+    /// The local directory the object is written to.
+    pub fn workdir(&self) -> PathBuf {
+        self.workdir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("strig-policy"))
+    }
 }
 
 fn default_ref() -> String {
@@ -417,9 +427,13 @@ impl Config {
         let mut problems = Vec::new();
         let mut add = |message: String| problems.push(message);
 
+        let remote = self.reload.git.is_some() || self.reload.s3.is_some();
         match (&self.policy.file, &self.policy.dir) {
-            (None, None) => add("policy: set `file` or `dir`".into()),
+            (None, None) if !remote => add("policy: set `file` or `dir` (or `reload.git` / `reload.s3`)".into()),
             (Some(_), Some(_)) => add("policy: set `file` or `dir`, not both".into()),
+            (Some(_) | None, Some(_) | None) if remote && (self.policy.file.is_some() || self.policy.dir.is_some()) => {
+                add("policy: `file` / `dir` and `reload.git` / `reload.s3` are alternatives; set one".into());
+            }
             _ => {}
         }
         if self.store.kind == StoreKind::Postgres && self.store.postgres.url.as_deref().unwrap_or("").is_empty() {
@@ -482,15 +496,35 @@ impl Config {
                 }
             }
         }
-        if let Some(git) = &self.reload.git
-            && git.poll_secs == 0
-        {
-            add("reload.git.poll_secs: must be greater than 0".into());
+        if let Some(git) = &self.reload.git {
+            if git.poll_secs == 0 {
+                add("reload.git.poll_secs: must be greater than 0".into());
+            }
+            if git.url.is_empty() || git.url.starts_with('-') {
+                add("reload.git.url: must be a repository URL or path".into());
+            }
+            if git.reference.is_empty() || git.reference.starts_with('-') {
+                add("reload.git.reference: must be a branch, a tag or a commit".into());
+            }
+            let escapes = std::path::Path::new(&git.path)
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+            if escapes {
+                add("reload.git.path: must be a relative path inside the repository".into());
+            }
         }
-        if let Some(s3) = &self.reload.s3
-            && s3.poll_secs == 0
-        {
-            add("reload.s3.poll_secs: must be greater than 0".into());
+        if let Some(s3) = &self.reload.s3 {
+            if s3.poll_secs == 0 {
+                add("reload.s3.poll_secs: must be greater than 0".into());
+            }
+            if s3.bucket.is_empty() || s3.key.is_empty() || s3.region.is_empty() {
+                add("reload.s3: `bucket`, `key` and `region` are required".into());
+            }
+            for name in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] {
+                if std::env::var(name).unwrap_or_default().is_empty() {
+                    add(format!("reload.s3: environment variable {name} is not set"));
+                }
+            }
         }
         if self.reload.git.is_some() && self.reload.s3.is_some() {
             add("reload: set `git` or `s3`, not both".into());

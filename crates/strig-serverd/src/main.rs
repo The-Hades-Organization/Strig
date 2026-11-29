@@ -8,6 +8,7 @@ mod auth;
 mod config;
 mod policy;
 mod reload;
+mod remote;
 mod source;
 mod store;
 
@@ -214,9 +215,14 @@ async fn main() -> ExitCode {
 }
 
 async fn run(config: Config, check_only: bool) -> Result<(), String> {
-    let origin = match (&config.policy.file, &config.policy.dir) {
-        (Some(file), _) => Origin::File(file.clone()),
-        (_, Some(dir)) => Origin::Dir(dir.clone()),
+    let mut remote = remote::Remote::from_config(&config);
+    if let Some(remote) = remote.as_mut() {
+        remote.sync().await.map_err(|e| format!("policy source: {e}"))?;
+    }
+    let origin = match (&remote, &config.policy.file, &config.policy.dir) {
+        (Some(remote), _, _) => remote.origin(),
+        (None, Some(file), _) => Origin::File(file.clone()),
+        (None, _, Some(dir)) => Origin::Dir(dir.clone()),
         _ => return Err("no policy".into()),
     };
     let authenticator = Arc::new(Authenticator::from_config(&config)?);
@@ -258,10 +264,13 @@ async fn run(config: Config, check_only: bool) -> Result<(), String> {
             stop_rx.clone(),
         )));
     }
-    let watch_secs = config.reload.watch_secs.unwrap_or(5);
+    let watch_secs = remote
+        .as_ref()
+        .map_or_else(|| config.reload.watch_secs.unwrap_or(5), |r| r.poll().as_secs());
     if watch_secs > 0 {
         tasks.push(tokio::spawn(reload::watch_files(
             origin.clone(),
+            remote.take(),
             config.policy.version.clone(),
             Some(Arc::clone(&audit)),
             Arc::clone(&source),
