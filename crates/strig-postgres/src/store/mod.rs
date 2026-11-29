@@ -18,6 +18,7 @@ mod migrate;
 mod pending;
 mod recert;
 mod roles;
+mod sets;
 mod snapshot;
 
 #[cfg(feature = "exclusive")]
@@ -25,4 +26,4 @@ pub use exclusive::PgExclusiveStore;
 pub use migrate::{LATEST_VERSION, migrate, migrate_with, schema_version};
 pub use pending::PgPendingStore;
 pub use recert::PgRecertStore;
-pub use snapshot::{PgGrants, PgStore, PgTuples, connect};
+pub use snapshot::{Applied, PgGrants, PgStore, PgTuples, connect};

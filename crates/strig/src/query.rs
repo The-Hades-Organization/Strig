@@ -24,7 +24,7 @@ use crate::engine::{Context, Engine};
 use crate::explain::Explanation;
 use crate::grant::{Effect, Grant, GrantIndex, SubjectMatcher, TargetSelector};
 use crate::overrides::{OverrideGate, OverrideReach, ReachRequest, SubjectsRequest};
-use crate::rebac::{RebacError, TupleIndex, TupleStore, TupleSubject};
+use crate::rebac::{RebacError, TupleIndex, TupleStore, TupleStoreError, TupleSubject};
 use crate::resource::{Anchor, GLOBAL, ObjectRef, Resource};
 use crate::strategy::{Candidate, NativeStrategy, Strategy};
 use crate::subject::{AUTHENTICATED, RoleAssignment, Subject};
@@ -1639,6 +1639,23 @@ impl TupleStore for Overlay<'_> {
                 visitor(s);
             }
         }
+    }
+
+    fn try_visit(
+        &self,
+        object: &ObjectRef,
+        relation: &str,
+        visitor: &mut dyn FnMut(&TupleSubject),
+    ) -> Result<(), TupleStoreError> {
+        if let Some(inner) = self.inner {
+            inner.try_visit(object, relation, visitor)?;
+        }
+        for (o, r, s) in &self.extra {
+            if o == object && r == relation {
+                visitor(s);
+            }
+        }
+        Ok(())
     }
 }
 

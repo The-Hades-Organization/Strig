@@ -123,7 +123,9 @@ pub use query::{
     WhoCan, WhoCanEntry, WhoCanExcept,
 };
 pub use rbac::{RbacError, RoleGraph};
-pub use rebac::{InMemoryTuples, RebacError, RelationSchema, Rewrite, Tuple, TupleIndex, TupleStore, TupleSubject};
+pub use rebac::{
+    InMemoryTuples, RebacError, RelationSchema, Rewrite, Tuple, TupleIndex, TupleStore, TupleStoreError, TupleSubject,
+};
 pub use recert::{
     Campaign, CampaignReport, CampaignSpec, CampaignStatus, Closed, Decided, DefaultAction, Delegation, ItemState,
     MemoryRecertStore, RecertDecision, RecertError, RecertItem, RecertScope, RecertStore, RecertTarget,
