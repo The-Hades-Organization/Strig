@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- The release publishes the container images: the image job built the reference from the repository owner as written (`The-Hades-Organization`) and GHCR accepts lowercase only, so 1.0.0 shipped without them. The name is now lowercased in one step (`ghcr.io/the-hades-organization/strig-server`).
 - `strig convert` keeps a comment on a rule that wraps onto continuation lines. The Rules printer put the end-of-line comment after the last continuation line, where the reader takes it as a comment below the rule, so the text did not read back as the same policy and the conversion was refused. The comment now goes on the first line, the one the reader treats as the rule's own. A comment's text, control characters included, is unchanged.
 
 ## [1.0.0] - 2026-11-29
