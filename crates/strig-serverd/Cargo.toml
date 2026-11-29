@@ -36,7 +36,7 @@ async-trait.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio", "query"] }
 clap = { version = "4", features = ["derive", "env"] }
 hyper = { version = "1", features = ["http1", "http2", "server"] }
-hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
+hyper-util = { version = "0.1", features = ["server-auto", "server-graceful", "tokio", "service"] }
 jsonwebtoken = "9"
 metrics.workspace = true
 metrics-exporter-prometheus = { version = "0.17", default-features = false }

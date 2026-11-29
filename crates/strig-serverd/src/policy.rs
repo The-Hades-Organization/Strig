@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use sha2::{Digest, Sha256};
 use strig::dsl::{Policy, fs as dsl_fs};
-use strig::{Engine, Governance, Grant, Tuple};
+use strig::{Auditor, Engine, Governance, Grant, Tuple};
 
 /// A policy that loaded: the engine and the data the files carry.
 pub struct LoadedPolicy {
@@ -47,7 +47,7 @@ impl Origin {
 ///
 /// A readable description of what is wrong: the file and position of a syntax error, or the
 /// validation problem. Nothing is half loaded.
-pub fn load(origin: &Origin, version: Option<&str>) -> Result<LoadedPolicy, String> {
+pub fn load(origin: &Origin, version: Option<&str>, auditor: Option<&Arc<Auditor>>) -> Result<LoadedPolicy, String> {
     let (policy, fingerprint) = match origin {
         Origin::File(path) => (read_file(path)?, fingerprint_of(&[path.clone()])?),
         Origin::Dir(dir) => {
@@ -59,7 +59,7 @@ pub fn load(origin: &Origin, version: Option<&str>) -> Result<LoadedPolicy, Stri
             (built.policy, fingerprint_of(&strig_files(dir)?)?)
         }
     };
-    build(policy, fingerprint, version)
+    build(policy, fingerprint, version, auditor)
 }
 
 fn read_file(path: &Path) -> Result<Policy, String> {
@@ -96,17 +96,25 @@ fn fingerprint_of(files: &[PathBuf]) -> Result<String, String> {
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn build(policy: Policy, fingerprint: String, version: Option<&str>) -> Result<LoadedPolicy, String> {
+fn build(
+    policy: Policy,
+    fingerprint: String,
+    version: Option<&str>,
+    auditor: Option<&Arc<Auditor>>,
+) -> Result<LoadedPolicy, String> {
     let spec = policy.engine_spec();
     let policy_hash = spec.policy_hash();
     let engine = spec
         .stamped_builder(version)
         .and_then(|builder| builder.build().map_err(strig::SpecError::from))
         .map_err(|e| e.to_string())?;
-    let governance = policy
+    let mut governance = policy
         .invariants
         .iter()
         .fold(Governance::new(), |governance, invariant| invariant.add_to(governance));
+    if let Some(auditor) = auditor {
+        governance = governance.audited(Arc::clone(auditor));
+    }
     Ok(LoadedPolicy {
         engine: Arc::new(engine),
         governance: Arc::new(governance),
@@ -143,7 +151,8 @@ impl PolicyHandle {
 mod tests {
     use super::*;
 
-    pub const POLICY: &str = "language blocks\n\ntarget_kinds = [project]\n\npermission project.view {\n  targets = [project]\n}\n";
+    pub const POLICY: &str =
+        "language blocks\n\ntarget_kinds = [project]\n\npermission project.view {\n  targets = [project]\n}\n";
 
     #[test]
     fn a_policy_file_loads() {
@@ -151,12 +160,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("p.strig");
         std::fs::write(&file, POLICY).unwrap();
-        let loaded = load(&Origin::File(file.clone()), Some("v1")).unwrap();
+        let loaded = load(&Origin::File(file.clone()), Some("v1"), None).unwrap();
         assert_eq!(loaded.fingerprint.len(), 64);
-        let again = load(&Origin::File(file.clone()), Some("v1")).unwrap();
+        let again = load(&Origin::File(file.clone()), Some("v1"), None).unwrap();
         assert_eq!(loaded.fingerprint, again.fingerprint);
         std::fs::write(&file, "permission nope").unwrap();
-        assert!(load(&Origin::File(file), None).is_err());
+        assert!(load(&Origin::File(file), None, None).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

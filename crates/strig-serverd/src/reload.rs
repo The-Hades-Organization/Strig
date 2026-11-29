@@ -1,0 +1,87 @@
+//! Policy reload: a new policy is loaded and validated beside the running one, and replaces it only
+//! if it is valid and different. An invalid one keeps the previous policy serving.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use strig::Auditor;
+use tokio::sync::watch;
+
+use crate::policy::{LoadedPolicy, Origin, PolicyHandle, load};
+use crate::source::Source;
+
+/// Loads `origin` once and installs it.
+///
+/// # Errors
+///
+/// The policy could not be loaded; nothing is installed.
+pub async fn initial(
+    origin: &Origin,
+    version: Option<&str>,
+    auditor: Option<&Arc<Auditor>>,
+    handle: &PolicyHandle,
+) -> Result<Arc<LoadedPolicy>, String> {
+    let loaded = Arc::new(load(origin, version, auditor)?);
+    handle.set(Arc::clone(&loaded));
+    Ok(loaded)
+}
+
+/// Reloads from `origin` if its files changed. Returns whether a new policy went in.
+pub async fn reload_once(
+    origin: &Origin,
+    version: Option<&str>,
+    auditor: Option<&Arc<Auditor>>,
+    source: &Source,
+) -> bool {
+    let current = source.policy().get().map(|p| p.fingerprint.clone());
+    let candidate = match load(origin, version, auditor) {
+        Ok(candidate) => candidate,
+        Err(error) => {
+            metrics::counter!("strig_policy_reload_total", "outcome" => "error").increment(1);
+            metrics::gauge!("strig_policy_last_reload_ok").set(0.0);
+            tracing::error!(error = %error, "the new policy is invalid; keeping the one in force");
+            return false;
+        }
+    };
+    if current.as_deref() == Some(candidate.fingerprint.as_str()) {
+        return false;
+    }
+    source.backend().replace_seed(&candidate.grants, &candidate.tuples);
+    tracing::info!(policy_hash = %candidate.policy_hash, "policy reloaded");
+    source.policy().set(Arc::new(candidate));
+    metrics::counter!("strig_policy_reload_total", "outcome" => "ok").increment(1);
+    metrics::gauge!("strig_policy_last_reload_ok").set(1.0);
+    if let Err(error) = source.refresh(true).await {
+        tracing::warn!(error = %error, "the snapshot could not be rebuilt after the reload");
+    }
+    true
+}
+
+/// Polls the files every `every` until shutdown.
+pub async fn watch_files(
+    origin: Origin,
+    version: Option<String>,
+    auditor: Option<Arc<Auditor>>,
+    source: Arc<Source>,
+    every: Duration,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep(every) => {}
+            _ = shutdown.changed() => return,
+        }
+        reload_once(&origin, version.as_deref(), auditor.as_ref(), &source).await;
+    }
+}
+
+/// Refreshes the snapshot when another instance wrote to the store.
+pub async fn poll_store(source: Arc<Source>, every: Duration, mut shutdown: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep(every) => {}
+            _ = shutdown.changed() => return,
+        }
+        let _ = source.refresh(false).await;
+    }
+}

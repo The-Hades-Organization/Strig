@@ -85,7 +85,11 @@ impl Source {
                 return Ok(());
             }
         }
-        let Data { revision, grants, tuples } = self.backend.load().await?;
+        let Data {
+            revision,
+            grants,
+            tuples,
+        } = self.backend.load().await?;
         let snapshot = Snapshot::new(Arc::clone(&policy.engine), grants)
             .with_tuples(tuples.into_iter().collect::<InMemoryTuples>())
             .with_revision(Revision::new(REVISION_SCOPE, revision));

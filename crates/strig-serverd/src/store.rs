@@ -112,7 +112,6 @@ impl Backend for MemoryBackend {
                 state.roles.retain(|(s, r)| !(same(s, subject) && same_slot(r, role)));
                 (state.roles.len() < before).then(|| role_change(subject, role))
             }
-            Op::Mutation(_) => return Err("unsupported mutation".into()),
             Op::PutTuple(tuple) => {
                 if !state.tuples.contains(tuple) {
                     state.tuples.push(tuple.clone());
@@ -204,7 +203,9 @@ impl PostgresBackend {
         let client = pg_connect(url).await?;
         let tables = PgTables::new(&section.grants_table, &section.tuples_table).map_err(|e| e.to_string())?;
         if section.migrate {
-            strig_postgres::migrate_with(&client, &tables).await.map_err(|e| format!("migration: {e}"))?;
+            strig_postgres::migrate_with(&client, &tables)
+                .await
+                .map_err(|e| format!("migration: {e}"))?;
             client
                 .batch_execute(&format!("CREATE SEQUENCE IF NOT EXISTS {}", section.revision_sequence))
                 .await
@@ -257,7 +258,11 @@ impl Backend for PostgresBackend {
             .value();
         let grants = self.tables.all_grants(&*client).await.map_err(|e| e.to_string())?;
         let tuples = self.tables.all_tuples(&*client).await.map_err(|e| e.to_string())?;
-        Ok(Data { revision, grants, tuples })
+        Ok(Data {
+            revision,
+            grants,
+            tuples,
+        })
     }
 
     async fn revision(&self) -> Result<u64, String> {
@@ -306,7 +311,10 @@ impl Backend for PostgresBackend {
 
     async fn roles_of(&self, kind: &str, id: &str) -> Result<Vec<RoleAssignment>, String> {
         let client = self.client.lock().await;
-        self.tables.roles_of(&*client, kind, id).await.map_err(|e| e.to_string())
+        self.tables
+            .roles_of(&*client, kind, id)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String> {

@@ -55,8 +55,16 @@ pub enum Refusal {
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
-            Self::Unauthenticated => (StatusCode::UNAUTHORIZED, "unauthenticated", "credentials are missing or invalid"),
-            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "the credential does not allow this route"),
+            Self::Unauthenticated => (
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "credentials are missing or invalid",
+            ),
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "the credential does not allow this route",
+            ),
         };
         let body = serde_json::json!({ "error": { "code": code, "message": message } });
         let mut response = (status, axum::Json(body)).into_response();
@@ -188,7 +196,10 @@ fn key_hash(key: &ApiKey) -> Result<[u8; 32], String> {
     };
     let secret = secret.trim();
     if secret.len() < 16 {
-        return Err(format!("auth.keys `{}`: the secret must be at least 16 characters", key.id));
+        return Err(format!(
+            "auth.keys `{}`: the secret must be at least 16 characters",
+            key.id
+        ));
     }
     Ok(Sha256::digest(secret.as_bytes()).into())
 }
@@ -227,7 +238,10 @@ impl Jwt {
         let algorithms = config
             .algorithms
             .iter()
-            .map(|name| name.parse::<Algorithm>().map_err(|e| format!("auth.jwt.algorithms: {name}: {e}")))
+            .map(|name| {
+                name.parse::<Algorithm>()
+                    .map_err(|e| format!("auth.jwt.algorithms: {name}: {e}"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
@@ -363,7 +377,10 @@ mod tests {
     }
 
     fn hex(text: &str) -> String {
-        Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     fn config() -> String {
@@ -390,7 +407,10 @@ mod tests {
     #[tokio::test]
     async fn missing_or_wrong_credentials_are_refused() {
         let auth = authenticator(&config());
-        assert_eq!(auth.check(Scope::Decide, &headers(None)).await, Err(Refusal::Unauthenticated));
+        assert_eq!(
+            auth.check(Scope::Decide, &headers(None)).await,
+            Err(Refusal::Unauthenticated)
+        );
         assert_eq!(
             auth.check(Scope::Decide, &headers(Some("nope"))).await,
             Err(Refusal::Unauthenticated)
@@ -402,7 +422,8 @@ mod tests {
         let auth = authenticator(&config());
         // metrics was left unset and there is no admin listener: it follows `decide`
         assert_eq!(
-            auth.check(Scope::Metrics, &headers(Some("decide-secret-0123456789"))).await,
+            auth.check(Scope::Metrics, &headers(Some("decide-secret-0123456789")))
+                .await,
             Err(Refusal::Forbidden)
         );
     }
@@ -413,12 +434,17 @@ mod tests {
         assert!(auth.is_open(Scope::Decide));
         assert!(auth.check(Scope::Decide, &headers(None)).await.is_ok());
         // the write group was never configured: still closed
-        assert_eq!(auth.check(Scope::Write, &headers(None)).await, Err(Refusal::Unauthenticated));
+        assert_eq!(
+            auth.check(Scope::Write, &headers(None)).await,
+            Err(Refusal::Unauthenticated)
+        );
     }
 
     #[test]
     fn short_secrets_are_refused() {
-        let config = Config::from_toml("[auth]\ndecide=\"api_key\"\n[[auth.keys]]\nid=\"a\"\nsecret_env=\"STRIG_TEST_SHORT\"\n").unwrap();
+        let config =
+            Config::from_toml("[auth]\ndecide=\"api_key\"\n[[auth.keys]]\nid=\"a\"\nsecret_env=\"STRIG_TEST_SHORT\"\n")
+                .unwrap();
         // SAFETY: a variable no other test reads.
         unsafe { std::env::set_var("STRIG_TEST_SHORT", "short") };
         assert!(Authenticator::from_config(&config).is_err());

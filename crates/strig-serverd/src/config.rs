@@ -26,6 +26,7 @@ pub struct Config {
     pub envoy: EnvoySection,
     pub log: LogSection,
     pub otel: OtelSection,
+    pub audit: AuditSection,
     pub reload: ReloadSection,
 }
 
@@ -317,6 +318,14 @@ impl Default for LogSection {
     }
 }
 
+/// Where the record of every governed change goes: JSON lines with a hash chain.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AuditSection {
+    /// File to append to. Without it the records go to standard output.
+    pub path: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct OtelSection {
@@ -381,8 +390,8 @@ impl Config {
     ///
     /// The file cannot be read, is not TOML, or has a key or a value the schema does not know.
     pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|error| ConfigError(vec![format!("{}: {error}", path.display())]))?;
+        let text =
+            std::fs::read_to_string(path).map_err(|error| ConfigError(vec![format!("{}: {error}", path.display())]))?;
         Self::from_toml(&text).map_err(|ConfigError(lines)| {
             ConfigError(lines.into_iter().map(|l| format!("{}: {l}", path.display())).collect())
         })
@@ -521,8 +530,9 @@ impl Config {
             if key.id.is_empty() || !ids.insert(key.id.as_str()) {
                 add(format!("auth.keys[{i}].id: must be unique and not empty"));
             }
-            let sources =
-                usize::from(key.sha256.is_some()) + usize::from(key.secret_env.is_some()) + usize::from(key.secret_file.is_some());
+            let sources = usize::from(key.sha256.is_some())
+                + usize::from(key.secret_env.is_some())
+                + usize::from(key.secret_file.is_some());
             if sources != 1 {
                 add(format!(
                     "auth.keys[{i}]: set exactly one of `sha256`, `secret_env`, `secret_file`"
@@ -547,8 +557,14 @@ impl Config {
                 add("auth.jwt: `issuer` and `audience` must not be empty".into());
             }
             for algorithm in &jwt.algorithms {
-                if !["RS256", "RS384", "RS512", "ES256", "ES384", "PS256", "PS384", "PS512", "EdDSA"].contains(&algorithm.as_str()) {
-                    add(format!("auth.jwt.algorithms: `{algorithm}` is not supported (asymmetric algorithms only)"));
+                if ![
+                    "RS256", "RS384", "RS512", "ES256", "ES384", "PS256", "PS384", "PS512", "EdDSA",
+                ]
+                .contains(&algorithm.as_str())
+                {
+                    add(format!(
+                        "auth.jwt.algorithms: `{algorithm}` is not supported (asymmetric algorithms only)"
+                    ));
                 }
             }
         }
@@ -596,13 +612,18 @@ mod tests {
         let config = Config::from_toml("[policy]\nfile = \"p\"\n[auth]\ndecide = \"none\"\n").unwrap();
         let error = config.validate().unwrap_err().to_string();
         assert!(error.contains("allow_unauthenticated"), "{error}");
-        let config = Config::from_toml("[policy]\nfile = \"p\"\n[auth]\ndecide = \"none\"\nallow_unauthenticated = true\n").unwrap();
+        let config =
+            Config::from_toml("[policy]\nfile = \"p\"\n[auth]\ndecide = \"none\"\nallow_unauthenticated = true\n")
+                .unwrap();
         config.validate().unwrap();
     }
 
     #[test]
     fn an_unset_auth_mode_refuses_to_start() {
-        let error = Config::from_toml("[policy]\nfile = \"p\"\n").unwrap().validate().unwrap_err();
+        let error = Config::from_toml("[policy]\nfile = \"p\"\n")
+            .unwrap()
+            .validate()
+            .unwrap_err();
         assert!(error.to_string().contains("auth.decide"));
     }
 
