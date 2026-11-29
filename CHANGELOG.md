@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-29
+
 ### Fixed
 
 - The release publishes the container images: the image job built the reference from the repository owner as written (`The-Hades-Organization`) and GHCR accepts lowercase only, so 1.0.0 shipped without them. The name is now lowercased in one step (`ghcr.io/the-hades-organization/strig-server`).
@@ -313,7 +315,8 @@ Before, after and the step to take for each of these, including the `DSL_SCHEMA`
 - `themis-node`: JavaScript bindings (N-API for Node and Bun, WebAssembly for the browser), real-time client and server in JS.
 - `themis-inspect`: inspector with evaluation trace, grant simulation, access matrix and audit trail reading, as terminal commands and an optional gpui window.
 
-[Unreleased]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/The-Hades-Organization/Strig/compare/v0.10.0...v1.0.0
 [0.10.0]: https://github.com/The-Hades-Organization/Strig/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/The-Hades-Organization/Strig/compare/v0.8.0...v0.9.0

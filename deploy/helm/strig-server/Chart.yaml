@@ -2,8 +2,8 @@ apiVersion: v2
 name: strig-server
 description: "The Strig decision server (experimental: the values may change in a minor release)."
 type: application
-version: 1.0.0
-appVersion: "1.0.0"
+version: 1.0.1
+appVersion: "1.0.1"
 home: https://strig.vercel.app/docs
 sources:
   - https://github.com/The-Hades-Organization/Strig

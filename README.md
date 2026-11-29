@@ -1362,7 +1362,7 @@ To build it from the repository: `pip install maturin && cd crates/strig-python 
 `github.com/The-Hades-Organization/Strig/bindings/go` is the Go binding over the same engine and the same JSON `EngineSpec` as the other APIs. It runs the engine compiled to WebAssembly (`crates/strig-wasi`, a plain C ABI with JSON in and out) on [wazero](https://wazero.io), pure Go with no cgo, and the module is embedded with `go:embed`. Go 1.22 or later.
 
 ```sh
-go get github.com/The-Hades-Organization/Strig/bindings/go@v1.0.0
+go get github.com/The-Hades-Organization/Strig/bindings/go@v1.0.1
 ```
 
 The module lives in a subdirectory, so Go resolves its versions from tags prefixed with that directory: each release creates `bindings/go/vX.Y.Z` next to `vX.Y.Z` (the module proxy cannot see the plain `vX.Y.Z` for it). Ask for the same `X.Y.Z` as the other packages; `go get ...@latest` finds the newest one.
@@ -1561,8 +1561,8 @@ strig test policies/ --junit test-results/strig.xml   # exit 1 on a failure, 2 o
 ```
 
 ```yaml
-- uses: The-Hades-Organization/Strig/.github/actions/strig-test@v1.0.0
-  with: { path: policies, version: 1.0.0 }
+- uses: The-Hades-Organization/Strig/.github/actions/strig-test@v1.0.1
+  with: { path: policies, version: 1.0.1 }
 ```
 
 The same runner is `strig::dsl::testing` in Rust and `strig.runTests(policy, tests)` in JavaScript and `strig.dsl.run_tests(policy, tests)` in Python. The format, the
