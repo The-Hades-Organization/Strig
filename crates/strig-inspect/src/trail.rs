@@ -6,16 +6,16 @@ use strig::{AuditAction, AuditLevel, AuditOutcome, AuditRecord, Effect, Explanat
 use crate::inspector::Inspector;
 use crate::scenario::{LoadError, read};
 
-/// Uma trilha de auditoria lida de um arquivo JSON Lines.
+/// An audit trail read from a JSON Lines file.
 #[derive(Debug, Clone, Default)]
 pub struct Trail {
     pub records: Vec<AuditRecord>,
 }
 
-/// Resultado da conferência da cadeia de hashes dos registros `forensic`.
+/// Result of checking the hash chain of the `forensic` records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChainStatus {
-    /// Nenhum registro forense.
+    /// No forensic record.
     Absent,
     Intact {
         records: usize,
@@ -23,7 +23,7 @@ pub enum ChainStatus {
     Broken(ChainError),
 }
 
-/// Uma decisão auditada reavaliada contra a política e os grants atuais.
+/// An audited decision re-evaluated against the current policy and grants.
 #[derive(Debug, Clone)]
 pub struct Replay {
     pub recorded: AuditOutcome,
@@ -31,7 +31,7 @@ pub struct Replay {
 }
 
 impl Replay {
-    /// A decisão de hoje difere da registrada.
+    /// Today's decision differs from the recorded one.
     pub fn changed(&self) -> bool {
         let allowed_now = self.now.decision.effect == Effect::Allow;
         allowed_now != (self.recorded == AuditOutcome::Allowed)
@@ -59,7 +59,7 @@ impl Trail {
         Self::parse(&read(path)?, &path.display().to_string())
     }
 
-    /// Confere a cadeia dos registros `forensic`, na ordem do arquivo.
+    /// Checks the chain of the `forensic` records, in file order.
     pub fn chain(&self) -> ChainStatus {
         let chained: Vec<AuditRecord> = self
             .records
@@ -87,8 +87,8 @@ impl Trail {
         }
     }
 
-    /// Reavalia uma decisão registrada. Precisa de `detailed` ou mais (sujeito e recurso
-    /// completos); devolve `None` para outros registros.
+    /// Re-evaluates a recorded decision. Needs `detailed` or more (full subject and resource);
+    /// returns `None` for other records.
     pub fn replay(record: &AuditRecord, inspector: &Inspector) -> Option<Replay> {
         if record.action != AuditAction::Decision {
             return None;

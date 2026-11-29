@@ -1,10 +1,10 @@
-//! Visualizador de avaliações da Strig.
+//! Strig evaluation viewer.
 //!
-//! A biblioteca não depende de interface: [`Inspector`] carrega um [`Scenario`] (política,
-//! grants, sujeitos e recursos nomeados), explica decisões, simula outro conjunto de grants e
-//! monta a matriz de acesso; [`Trail`] lê uma trilha de auditoria, confere a cadeia de hashes e
-//! reavalia decisões registradas. Com a feature `gui`, o binário `strig-inspect` abre tudo
-//! isso numa janela gpui; sem ela, sobram os comandos de terminal.
+//! The library does not depend on a UI: [`Inspector`] loads a [`Scenario`] (policy,
+//! grants, named subjects and resources), explains decisions, simulates another set of grants and
+//! builds the access matrix; [`Trail`] reads an audit trail, checks the hash chain and
+//! re-evaluates recorded decisions. With the `gui` feature, the `strig-inspect` binary opens all
+//! of this in a gpui window; without it, the terminal commands remain.
 
 pub mod fmt;
 pub mod inspector;
