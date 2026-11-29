@@ -86,6 +86,8 @@ gate that exists for it (a `.pyi` snapshot, the Go and Java tests) reports a cha
 | Java and Kotlin package `io.github.the-hades-organization:strig` | Experimental | Outside the core; no API baseline |
 | Wasm ABI (`strig_alloc`, `strig_free`, `strig_call`) | Experimental | Outside the core; the Go and Java bindings are its only consumers |
 | `strig-cli`, `strig-lsp`, `strig-inspect` | Experimental | Applications, not libraries; no gate on flags or exit codes |
+| `strig-server` binary (`strig-serverd`): configuration format, flags, `/admin/v1` write API, metric names | Experimental | An application; no gate on the TOML schema, flags or exit codes. The decision routes it serves are the `strig-server` wire (stable) |
+| Container image `ghcr.io/the-hades-organization/strig-server` and Helm chart `deploy/helm/strig-server` | Experimental | Values and tags may change in a minor release; the chart is linted and templated in CI |
 
 Experimental does not mean careless: the error codes, the JSON and the decisions stay the ones of the stable core, and a
 change to an experimental surface still goes through the changelog and, when it needs a step from you, through

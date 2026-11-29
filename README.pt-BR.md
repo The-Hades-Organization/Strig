@@ -858,6 +858,34 @@ service.serve(TcpListener::bind("127.0.0.1:9191").await?, shutdown).await?;
 
 Endurecimento do mapeamento: um segmento de path com `;` (parâmetro de path, cru ou codificado, `..;` incluído) não casa com nenhuma rota por padrão, porque alguns upstreams (Tomcat, Spring) o descartam e serviriam outro path; `with_path_params(PathParams::Strip)` o remove como eles fazem, e `..;x` continua sendo segmento de ponto. Literais casam exatamente; `with_case_insensitive_paths(true)` é para upstream que ignora caixa. Os papéis podem vir do metadata do filtro com `with_roles_metadata("envoy.filters.http.jwt_authn", ["payload", "roles"])` (lista de strings ou uma string): então o header de papéis nunca é lido e claim ausente é sem papéis. Se usar o header de papéis, remova `x-user` e `x-roles` do pedido antes do filtro de JWT (algumas versões do Envoy acrescentam ao header em vez de substituir). O servidor de decisão também limita os pedidos que esperam um `min_revision` (`ServerConfig::with_max_revision_waiters`, padrão 64): acima disso, com os dados ainda atrás, a resposta é `503 overloaded` na hora. `Client::check_at_least` e `check_batch_at_least` negam a resposta cuja `revision` não prova a exigida.
 
+## Executando o servidor
+
+Não é preciso escrever um `main` para rodar o servidor de decisão. `strig-server` é um binário com configuração em TOML, API de escrita autenticada, `/healthz`, `/readyz` e `/metrics`, recarga da política e desligamento gracioso, entregue como imagem de contêiner e chart Helm (ambos **experimentais**, veja [docs/versioning.md](docs/versioning.md)).
+
+```sh
+cargo build --release -p strig-serverd   # target/release/strig-server
+strig-server --config strig.toml --check # valida o arquivo e a política, relata todos os problemas
+strig-server --config strig.toml
+```
+
+```toml
+[policy]
+dir = "/etc/strig/policy"          # um .strig, uma spec JSON ou um diretório; observado por mudanças
+
+[store]
+kind = "postgres"                  # "memory" | "postgres" | "redis"; a URL é STRIG_DATABASE_URL
+
+[auth]
+decide = "api_key"                 # sem modo, não sobe; "none" exige allow_unauthenticated = true
+
+[[auth.keys]]
+id = "app"
+secret_env = "STRIG_DECIDE_KEY"
+scopes = ["decide"]
+```
+
+A autenticação é fechada por padrão e por grupo de rotas (decisão, escrita, métricas): chaves pré-compartilhadas ou OIDC/JWT com JWKS em cache. A API de escrita (`/admin/v1`) é separada, vem desligada, é julgada pelas regras de governança e auditada. Uma política nova vinda de um diretório, de um repositório git ou de um objeto S3 é validada antes de substituir a antiga; uma inválida mantém a anterior e aparece em `strig_policy_last_reload_ok`. A imagem é `ghcr.io/the-hades-organization/strig-server` (`linux/amd64` e `linux/arm64`, distroless, sem root; a tag `-git` acrescenta o `git` para a fonte git) e o chart é `deploy/helm/strig-server`. O runbook, com o schema completo da configuração, é [docs/server.md](docs/server.md).
+
 ## Observabilidade
 
 Todo crate tem uma feature `tracing` opcional, desligada por padrão. Ela traz spans pelo [`tracing`](https://docs.rs/tracing) e métricas pela fachada [`metrics`](https://docs.rs/metrics), então o backend é escolha sua: Prometheus, OpenTelemetry ou um recorder próprio. As features se encadeiam (`strig-sync/tracing` liga `strig/tracing`, `strig-postgres/tracing` e `strig-redis/tracing` ligam `strig-sync/tracing`, `strig-server/tracing` liga `strig/tracing`).

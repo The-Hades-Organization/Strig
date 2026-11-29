@@ -280,10 +280,7 @@ fn the_audit_retry_queue_reports_failures_and_drops() {
     let auditor = Arc::new(
         Auditor::new(AuditLevel::Standard, Arc::new(sink))
             .with_fail_mode(FailMode::Open)
-            .with_retry(RetryPolicy {
-                capacity: 1,
-                ..RetryPolicy::default()
-            }),
+            .with_retry(RetryPolicy::default().with_capacity(1)),
     );
     let engine = engine();
     let grants = base_grants();
