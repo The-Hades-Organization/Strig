@@ -9,9 +9,9 @@ use crate::change::Change;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TransportError {
-    #[error("conexão: {0}")]
+    #[error("connection: {0}")]
     Connection(String),
-    #[error("mensagem inválida: {0}")]
+    #[error("invalid message: {0}")]
     Decode(String),
     #[error("transporte fechado")]
     Closed,
