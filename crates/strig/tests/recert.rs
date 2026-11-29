@@ -1,4 +1,4 @@
-//! Campanhas de recertificação de acesso (feature `audit`).
+//! Access recertification campaigns (feature `audit`).
 
 mod support;
 
@@ -100,7 +100,7 @@ fn audited() -> (Governance, Arc<MemoryAuditLog>) {
 fn invariants(error: RecertError) -> Vec<String> {
     match error {
         RecertError::Refused(violations) => violations.into_iter().map(|v| v.invariant).collect(),
-        other => panic!("esperava recusa, veio {other:?}"),
+        other => panic!("expected a refusal, got {other:?}"),
     }
 }
 
@@ -118,7 +118,7 @@ fn opening_generates_an_item_per_allow_grant_and_role_assignment() {
     let ids: Vec<&str> = campaign.items.iter().map(|i| i.id.as_str()).collect();
     assert!(ids.contains(&"grant:admin-manage") && ids.contains(&"grant:ana-edit"));
     assert!(ids.iter().any(|id| id.starts_with("role:admin#org:o1@bia")));
-    assert!(!ids.contains(&"grant:carl-no-export"), "um deny não confere acesso");
+    assert!(!ids.contains(&"grant:carl-no-export"), "a deny gives no access");
     assert_eq!(campaign.items.len(), 3 + 4);
     assert!(campaign.open_items().count() == campaign.items.len());
     assert_eq!(store.get("c1").unwrap().unwrap(), campaign);
@@ -145,7 +145,7 @@ fn the_scope_narrows_the_items() {
         &flow,
         spec("k").scoped(RecertScope::new().subject_kinds(["role"])),
     );
-    assert_eq!(kinds.items.len(), 1, "só o grant cujo matcher é um papel");
+    assert_eq!(kinds.items.len(), 1, "only the grant whose matcher is a role");
 
     let anchored = open(
         &scene,
@@ -244,7 +244,7 @@ fn revoking_a_grant_goes_through_the_governance() {
             "c1",
             "grant:ana-edit",
             RecertDecision::Revoke,
-            Some("saiu do projeto"),
+            Some("left the project"),
         )
         .unwrap();
     assert!(decided.grants.iter().all(|g| g.id != "ana-edit"));
@@ -279,10 +279,10 @@ fn revoking_a_role_returns_the_subject_to_write() {
             "c1",
             &item,
             RecertDecision::Revoke,
-            Some("mudou de área"),
+            Some("changed department"),
         )
         .unwrap();
-    let subject = decided.revoked_role.expect("sujeito a gravar");
+    let subject = decided.revoked_role.expect("subject to write");
     assert_eq!(subject.id.as_deref(), Some("ana"));
     assert!(subject.roles.is_empty());
 }
@@ -402,7 +402,7 @@ fn delegating_hands_the_item_to_someone_who_holds_the_permission() {
         "c1",
         "grant:ana-edit",
         RecertDecision::Delegate { to: member("carl") },
-        Some("é da área dele"),
+        Some("it is in his department"),
     );
     assert!(invariants(to_nobody.unwrap_err()).contains(&"recert_delegate".to_string()));
 
@@ -412,7 +412,7 @@ fn delegating_hands_the_item_to_someone_who_holds_the_permission() {
         "c1",
         "grant:ana-edit",
         RecertDecision::Delegate { to: admin("bia") },
-        Some("eu mesmo"),
+        Some("myself"),
     );
     assert!(to_self.is_err());
 
@@ -423,7 +423,7 @@ fn delegating_hands_the_item_to_someone_who_holds_the_permission() {
             "c1",
             "grant:ana-edit",
             RecertDecision::Delegate { to: admin("fred") },
-            Some("é da área dele"),
+            Some("it is in his department"),
         )
         .unwrap();
     assert_eq!(delegated.item.assignee.as_deref(), Some("fred"));
@@ -546,10 +546,7 @@ fn closing_expires_what_nobody_reviewed() {
 
     let closed = flow.close(&scene.review(DUE), &admin("opener"), "c1").unwrap();
     assert!(closed.grants.iter().all(|g| g.id != "dan-edit"));
-    assert!(
-        closed.grants.iter().any(|g| g.id == "ana-edit"),
-        "o que foi mantido fica"
-    );
+    assert!(closed.grants.iter().any(|g| g.id == "ana-edit"), "what was kept stays");
     assert!(matches!(
         closed.campaign.item("grant:dan-edit").unwrap().state,
         ItemState::Expired { ref by, .. } if by == "opener"
@@ -583,7 +580,7 @@ fn closing_expires_what_nobody_reviewed() {
                 .as_ref()
                 .is_some_and(|c| c.decision.as_deref() == Some("expire"))
         })
-        .expect("registro da expiração");
+        .expect("expiry record");
     assert_eq!(expire.recert.as_ref().unwrap().item.as_deref(), Some("grant:dan-edit"));
     assert!(verify_chain(&records).is_ok());
 }
@@ -641,7 +638,7 @@ fn an_expiry_the_invariants_refuse_is_flagged_not_silently_kept() {
         ItemState::Flagged {
             reason: Some(reason), ..
         } => assert!(reason.contains("require_permission")),
-        other => panic!("esperava Flagged, veio {other:?}"),
+        other => panic!("expected Flagged, got {other:?}"),
     }
     assert_eq!(closed.report.flagged, 2);
 }
@@ -653,7 +650,7 @@ fn a_failing_audit_sink_denies_the_decision() {
     struct Broken;
     impl AuditSink for Broken {
         fn write(&self, _record: &AuditRecord) -> Result<(), AuditError> {
-            Err(AuditError::Sink("fora do ar".into()))
+            Err(AuditError::Sink("unavailable".into()))
         }
     }
 

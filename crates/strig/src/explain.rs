@@ -182,7 +182,7 @@ fn show_operand(ctx: &EvalContext<'_>, operand: &Operand) -> String {
         Operand::Attr { attr } => match ctx.resolve(attr) {
             Ok(Some(value)) => format!("{attr} ({})", show_value(&value)),
             Ok(None) => format!("{attr} (ausente)"),
-            Err(_) => format!("{attr} (caminho inválido)"),
+            Err(_) => format!("{attr} (invalid path)"),
         },
     }
 }
@@ -240,28 +240,28 @@ pub fn trace_condition_at(
         Condition::Gt { left, right } => leaf(binary(">", left, right)),
         Condition::Ge { left, right } => leaf(binary("≥", left, right)),
         Condition::In { item, set } => leaf(binary("∈", item, set)),
-        Condition::StartsWith { left, right } => leaf(binary("começa com", left, right)),
-        Condition::EndsWith { left, right } => leaf(binary("termina com", left, right)),
-        Condition::Contains { left, right } => leaf(binary("contém", left, right)),
-        Condition::AnyIn { left, right } => leaf(binary("tem algum em", left, right)),
-        Condition::AllIn { left, right } => leaf(binary("tem todos em", left, right)),
-        Condition::IpIn { item, set } => leaf(binary("IP em", item, set)),
+        Condition::StartsWith { left, right } => leaf(binary("starts with", left, right)),
+        Condition::EndsWith { left, right } => leaf(binary("ends with", left, right)),
+        Condition::Contains { left, right } => leaf(binary("contains", left, right)),
+        Condition::AnyIn { left, right } => leaf(binary("has any in", left, right)),
+        Condition::AllIn { left, right } => leaf(binary("has all in", left, right)),
+        Condition::IpIn { item, set } => leaf(binary("IP in", item, set)),
         Condition::TimeBetween { from, until, tz } => leaf(format!(
-            "hora {} em [{from}, {until})",
+            "time {} in [{from}, {until})",
             clock_label(now, tz.as_deref(), false)
         )),
         Condition::WeekdayIn { days, tz } => leaf(format!(
-            "dia {} em {}",
+            "day {} in {}",
             clock_label(now, tz.as_deref(), true),
             days.join(", ")
         )),
-        Condition::Exists { attr } => leaf(format!("existe {}", show_operand(ctx, &Operand::attr(attr.clone())))),
+        Condition::Exists { attr } => leaf(format!("exists {}", show_operand(ctx, &Operand::attr(attr.clone())))),
         Condition::Call { func, args } => {
             let args: Vec<String> = args.iter().map(|a| show_operand(ctx, a)).collect();
             leaf(format!("{func}({})", args.join(", ")))
         }
         Condition::Not { cond } => ConditionTrace {
-            label: "não".into(),
+            label: "not".into(),
             result: result_of(&condition.evaluate_at(ctx, registry, now)),
             children: vec![trace_condition_at(cond, ctx, registry, now)],
         },
@@ -283,7 +283,7 @@ pub fn trace_condition_at(
                 children.push(node);
             }
             ConditionTrace {
-                label: if stop_on { "qualquer um" } else { "todos" }.into(),
+                label: if stop_on { "any" } else { "all" }.into(),
                 result: result_of(&condition.evaluate_at(ctx, registry, now)),
                 children,
             }

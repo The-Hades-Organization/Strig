@@ -129,7 +129,7 @@ pub(crate) fn standing_roles(subject: &Subject, now: Option<u64>) -> impl Iterat
 
 fn role_label(role: &RoleAssignment) -> String {
     match &role.scope {
-        Some(scope) => format!("{} em {scope}", role.role),
+        Some(scope) => format!("{} in {scope}", role.role),
         None => role.role.clone(),
     }
 }
@@ -600,7 +600,7 @@ impl Governance {
                 if current.iter().any(|g| g.id == grant.id) {
                     return Err(vec![Violation::new(
                         "mutation",
-                        format!("grant {} já existe", grant.id),
+                        format!("grant {} already exists", grant.id),
                     )]);
                 }
                 let mut next = current.to_vec();
@@ -609,7 +609,7 @@ impl Governance {
             }
             Mutation::Remove { id } => {
                 if !current.iter().any(|g| &g.id == id) {
-                    return Err(vec![Violation::new("mutation", format!("grant {id} não existe"))]);
+                    return Err(vec![Violation::new("mutation", format!("grant {id} does not exist"))]);
                 }
                 Cow::Owned(current.iter().filter(|g| &g.id != id).cloned().collect())
             }
@@ -798,7 +798,7 @@ fn check_role_mutation(subject: &Subject, role: &RoleAssignment, assigned: bool)
     let Some(id) = subject.id.as_deref() else {
         return Err(vec![Violation::new(
             "mutation",
-            "papel só se atribui a sujeito identificado",
+            "a role is assigned only to an identified subject",
         )]);
     };
     if assigned && let Err(error) = role.check_window() {
@@ -806,8 +806,8 @@ fn check_role_mutation(subject: &Subject, role: &RoleAssignment, assigned: bool)
     }
     let has = subject.roles.contains(role);
     let message = match (assigned, has) {
-        (true, true) => format!("{id} já tem o papel {}", role_label(role)),
-        (false, false) => format!("{id} não tem o papel {}", role_label(role)),
+        (true, true) => format!("{id} already has the role {}", role_label(role)),
+        (false, false) => format!("{id} does not have the role {}", role_label(role)),
         _ => return Ok(()),
     };
     Err(vec![Violation::new("mutation", message)])
@@ -826,15 +826,12 @@ impl CatalogConformance {
                 .iter()
                 .any(|g| matches!(&g.subject, SubjectMatcher::Role { id } if *id == role.role));
         if !known {
-            return Err(Violation::new(
-                self.name(),
-                format!("papel desconhecido: {}", role.role),
-            ));
+            return Err(Violation::new(self.name(), format!("unknown role: {}", role.role)));
         }
         match &role.scope {
             Some(scope) if !engine.catalog().is_target_kind(&scope.kind) => Err(Violation::new(
                 self.name(),
-                format!("escopo {scope} usa tipo fora do catálogo"),
+                format!("scope {scope} uses a kind outside the catalog"),
             )),
             _ => Ok(()),
         }
@@ -893,7 +890,7 @@ impl Invariant for NoSelfManagement {
         if affects_actor {
             Err(Violation::new(
                 self.name(),
-                "não é permitido gerenciar as próprias permissões",
+                "managing one's own permissions is not allowed",
             ))
         } else {
             Ok(())
@@ -926,7 +923,7 @@ impl Invariant for RequirePermission {
         if engine.check(&proposal.before_context(), &request) {
             Ok(())
         } else {
-            Err(Violation::new(self.name(), format!("falta a permissão {}", self.key)))
+            Err(Violation::new(self.name(), format!("missing permission {}", self.key)))
         }
     }
 }
@@ -1009,7 +1006,7 @@ impl Invariant for NoLockout {
         match self.uncovered(engine, proposal, None).first() {
             Some(first) => Err(Violation::new(
                 self.name(),
-                format!("a mudança deixaria ninguém com a permissão {first}"),
+                format!("the change would leave nobody with permission {first}"),
             )),
             None => Ok(()),
         }
@@ -1112,7 +1109,7 @@ impl Forbid {
             Some(forbidden) => Err(Violation::new(
                 self.name(),
                 format!(
-                    "{} concederia {forbidden}, proibido para este sujeito",
+                    "{} would grant {forbidden}, forbidden for this subject",
                     grant.permission
                 ),
             )),
@@ -1149,7 +1146,7 @@ impl Forbid {
                 return Err(Violation::new(
                     self.name(),
                     format!(
-                        "o papel {} concederia {forbidden} pelo grant {} ({}), proibido para este sujeito",
+                        "the role {} would grant {forbidden} through grant {} ({}), forbidden for this subject",
                         role.role, grant.id, grant.permission
                     ),
                 ));
@@ -1320,7 +1317,10 @@ impl Prerequisites {
     }
 
     fn violation(&self, key: &str, prerequisite: &str) -> Violation {
-        Violation::new(self.name(), format!("{key} exige {prerequisite} no mesmo recurso"))
+        Violation::new(
+            self.name(),
+            format!("{key} requires {prerequisite} on the same resource"),
+        )
     }
 
     /// Allow grants that `subject` (after the change) picks up through its user id, each of its roles
@@ -1466,7 +1466,7 @@ impl Invariant for NonDelegable {
             if !engine.check(&ctx, &request) {
                 return Err(Violation::new(
                     self.name(),
-                    format!("{key} não é delegável: só quem tem {} concede", self.manager),
+                    format!("{key} is not delegable: only whoever holds {} grants it", self.manager),
                 ));
             }
         }
@@ -1518,7 +1518,7 @@ impl Invariant for ManagementOnly {
             if !allowed {
                 return Err(Violation::new(
                     self.name(),
-                    format!("{key} só pode ser concedida a papéis de gestão"),
+                    format!("{key} can only be granted to management roles"),
                 ));
             }
         }
@@ -1599,9 +1599,13 @@ impl NoEscalation {
                         self.name_of(),
                         match question {
                             HeldQuestion::Field(field) => {
-                                format!("o ator não tem {key} no campo {field} onde a mudança passaria a valer")
+                                format!(
+                                    "the actor does not hold {key} on field {field} where the change would take effect"
+                                )
                             }
-                            HeldQuestion::Whole => format!("o ator não tem {key} onde a mudança passaria a valer"),
+                            HeldQuestion::Whole => {
+                                format!("the actor does not hold {key} where the change would take effect")
+                            }
                         },
                     ));
                 }
@@ -1614,7 +1618,10 @@ impl NoEscalation {
                 {
                     return Err(Violation::new(
                         self.name_of(),
-                        format!("o ator não tem {key} em toda instância de {}", c.grant.target.kind),
+                        format!(
+                            "the actor does not hold {key} on every instance of {}",
+                            c.grant.target.kind
+                        ),
                     ));
                 }
                 let Some(grant) = carried else { continue };
@@ -1624,7 +1631,9 @@ impl NoEscalation {
                 if !required.iter().any(|r| covers(grant.condition.as_ref(), r)) {
                     return Err(Violation::new(
                         self.name_of(),
-                        format!("o ator só tem {key} sob condição: a concessão precisa carregar a mesma condição"),
+                        format!(
+                            "the actor holds {key} only under a condition: the grant must carry the same condition"
+                        ),
                     ));
                 }
             }

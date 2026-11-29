@@ -114,32 +114,32 @@ impl<'a> Context<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum EngineError {
-    #[error("exceção de override cita permissão fora do catálogo: {0}")]
+    #[error("override exception names a permission outside the catalog: {0}")]
     UnknownPermission(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum GrantError {
-    #[error("grant sem id")]
+    #[error("grant without an id")]
     EmptyId,
-    #[error("permissão desconhecida: {0}")]
+    #[error("unknown permission: {0}")]
     UnknownPermission(String),
-    #[error("tipo de alvo não registrado: {0}")]
+    #[error("unregistered target kind: {0}")]
     UnknownTargetKind(String),
-    #[error("a permissão {permission} não aceita alvo {target}")]
+    #[error("permission {permission} does not accept target {target}")]
     TargetNotAllowed { permission: String, target: String },
-    #[error("a permissão {0} vale só por override e não pode ser citada em grant")]
+    #[error("permission {0} applies only through an override and cannot be named in a grant")]
     OverrideOnly(String),
-    #[error("grant por relação exige RelationSchema no motor")]
+    #[error("a relation grant needs a RelationSchema in the engine")]
     RelationsDisabled,
-    #[error("condição chama função não registrada: {0}")]
+    #[error("condition calls an unregistered function: {0}")]
     UnknownFunction(String),
-    #[error("janela de validade inválida: {0}")]
+    #[error("invalid validity window: {0}")]
     InvalidWindow(#[from] ValidityError),
-    #[error("campo inválido '{0}': use segmentos [A-Za-z_][A-Za-z0-9_]* separados por ponto")]
+    #[error("invalid field '{0}': use dot-separated segments of [A-Za-z_][A-Za-z0-9_]*")]
     InvalidField(String),
-    #[error("a permissão {permission} não declara o campo {field}")]
+    #[error("permission {permission} does not declare the field {field}")]
     UnknownField { permission: String, field: String },
 }
 
@@ -852,7 +852,7 @@ impl Engine {
             SubjectMatcher::Any => Ok(true),
             SubjectMatcher::Relation { relation } => {
                 let schema = self.relations.as_ref().ok_or("ReBAC desligado no motor")?;
-                let layered = Layered::new(ctx.tuples, ctx.contextual).ok_or("contexto sem TupleStore")?;
+                let layered = Layered::new(ctx.tuples, ctx.contextual).ok_or("context without a TupleStore")?;
                 let store: &dyn TupleStore = &layered;
                 let (Some(object), Some(who)) = (anchor.object_ref(), subject.object_ref()) else {
                     return Ok(false);

@@ -197,33 +197,33 @@ impl OwnedChange {
 
 /// Failure to read or write the lease store.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("falha no armazenamento de posse exclusiva: {0}")]
+#[error("exclusive ownership store failure: {0}")]
 pub struct StoreError(pub String);
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExclusiveError {
-    #[error("o prazo da posse precisa ser maior que zero")]
+    #[error("the ownership deadline must be greater than zero")]
     ZeroTtl,
-    #[error("o recurso {0} não está sob posse exclusiva")]
+    #[error("resource {0} is not under exclusive ownership")]
     NotHeld(ObjectRef),
-    #[error("o recurso {resource} pertence a {holder}")]
+    #[error("resource {resource} belongs to {holder}")]
     NotHolder { resource: ObjectRef, holder: ObjectRef },
-    #[error("o sujeito não tem id e não pode manter posse")]
+    #[error("the subject has no id and cannot hold ownership")]
     AnonymousSubject,
-    #[error("o recurso não tem um passo identificado (kind:id) para ser exclusivo")]
+    #[error("the resource has no identified step (kind:id) to be exclusive")]
     UnidentifiedResource,
-    #[error("o prazo da posse passa do máximo de {0} ms")]
+    #[error("the ownership deadline exceeds the maximum of {0} ms")]
     TtlTooLong(u64),
-    #[error("permissão negada: {0}")]
+    #[error("permission denied: {0}")]
     Denied(String),
-    #[error("permissão fora do catálogo: {0}")]
+    #[error("permission outside the catalog: {0}")]
     UnknownPermission(String),
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The change was applied but its audit record could not be written.
     #[cfg(feature = "audit")]
-    #[error("a posse foi alterada, mas a auditoria falhou: {0}")]
+    #[error("ownership was changed, but the audit failed: {0}")]
     Audit(#[from] AuditError),
 }
 

@@ -1,4 +1,4 @@
-//! Invariantes de mudança de grant e de papel, e trilha de auditoria.
+//! Invariants on grant and role changes, and the audit trail.
 
 mod support;
 
@@ -37,7 +37,7 @@ fn admin_grants_to_member_role() {
     let add = Mutation::Add(role_grant("m-edit", "member", "project.edit", true, at_org()));
     let after = governance(vec![admin()])
         .apply(&engine, &admin(), &base_grants(), &add, None)
-        .expect("mudança válida");
+        .expect("valid change");
     assert_eq!(after.len(), 3);
 }
 
@@ -155,10 +155,10 @@ fn admin_assigns_role_to_another_user() {
     let mutation = assign(Subject::user("u1"), in_org("member"));
     let after = governance(vec![admin()])
         .apply(&engine, &admin(), &base_grants(), &mutation, None)
-        .expect("atribuição válida");
+        .expect("valid assignment");
     assert_eq!(after, base_grants());
 
-    let subject = mutation.subject_after().expect("mudança de papel");
+    let subject = mutation.subject_after().expect("role change");
     assert_eq!(subject.roles, [in_org("member")]);
 
     let actor = admin();
@@ -369,7 +369,10 @@ fn duplicate_assignment_and_missing_revocation_are_rejected() {
     let violations = gov
         .apply(&engine, &admin(), &base_grants(), &anonymous, None)
         .unwrap_err();
-    assert_eq!(violations[0].message, "papel só se atribui a sujeito identificado");
+    assert_eq!(
+        violations[0].message,
+        "a role is assigned only to an identified subject"
+    );
 }
 
 #[cfg(feature = "audit")]
@@ -436,7 +439,7 @@ mod audit {
         assert_eq!(applied.action, AuditAction::RoleAssign);
         assert_eq!(applied.outcome, AuditOutcome::Applied);
         assert_eq!(applied.object, "member#org:o1@u1");
-        let role = applied.role.as_ref().expect("resumo do papel");
+        let role = applied.role.as_ref().expect("role summary");
         assert_eq!((role.subject.as_str(), role.role.as_str()), ("u1", "member"));
         assert_eq!(role.scope, Some(org()));
         assert!(applied.violations.is_empty() && applied.grant.is_none());
@@ -494,7 +497,7 @@ mod audit {
         let records = log.records();
         assert_eq!(records.len(), 3);
         assert_eq!(records[0].action, AuditAction::GrantAdd);
-        strig::audit::verify_chain(&records).expect("cadeia íntegra");
+        strig::audit::verify_chain(&records).expect("intact chain");
 
         let role = &records[1];
         assert_eq!(role.action, AuditAction::RoleAssign);

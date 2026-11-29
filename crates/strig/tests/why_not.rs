@@ -318,7 +318,7 @@ fn a_time_window_outside_is_reported_as_the_failed_condition() {
         panic!("{:?}", answer.remedies);
     };
     assert_eq!(failed.len(), 1);
-    assert!(failed[0].starts_with("hora "), "{failed:?}");
+    assert!(failed[0].starts_with("time "), "{failed:?}");
 }
 
 #[test]
