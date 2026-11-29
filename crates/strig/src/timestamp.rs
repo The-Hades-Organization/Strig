@@ -1404,4 +1404,96 @@ mod tests {
         padded.push(0);
         assert!(Certificate::parse(&padded).is_err());
     }
+
+    /// The FreeTSA root and the TSA certificate it signed (`tests/fixtures/timestamp`, recorded
+    /// 2026-11-28): a real RSA-4096 `sha512WithRSAEncryption` signature to verify.
+    fn fixture_certificates() -> (&'static [u8], &'static [u8]) {
+        let leak = |pem: &str| -> &'static [u8] {
+            Box::leak(pem_certificates(pem).remove(0).into_boxed_slice())
+        };
+        (
+            leak(include_str!("../tests/fixtures/timestamp/cacert.pem")),
+            leak(include_str!("../tests/fixtures/timestamp/tsa.crt")),
+        )
+    }
+
+    #[test]
+    fn a_real_rsa_signature_verifies() {
+        let (root, tsa) = fixture_certificates();
+        let (root, tsa) = (Certificate::parse(root).unwrap(), Certificate::parse(tsa).unwrap());
+        verify_signature(&root, OID_RSA_SHA512, None, tsa.tbs_raw, tsa.signature).unwrap();
+        // The generic `rsaEncryption` identifier takes the digest from the caller.
+        verify_signature(&root, OID_RSA, Some(HashAlgorithm::Sha512), tsa.tbs_raw, tsa.signature).unwrap();
+    }
+
+    #[test]
+    fn a_tampered_rsa_signature_is_refused() {
+        let (root, tsa) = fixture_certificates();
+        let (root, tsa) = (Certificate::parse(root).unwrap(), Certificate::parse(tsa).unwrap());
+        for index in [0, tsa.signature.len() / 2, tsa.signature.len() - 1] {
+            let mut signature = tsa.signature.to_vec();
+            signature[index] ^= 0x01;
+            assert!(matches!(
+                verify_signature(&root, OID_RSA_SHA512, None, tsa.tbs_raw, &signature),
+                Err(TimestampError::BadSignature)
+            ));
+        }
+        assert!(matches!(
+            verify_signature(&root, OID_RSA_SHA512, None, tsa.tbs_raw, &tsa.signature[1..]),
+            Err(TimestampError::BadSignature)
+        ));
+        assert!(matches!(
+            verify_signature(&root, OID_RSA_SHA512, None, tsa.tbs_raw, &[]),
+            Err(TimestampError::BadSignature)
+        ));
+        let mut message = tsa.tbs_raw.to_vec();
+        message[40] ^= 0x01;
+        assert!(matches!(
+            verify_signature(&root, OID_RSA_SHA512, None, &message, tsa.signature),
+            Err(TimestampError::BadSignature)
+        ));
+    }
+
+    #[test]
+    fn a_signature_under_the_wrong_key_or_digest_is_refused() {
+        let (root, tsa) = fixture_certificates();
+        let (root, tsa) = (Certificate::parse(root).unwrap(), Certificate::parse(tsa).unwrap());
+        // The TSA key did not sign its own certificate.
+        assert!(matches!(
+            verify_signature(&tsa, OID_RSA_SHA512, None, tsa.tbs_raw, tsa.signature),
+            Err(TimestampError::BadSignature)
+        ));
+        // Another digest than the one that was signed.
+        assert!(matches!(
+            verify_signature(&root, OID_RSA_SHA256, None, tsa.tbs_raw, tsa.signature),
+            Err(TimestampError::BadSignature)
+        ));
+        assert!(matches!(
+            verify_signature(&root, OID_RSA_SHA384, None, tsa.tbs_raw, tsa.signature),
+            Err(TimestampError::BadSignature)
+        ));
+        // An ECDSA algorithm against an RSA key.
+        assert!(matches!(
+            verify_signature(&root, OID_ECDSA_SHA256, None, tsa.tbs_raw, tsa.signature),
+            Err(TimestampError::BadSignature)
+        ));
+    }
+
+    #[test]
+    fn an_unsupported_signature_algorithm_is_refused() {
+        let (root, tsa) = fixture_certificates();
+        let (root, tsa) = (Certificate::parse(root).unwrap(), Certificate::parse(tsa).unwrap());
+        // sha1WithRSAEncryption, and an unknown identifier.
+        for unknown in [&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05][..], &[0x2a, 0x03][..]] {
+            assert!(matches!(
+                verify_signature(&root, unknown, None, tsa.tbs_raw, tsa.signature),
+                Err(TimestampError::Unsupported(_))
+            ));
+        }
+        // A generic key algorithm with no digest to go with it.
+        assert!(matches!(
+            verify_signature(&root, OID_RSA, None, tsa.tbs_raw, tsa.signature),
+            Err(TimestampError::Unsupported(_))
+        ));
+    }
 }
