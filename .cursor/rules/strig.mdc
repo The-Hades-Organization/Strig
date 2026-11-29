@@ -12,7 +12,7 @@ Strig is an authorization library with one decision engine for RBAC, ABAC and Re
 - A resource is a path from the most specific step to the broadest (`project:p1/org:acme`).
 - A subject has an id, roles (optionally scoped), principals and attributes.
 - A grant says who, which permission, on which target, allow or deny, with an optional scope and condition.
-- The grant closest to the resource decides, and a deny wins on the same step. With no applicable grant the answer is deny. A condition that cannot be evaluated never opens access.
+- Any applicable deny wins, at any step (the default strategy); `MostSpecific`, where the grant closest to the resource decides, is opt-in. With no applicable grant the answer is deny. A condition that cannot be evaluated never opens access.
 
 ## Questions
 

@@ -450,6 +450,7 @@ Códigos de saída: `0` nenhuma mudança casa com `--fail-on`, `1` alguma casa, 
 | `L007` | `condition-always-true` | condição verdadeira seja qual for o sujeito, o recurso e o ambiente |
 | `L008` | `field-never-granted` | campo que nenhum grant `allow` alcança |
 | `L009` | `separation-violated` | um sujeito (ou quem um grant seleciona) já acumula dois membros de um conjunto `mutually_exclusive` no mesmo escopo |
+| `L010` | `shadowed-deny` | com `strategy most_specific`, um `deny` num alvo mais amplo que um `allow` mais estreito sobrepõe |
 
 Cada achado tem código, nome, severidade (`info`, `warning`, `error`), mensagem, dica, o elemento a que se refere e, na
 CLI, `file:line:column`. Os códigos são estáveis: acrescenta-se um, nunca se muda. Condição só é julgada quando dá para

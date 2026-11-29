@@ -52,7 +52,7 @@
       }
     }
   ],
-  "strategy": "most_specific",
+  "strategy": "deny_overrides",
   "maxRelationDepth": 4,
   "grants": [
     {

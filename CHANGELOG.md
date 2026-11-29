@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `strig lint` rule `L010` (`shadowed-deny`): under `strategy most_specific`, a `deny` that a narrower `allow` overrides is reported with a hint to switch to `deny_overrides`.
+
 - Guide for AI coding tools: `AGENTS.md` (working in the repository, and using Strig with a minimal example per language, each one run by the existing CI jobs), `.github/copilot-instructions.md` and `.cursor/rules/strig.mdc`, and a "For AI agents" page on the docs site.
 
 - Package metadata for discovery: the short description names RBAC, ABAC, ReBAC and the supported languages in the crates, the npm package, the Python package and the JVM `pom.xml`; npm gains `keywords`, `homepage` and `bugs`; PyPI gains classifiers, more keywords and `project.urls`; the published crates gain `documentation` and the docs site as `homepage`; the `pom.xml` gains `developers` and `scm` connections; the Go package has a `doc.go`; `context7.json` describes the repository to Context7.
@@ -45,6 +47,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Breaking
 
+- The default combining strategy is now deny-overrides: an applicable `deny` wins at any step, so a `deny` on an organization is no longer reopened by an `allow` on a project. It applies to `Engine::builder` without `.strategy(...)`, to a DSL or JSON spec that declares no `strategy`, and to every binding (Node, wasm, Python, Go, JVM) and `strig-server`. `MostSpecific` stays available by name: `.strategy(MostSpecific)`, `strategy most_specific`, `"strategy": "most_specific"`, and `strategy: 'most_specific'` in the bindings. A policy whose decisions depended on the old default changes; add the explicit strategy to keep them. `Reason::Grant` now reports `strategy: "deny_overrides"` for decisions made by default. See "Default strategy" in the [migration guide](docs/migration.md).
 - Rust: about 40 public enums that can grow (the error enums, `Condition`, `Operand`, `Reason`, `Rewrite`, `Value`, `MutationKind` and others) and about 60 structs the library returns (`Decision`, `Explanation`, `WhoCan`, `CheckAnswer`, `AuditStats`, `Violation` and others) are now `#[non_exhaustive]`: a `match` needs a catch-all arm that fails closed, a destructuring needs `..`, and a result struct is no longer built with a literal outside its crate. `Effect`, `PendingStatus`, `TupleSubject`, `Mutation` and `SubjectMatcher` stay exhaustive on purpose. The 20 structs you build to feed the library (`Review`, `Proposal`, `EvalContext`, `CapabilitySet`, `Lease`, `ExclusivePermissions`, `Resource`, `Anchor`, `RoleAssignment`, `OverrideSpec`, `RetryPolicy`, `Note`, `NoteAnchor`, `NoteOrigin`, both import `Options`, `SessionOptions`, `WindowColumns`, `ListRequest` and `RawResponse`) are `#[non_exhaustive]` too: they are built with `new(...)` for the required fields and `with_*` for the optional ones, so adding a field after 1.0 is not breaking. `Review` is now `Copy`, with `with_now` and `with_current`; `Resource` gains `from_path`. JavaScript, Python, Go, Java, the JSON formats and the audit hash do not change. See "0.10 → 1.0" in docs/migration.md.
 
 ## [0.10.0] - 2026-11-28

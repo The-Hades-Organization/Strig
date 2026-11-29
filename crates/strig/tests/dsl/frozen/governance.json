@@ -48,7 +48,7 @@
       "inherits": []
     }
   ],
-  "strategy": "most_specific",
+  "strategy": "deny_overrides",
   "overrides": [
     {
       "kind": "resource_owner",
