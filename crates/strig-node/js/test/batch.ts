@@ -1,7 +1,7 @@
 // Fast path (string crossing) and batches: `check`/`decide`/`explain` must answer the same as the
 // original object path, `checkMany`/`explainMany` the same as one call per request, and the
-// incremental changes of a `Context` must show in the next decision. Roda nos dois alvos (N-API e
-// wasm); `run.js` importa este arquivo.
+// incremental changes of a `Context` must show in the next decision. Runs in both targets (N-API and
+// wasm); `run.js` imports this file.
 import assert from 'node:assert/strict';
 import { load, scopeFromString } from '../dist/node.js';
 import type { BindingError, DecisionRequest, Grant, Subject } from '../dist/index.js';
@@ -18,7 +18,7 @@ async function test(name: string, fn: () => unknown) {
   }
 }
 const code = (expected: string) => (error: BindingError) => {
-  assert.equal(error.code, expected, `code esperado ${expected}, veio ${error.code}: ${error.message}`);
+  assert.equal(error.code, expected, `expected code ${expected}, got ${error.code}: ${error.message}`);
   return true;
 };
 
@@ -56,7 +56,7 @@ const requests = [
 ];
 
 for (const backend of ['native', 'wasm'] as const) {
-  await test(`${backend}: check, decide e explain pelo texto dão o mesmo que o caminho por objeto`, async () => {
+  await test(`${backend}: check, decide and explain by text give the same as the object path`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(SPEC);
     const ctx = new Context({ grants: [grant('v'), grant('d', { effect: 'deny', target: { kind: 'project', id: 'p2' } })], now: NOW });
@@ -71,7 +71,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(engine.decide(ctx, requests[2]!).effect, 'deny');
   });
 
-  await test(`${backend}: checkMany e explainMany dão o mesmo que uma chamada por pedido, na ordem`, async () => {
+  await test(`${backend}: checkMany and explainMany give the same as one call per request, in order`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(SPEC);
     const ctx = new Context({ grants: [grant('v')], now: NOW });
@@ -81,23 +81,23 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(engine.checkMany(ctx, []), []);
     assert.deepEqual(engine.explainMany(ctx, []), []);
     const odd = requests.map((r) => boxed({ ...r, subject: boxed(r.subject) }));
-    assert.deepEqual(engine.checkMany(ctx, odd), engine.checkMany(ctx, requests), 'o caminho por objeto dá o mesmo');
+    assert.deepEqual(engine.checkMany(ctx, odd), engine.checkMany(ctx, requests), 'the object path gives the same');
   });
 
-  await test(`${backend}: o now da chamada vale em lote e vence o do Context; sem now falha fechado`, async () => {
+  await test(`${backend}: the call's now applies in a batch and beats the Context's; without now it fails closed`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(SPEC);
     const windowed = grant('w', { validFrom: NOW - 1000, validUntil: NOW + 1000 } as Partial<Grant>);
     const ctx = new Context({ grants: [windowed] });
-    assert.deepEqual(engine.checkMany(ctx, [requests[0]!]), [false], 'sem instante, a janela nega');
+    assert.deepEqual(engine.checkMany(ctx, [requests[0]!]), [false], 'without an instant, the window denies');
     assert.deepEqual(engine.checkMany(ctx, [requests[0]!], NOW), [true]);
     assert.deepEqual(engine.checkMany(ctx, [requests[0]!], NOW + 5000), [false]);
     ctx.setNow(NOW);
     assert.deepEqual(engine.checkMany(ctx, [requests[0]!]), [true]);
-    assert.deepEqual(engine.checkMany(ctx, [requests[0]!], NOW + 5000), [false], 'o now da chamada vence');
+    assert.deepEqual(engine.checkMany(ctx, [requests[0]!], NOW + 5000), [false], 'the call now wins');
   });
 
-  await test(`${backend}: add, remove e replace mudam a decisão seguinte sem reenviar o resto`, async () => {
+  await test(`${backend}: add, remove and replace change the next decision without resending the rest`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(SPEC);
     const ctx = new Context({ grants: [grant('v')], now: NOW });
@@ -105,13 +105,13 @@ for (const backend of ['native', 'wasm'] as const) {
     ctx.addGrant(grant('e', { permission: 'project.edit' }));
     assert.deepEqual(engine.checkMany(ctx, requests.slice(0, 2)), [true, true]);
     ctx.addGrant(grant('e', { permission: 'project.edit', effect: 'deny' }));
-    assert.equal(ctx.size, 2, 'o mesmo id substitui');
+    assert.equal(ctx.size, 2, 'the same id replaces');
     assert.deepEqual(engine.checkMany(ctx, requests.slice(0, 2)), [true, false]);
     assert.equal(ctx.removeGrant('v'), true);
     assert.deepEqual(engine.checkMany(ctx, requests.slice(0, 2)), [false, false]);
   });
 
-  await test(`${backend}: pedido ilegível derruba o lote inteiro, sem virar false`, async () => {
+  await test(`${backend}: an unreadable request takes down the whole batch, without turning into false`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(SPEC);
     const ctx = new Context({ grants: [grant('v')], now: NOW });
@@ -122,7 +122,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.throws(() => engine.checkMany(ctx, [{ ...requests[0]!, resource: { ...p1, attrs: { n: Number.POSITIVE_INFINITY } } }]), code('INVALID_ARGUMENT'));
   });
 
-  await test(`${backend}: checkMany dentro de um callback não reentra no motor`, async () => {
+  await test(`${backend}: checkMany inside a callback does not re-enter the engine`, async () => {
     const { Engine, Context } = await load({ backend });
     const ctx = new Context({ grants: [grant('c', { condition: { op: 'call', func: 'probe', args: [] } as never })], now: NOW });
     const outcomes: string[] = [];
@@ -143,8 +143,8 @@ for (const backend of ['native', 'wasm'] as const) {
     });
     assert.equal(engine.check(ctx, requests[0]!), true);
     assert.deepEqual(outcomes, ['REENTRANT_CALL', 'REENTRANT_CALL', 'REENTRANT_CALL']);
-    assert.deepEqual(engine.checkMany(ctx, [requests[0]!]), [true], 'o motor segue utilizável');
+    assert.deepEqual(engine.checkMany(ctx, [requests[0]!]), [true], 'the engine stays usable');
   });
 }
 
-if (failures) console.log(`# batch: ${failures} falha(s)`);
+if (failures) console.log(`# batch: ${failures} failure(s)`);

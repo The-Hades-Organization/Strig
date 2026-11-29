@@ -1,5 +1,5 @@
-// Node e Bun: carrega o módulo nativo (N-API) e cai para o WebAssembly se ele não existir para a
-// plataforma. STRIG_BACKEND=native|wasm força um dos dois.
+// Node and Bun: loads the native module (N-API) and falls back to WebAssembly if it does not exist for the
+// platform. STRIG_BACKEND=native|wasm forces one of the two.
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';

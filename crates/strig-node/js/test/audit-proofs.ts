@@ -36,7 +36,7 @@ const CONSISTENCY_3_TO_8 = [
 ];
 
 for (const backend of ['native', 'wasm'] as const) {
-  await test(`${backend}: prova de inclusão Merkle (RFC 6962)`, async () => {
+  await test(`${backend}: Merkle inclusion proof (RFC 6962)`, async () => {
     const { verifyMerkleInclusion } = await load({ backend });
     const input = { leaf: LEAF_5, index: 5, size: 8, proof: INCLUSION_5_OF_8, root: ROOT_8 };
     assert.deepEqual(verifyMerkleInclusion(input), { ok: true });
@@ -50,7 +50,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(flipped.ok === false && flipped.code, 'ROOT_MISMATCH');
   });
 
-  await test(`${backend}: prova de consistência Merkle (RFC 6962)`, async () => {
+  await test(`${backend}: Merkle consistency proof (RFC 6962)`, async () => {
     const { verifyMerkleConsistency } = await load({ backend });
     const input = { first: 3, second: 8, firstRoot: ROOT_3, secondRoot: ROOT_8, proof: CONSISTENCY_3_TO_8 };
     assert.deepEqual(verifyMerkleConsistency(input), { ok: true });
@@ -60,7 +60,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(sizes.ok === false && sizes.code, 'SIZES');
   });
 
-  await test(`${backend}: entrada malformada de prova é INVALID_INPUT, não resposta`, async () => {
+  await test(`${backend}: a malformed proof input is INVALID_INPUT, not an answer`, async () => {
     const { verifyMerkleInclusion } = await load({ backend });
     const base = { index: 0, size: 1, proof: [], root: ROOT_8 };
     assert.throws(() => verifyMerkleInclusion({ ...base, leaf: 'zz' }), { code: 'INVALID_INPUT' });
@@ -69,7 +69,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.throws(() => verifyMerkleInclusion({ ...base, record: { not: 'a record' } }), { code: 'INVALID_INPUT' });
   });
 
-  await test(`${backend}: carimbo RFC 3161 gravado verifica sem rede`, async () => {
+  await test(`${backend}: a recorded RFC 3161 timestamp verifies without network`, async () => {
     const { verifyTimestamp } = await load({ backend });
     const head = createHash('sha256').update(fixture('data.txt')).digest('hex');
     const input = {
@@ -101,4 +101,4 @@ for (const backend of ['native', 'wasm'] as const) {
   });
 }
 
-if (failures) console.log(`# audit-proofs: ${failures} falha(s)`);
+if (failures) console.log(`# audit-proofs: ${failures} failure(s)`);

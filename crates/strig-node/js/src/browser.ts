@@ -1,4 +1,4 @@
-// Navegador e Deno: WebAssembly.
+// Browser and Deno: WebAssembly.
 import init, { initSync } from '../wasm/strig.js';
 import * as glue from '../wasm/strig.js';
 import { makeDsl, type DslBinding } from './dsl.js';

@@ -1,6 +1,6 @@
-// A linguagem de políticas sobre o módulo nativo ou o wasm. As funções do binding devolvem
-// `{ ok, value }` ou `{ ok: false, code, message, diagnostics }`; aqui o erro vira um `Error` com
-// `code` e `diagnostics`, igual nos dois alvos.
+// The policy language over the native module or wasm. The binding functions return
+// `{ ok, value }` or `{ ok: false, code, message, diagnostics }`; here the error becomes an `Error` with
+// `code` and `diagnostics`, the same in both targets.
 import type {
   DslDiagnostic,
   DslError,
@@ -21,7 +21,7 @@ type DslResult<T> = { ok: true; value: T } | { ok: false; code: DslError['code']
 
 type FileOption = { file?: string };
 
-/** As funções `dsl*` do binding, nativo ou wasm. */
+/** The binding's `dsl*` functions, native or wasm. */
 export interface DslBinding {
   dslCompile(text: string, options?: FileOption): DslResult<PolicyDocument>;
   dslPrint(policy: PolicyDocument, language: PolicyLanguage): DslResult<string>;
@@ -55,7 +55,7 @@ export function makeDsl(raw: DslBinding): PolicyLanguageApi & Partial<NativePoli
     diff: (before, after, options) => open(raw.dslDiff(before, after, options)),
     lint: (policy, options) => open(raw.dslLint(policy, options)),
   };
-  // Só o módulo nativo lê um diretório: o wasm não tem IO.
+  // Only the native module reads a directory: wasm has no IO.
   const loadProjectDir = raw.dslLoadProjectDir;
   if (typeof loadProjectDir === 'function') {
     dsl.loadProjectDir = (dir) => open(loadProjectDir.call(raw, dir));

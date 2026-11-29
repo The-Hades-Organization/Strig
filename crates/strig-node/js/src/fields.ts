@@ -1,4 +1,4 @@
-// Máscara de resposta por campo: `pickAllowed(objeto, allowedFields(...))`.
+// Per-field response mask: `pickAllowed(object, allowedFields(...))`.
 import type { FieldSet } from './index.js';
 
 const UNSAFE = new Set(['__proto__', 'constructor', 'prototype']);

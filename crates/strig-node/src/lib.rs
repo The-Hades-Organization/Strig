@@ -1,10 +1,10 @@
-//! Bindings JavaScript da Strig.
+//! JavaScript bindings for Strig.
 //!
-//! O núcleo ([`EngineHandle`], [`ContextData`]) recebe e devolve `serde_json::Value` e é o
-//! mesmo nos dois alvos. `napi` gera o módulo nativo para Node e Bun; `wasm` gera o
-//! WebAssembly para o navegador. O pacote npm em `js/` escolhe o alvo em tempo de execução.
+//! The core ([`EngineHandle`], [`ContextData`]) takes and returns `serde_json::Value` and is the
+//! same in both targets. `napi` produces the native module for Node and Bun; `wasm` produces the
+//! WebAssembly for the browser. The npm package in `js/` picks the target at run time.
 
-/// `json!` com os nomes dos campos em camelCase: toda resposta ao JavaScript passa por aqui.
+/// `json!` with camelCase field names: every response to JavaScript goes through here.
 macro_rules! out {
     ($($json:tt)+) => {
         $crate::camel_keys(::serde_json::json!($($json)+))
@@ -47,8 +47,8 @@ mod napi_binding;
 #[cfg(feature = "wasm")]
 mod wasm_binding;
 
-/// N-API entrega todo número JavaScript como float; os campos inteiros (instantes em ms, limites)
-/// só aceitam inteiro. Um float integral e seguro vira inteiro; o resto segue como veio e o serde recusa.
+/// N-API hands every JavaScript number over as a float; integer fields (instants in ms, limits)
+/// only accept integers. A whole, safe float becomes an integer; the rest stays as it came and serde refuses it.
 fn integral(value: Value) -> Value {
     match value {
         Value::Number(n) if !n.is_u64() && !n.is_i64() => match n.as_f64() {
@@ -71,7 +71,7 @@ pub(crate) fn parse<T: for<'de> Deserialize<'de>>(what: &str, value: Value) -> B
     serde_json::from_value(integral(value)).map_err(|e| BindingError::invalid_input(what, e))
 }
 
-/// Chaves que guardam dados de quem chama: o que está abaixo delas sai como entrou.
+/// Keys that hold the caller's data: what is below them comes out as it went in.
 const OPAQUE_KEYS: [&str; 5] = ["attrs", "meta", "env", "condition", "value"];
 
 fn camel_case(key: &str) -> String {
@@ -90,9 +90,9 @@ fn camel_case(key: &str) -> String {
     out
 }
 
-/// A API JavaScript é toda em camelCase; o JSON do núcleo usa snake_case em alguns campos
-/// (`grant_id`, `expires_at`). A conversão é só dos nomes dos campos: valores, rótulos (`kind`,
-/// `type`) e o conteúdo de `OPAQUE_KEYS` ficam como estão.
+/// The JavaScript API is all camelCase; the core JSON uses snake_case in some fields
+/// (`grant_id`, `expires_at`). The conversion only touches field names: values, labels (`kind`,
+/// `type`) and the content of `OPAQUE_KEYS` stay as they are.
 fn camel_keys(value: Value) -> Value {
     match value {
         Value::Array(items) => Value::Array(items.into_iter().map(camel_keys).collect()),
@@ -112,35 +112,35 @@ fn camel_keys(value: Value) -> Value {
 }
 
 fn to_value<T: serde::Serialize>(value: &T) -> Value {
-    // Os tipos da Strig só têm chaves de texto e números finitos: a serialização não falha.
-    camel_keys(serde_json::to_value(value).expect("tipos da Strig sempre serializam"))
+    // Strig types only have text keys and finite numbers: serialization does not fail.
+    camel_keys(serde_json::to_value(value).expect("Strig types always serialize"))
 }
 
 /// Largest integer a JavaScript number holds exactly.
 const MAX_SAFE_INT: f64 = 9_007_199_254_740_991.0;
 
-/// Milissegundos desde a época Unix, vindos de um número JavaScript: inteiro, finito e não negativo.
+/// Milliseconds since the Unix epoch, from a JavaScript number: integer, finite and non-negative.
 pub fn millis(what: &str, value: f64) -> BindingResult<u64> {
     if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > MAX_SAFE_INT {
         return Err(BindingError::invalid_argument(
             what,
-            "esperado um inteiro não negativo em milissegundos",
+            "expected a non-negative integer in milliseconds",
         ));
     }
-    // Inteiro, finito e dentro de 2^53: a conversão não perde valor.
+    // Integer, finite and within 2^53: the conversion loses no value.
     Ok(value as u64)
 }
 
 fn millis_value(what: &str, value: &Value) -> BindingResult<u64> {
     let number = value
         .as_f64()
-        .ok_or_else(|| BindingError::invalid_argument(what, "esperado um número"))?;
+        .ok_or_else(|| BindingError::invalid_argument(what, "expected a number"))?;
     millis(what, number)
 }
 
-/// O instante de um argumento `now`: `None` quando falta (`undefined` ou `null`), e um erro
-/// `INVALID_ARGUMENT` para qualquer valor que não seja um inteiro não negativo em milissegundos.
-/// Nunca coage: texto, booleano, lista e vazio não viram 0.
+/// The instant of a `now` argument: `None` when missing (`undefined` or `null`), and an error
+/// `INVALID_ARGUMENT` for any value that is not a non-negative integer in milliseconds.
+/// Never coerces: text, boolean, list and empty do not become 0.
 pub fn now_arg(value: Option<Value>) -> BindingResult<Option<u64>> {
     match value {
         None | Some(Value::Null) => Ok(None),
@@ -148,14 +148,14 @@ pub fn now_arg(value: Option<Value>) -> BindingResult<Option<u64>> {
     }
 }
 
-/// O relógio do sistema em milissegundos. Um relógio anterior a 1970 (ou fora do intervalo) é um
-/// erro: nunca vira `0`, que reabriria as janelas vencidas.
+/// The system clock in milliseconds. A clock before 1970 (or out of range) is an
+/// error: it never becomes `0`, which would reopen the expired windows.
 pub fn clock_ms(time: std::time::SystemTime) -> BindingResult<u64> {
     let elapsed = time
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| BindingError::invalid_argument("now", "o relógio do sistema está antes de 1970"))?;
+        .map_err(|_| BindingError::invalid_argument("now", "the system clock is before 1970"))?;
     let ms = u64::try_from(elapsed.as_millis())
-        .map_err(|_| BindingError::invalid_argument("now", "o relógio do sistema está fora do intervalo"))?;
+        .map_err(|_| BindingError::invalid_argument("now", "the system clock is out of range"))?;
     millis("now", ms as f64)
 }
 
@@ -163,9 +163,9 @@ fn count_value(what: &str, value: &Value) -> BindingResult<usize> {
     usize::try_from(millis_value(what, value)?).map_err(|e| BindingError::invalid_input(what, e))
 }
 
-/// Grants, tuplas, ambiente e instante de uma decisão, mantidos do lado Rust para não converter
-/// a cada chamada. Sem `now`, o motor falha fechado: um allow com janela é ignorado e um deny com
-/// janela vale.
+/// Grants, tuples, environment and instant of a decision, kept on the Rust side to avoid converting
+/// on every call. Without `now`, the engine fails closed: an allow with a window is ignored and a deny with
+/// a window holds.
 #[derive(Default)]
 pub struct ContextData {
     grants: Vec<Grant>,
@@ -186,7 +186,7 @@ impl ContextData {
             if init.is_null() {
                 return Ok(data);
             }
-            return Err(BindingError::invalid_input("context", "esperado um objeto"));
+            return Err(BindingError::invalid_input("context", "expected an object"));
         };
         if let Some(grants) = init.get("grants") {
             data.set_grants(grants.clone())?;
@@ -255,7 +255,7 @@ impl ContextData {
         Ok(())
     }
 
-    /// Instante das decisões e das consultas, em milissegundos UTC. `null` o remove.
+    /// Instant of decisions and queries, in UTC milliseconds. `null` removes it.
     pub fn set_now(&mut self, now: Value) -> BindingResult<()> {
         host::forbid_reentry()?;
         self.now = if now.is_null() {
@@ -274,8 +274,8 @@ impl ContextData {
         self.now
     }
 
-    /// Tetos das consultas reversas: `{ maxParties?, maxDecisions? }`. O que falta fica no padrão;
-    /// `null` volta tudo ao padrão.
+    /// Ceilings for reverse queries: `{ maxParties?, maxDecisions? }`. What is missing stays at the default;
+    /// `null` resets everything to the default.
     pub fn set_limits(&mut self, limits: Value) -> BindingResult<()> {
         host::forbid_reentry()?;
         if limits.is_null() {
@@ -283,7 +283,7 @@ impl ContextData {
             return Ok(());
         }
         let Value::Object(map) = limits else {
-            return Err(BindingError::invalid_input("limits", "esperado um objeto"));
+            return Err(BindingError::invalid_input("limits", "expected an object"));
         };
         if let Some(unknown) = map
             .keys()
@@ -291,7 +291,7 @@ impl ContextData {
         {
             return Err(BindingError::invalid_input(
                 "limits",
-                format!("campo desconhecido: {unknown}"),
+                format!("unknown field: {unknown}"),
             ));
         }
         let mut out = QueryLimits::default();
@@ -305,7 +305,7 @@ impl ContextData {
         Ok(())
     }
 
-    /// Troca os grants pelos de um `CapabilitySet` recebido do servidor.
+    /// Replaces the grants with those of a `CapabilitySet` received from the server.
     pub fn load_capabilities(&mut self, set: Value) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let set: CapabilitySet = parse("capabilities", set)?;
@@ -313,7 +313,7 @@ impl ContextData {
         Ok(to_value(&set.subject))
     }
 
-    /// O contexto de uma decisão no instante `now` da chamada; sem ele vale o do `Context`.
+    /// The context of a decision at the call's instant `now`; without it, the `Context`'s applies.
     pub(crate) fn context_at(&self, now: Option<u64>) -> Context<'_> {
         let mut ctx = Context::new(&self.grants).with_env(&self.env);
         if let Some(now) = now.or(self.now) {
@@ -391,14 +391,14 @@ struct AuditInput {
     level: AuditLevel,
     #[serde(default)]
     prev_hash: Option<String>,
-    /// Modo de falha desta chamada; vence o da permissão e o padrão do motor.
+    /// Failure mode of this call; it beats the permission's and the engine default.
     #[serde(default)]
     fail_mode: Option<FailMode>,
     #[serde(default)]
     redact: Option<Redaction>,
 }
 
-/// Os registros que o auditor aceitou numa chamada, com o destino de cada um.
+/// The records the auditor accepted in a call, with the outcome of each one.
 #[derive(Default)]
 struct Capture {
     items: std::sync::Mutex<Vec<(AuditRecord, AuditStatus)>>,
@@ -417,7 +417,7 @@ impl Capture {
     }
 }
 
-/// O pior destino entre os registros: `dropped` sobre `pending` sobre `written`; `None` sem registro.
+/// The worst outcome among the records: `dropped` over `pending` over `written`; `None` with no records.
 fn worst_status(items: &[(AuditRecord, AuditStatus)]) -> Option<AuditStatus> {
     let rank = |s: &AuditStatus| match s {
         AuditStatus::Written => 0,
@@ -428,7 +428,7 @@ fn worst_status(items: &[(AuditRecord, AuditStatus)]) -> Option<AuditStatus> {
     items.iter().map(|(_, s)| *s).max_by_key(rank)
 }
 
-/// Tetos de uma consulta de impacto: `{ maxParties?, maxDecisions? }`; o que falta fica no padrão.
+/// Ceilings of an impact query: `{ maxParties?, maxDecisions? }`; what is missing stays at the default.
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ImpactLimits {
@@ -436,7 +436,7 @@ struct ImpactLimits {
     max_decisions: Option<usize>,
 }
 
-/// O que o impacto de uma mudança se calcula sobre: de onde vêm sujeitos e recursos, o ambiente e os tetos.
+/// What the impact of a change is computed over: where subjects and resources come from, the environment and the ceilings.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImpactInput {
@@ -488,8 +488,8 @@ struct ApplyInput {
     impact: Option<ImpactInput>,
 }
 
-/// Entrada comum do fluxo de pedido pendente: o estado contra o qual se julga, as invariantes, a
-/// política de aprovação e a auditoria, como em `apply`.
+/// Common input of the pending-request flow: the state to judge against, the invariants, the
+/// approval policy and the audit, as in `apply`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FlowInput {
@@ -509,13 +509,13 @@ struct FlowInput {
     approval: Vec<ApprovalRule>,
     #[serde(default)]
     impact: Option<ImpactInput>,
-    /// Quem são os sujeitos agora, com os papéis que o host guarda hoje. Sem a lista, a aprovação de
-    /// mudança de papel é recusada (falha fechada).
+    /// Who the subjects are now, with the roles the host holds today. Without the list, approval of a
+    /// role change is refused (fails closed).
     #[serde(default)]
     current_subjects: Option<Vec<Subject>>,
 }
 
-/// Os sujeitos como o host os guarda agora: a fonte em memória da chamada.
+/// The subjects as the host holds them now: the in-memory source of the call.
 struct MemorySubjects(Vec<Subject>);
 
 impl MemorySubjects {
@@ -532,7 +532,7 @@ impl strig::SubjectSource for MemorySubjects {
     }
 }
 
-/// Acrescenta ao `extra` o delta de papel e o sujeito com o delta aplicado sobre os papéis atuais.
+/// Adds to `extra` the role delta and the subject with the delta applied over the current roles.
 fn role_delta_extra(extra: &mut Value, delta: Option<&strig::RoleDelta>, subjects: Option<&MemorySubjects>) {
     let Some(delta) = delta else { return };
     extra["roleDelta"] = to_value(delta);
@@ -558,7 +558,7 @@ struct ProposeInput {
 struct ResolveInput {
     request: PendingRequest,
     approver: Subject,
-    /// `approve` ou `reject`.
+    /// `approve` or `reject`.
     decision: String,
     #[serde(default)]
     reason: Option<String>,
@@ -569,21 +569,21 @@ struct ResolveInput {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ElevateInput {
-    /// `request`, `approve`, `reject`, `revoke` ou `close_review`.
+    /// `request`, `approve`, `reject`, `revoke` or `close_review`.
     op: String,
-    /// A política: o que se eleva e como.
+    /// The policy: what is elevated and how.
     #[serde(default)]
     elevation: Vec<ElevationRule>,
-    /// O pedido de elevação (`op: 'request'`).
+    /// The elevation request (`op: 'request'`).
     #[serde(default)]
     elevation_request: Option<ElevationRequest>,
-    /// O pedido guardado (as demais operações).
+    /// The stored request (the other operations).
     #[serde(default)]
     request: Option<PendingRequest>,
-    /// Quem aprova, recusa, revoga ou revisa.
+    /// Who approves, refuses, revokes or reviews.
     #[serde(default)]
     by: Option<Subject>,
-    /// O motivo de uma recusa ou de uma revogação, ou a nota do fechamento da revisão.
+    /// The reason for a refusal or a revocation, or the note closing the review.
     #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
@@ -595,21 +595,21 @@ struct ElevateInput {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RecertInput {
-    /// `open`, `decide`, `close`, `report` ou `list`.
+    /// `open`, `decide`, `close`, `report` or `list`.
     op: String,
-    /// A campanha a abrir (`op: 'open'`).
+    /// The campaign to open (`op: 'open'`).
     #[serde(default)]
     campaign_spec: Option<CampaignSpec>,
-    /// A campanha guardada (`decide`, `close`, `report`).
+    /// The stored campaign (`decide`, `close`, `report`).
     #[serde(default)]
     campaign: Option<Campaign>,
-    /// As campanhas guardadas (`list`).
+    /// The stored campaigns (`list`).
     #[serde(default)]
     campaigns: Vec<Campaign>,
-    /// Quem tem papéis a certificar (`op: 'open'`).
+    /// Who holds roles to certify (`op: 'open'`).
     #[serde(default)]
     subjects: Vec<Subject>,
-    /// Quem abre, decide ou fecha.
+    /// Who opens, decides or closes.
     #[serde(default)]
     by: Option<Subject>,
     #[serde(default)]
@@ -638,14 +638,14 @@ struct ExpireInput {
     flow: FlowInput,
 }
 
-/// O instante, a governança, a captura de auditoria, a política e as tuplas de um passo do fluxo.
+/// The instant, the governance, the audit capture, the policy and the tuples of a flow step.
 type FlowParts = (u64, Governance, Arc<Capture>, ApprovalPolicy, Option<InMemoryTuples>);
 
-/// O pedido como JSON da API: chaves em camelCase, e a mudança como entrou em `apply`
-/// (`{ add: grant }`, `{ assign_role: ... }`), para voltar inteira numa chamada seguinte.
+/// The request as API JSON: camelCase keys, and the change as it went into `apply`
+/// (`{ add: grant }`, `{ assign_role: ... }`), to come back whole in a following call.
 fn request_json(request: &PendingRequest) -> Value {
     let mut out = to_value(request);
-    let mut mutation = serde_json::to_value(&request.mutation).expect("tipos da Strig sempre serializam");
+    let mut mutation = serde_json::to_value(&request.mutation).expect("Strig types always serialize");
     if let Value::Object(variant) = &mut mutation {
         for inner in variant.values_mut() {
             *inner = camel_keys(inner.take());
@@ -655,8 +655,8 @@ fn request_json(request: &PendingRequest) -> Value {
     out
 }
 
-/// O resultado de um passo do fluxo: `ok`, o que o passo trouxe e os registros de auditoria na
-/// ordem em que foram aceitos.
+/// The result of a flow step: `ok`, what the step brought and the audit records in the
+/// order they were accepted.
 fn flow_reply(capture: &Capture, ok: bool, extra: Value) -> Value {
     let items = capture.take();
     let audits: Vec<Value> = items.iter().map(|(r, _)| to_value(r)).collect();
@@ -683,10 +683,7 @@ fn recert_refused(capture: &Capture, error: RecertError) -> BindingResult<Value>
         RecertError::Stale(_) => flow_reply(capture, false, serde_json::json!({"code": "STALE"})),
         RecertError::Store(message) => return Err(BindingError::invalid_input("recert", message)),
         _ => {
-            return Err(BindingError::invalid_input(
-                "recert",
-                "erro de recertificação desconhecido",
-            ));
+            return Err(BindingError::invalid_input("recert", "unknown recertification error"));
         }
     })
 }
@@ -751,10 +748,10 @@ struct ApplyTemplateInput {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ListOptions {
-    /// Passos do caminho, do `kind` listado ao mais amplo (`["document", "project", "org"]`).
+    /// Steps of the path, from the listed `kind` to the broadest (`["document", "project", "org"]`).
     #[serde(default)]
     layout: Vec<String>,
-    /// Recursos a avaliar contra o filtro, para devolver os ids permitidos.
+    /// Resources to evaluate against the filter, to return the allowed ids.
     #[serde(default)]
     resources: Option<Vec<Resource>>,
     /// Relation tuples that hold for this listing only.
@@ -783,7 +780,7 @@ pub struct EngineHandle {
     host: HostCallbacks,
 }
 
-/// Como uma mudança é aplicada: com as invariantes, a auditoria e o instante.
+/// How a change is applied: with the invariants, the audit and the instant.
 struct Governed<'a> {
     invariants: &'a [InvariantSpec],
     host: &'a HostCallbacks,
@@ -817,7 +814,7 @@ impl Governed<'_> {
         Ok(governance.audited(Arc::new(auditor)))
     }
 
-    /// O modo de falha da chamada, quando a entrada o traz.
+    /// The failure mode of the call, when the input carries it.
     fn call_mode(&self) -> Option<FailMode> {
         self.audit.and_then(|a| a.fail_mode)
     }
@@ -905,7 +902,7 @@ impl EngineHandle {
             .collect())
     }
 
-    /// A decisão com o rastro completo (`strig::Explanation`).
+    /// The decision with the full trace (`strig::Explanation`).
     pub fn explain(&self, ctx: &ContextData, request: Value, now: Option<u64>) -> BindingResult<Value> {
         let input: RequestInput = parse("request", request)?;
         self.explain_input(ctx, &input, now)
@@ -972,7 +969,7 @@ impl EngineHandle {
             return Ok(out);
         };
         let Value::Object(map) = options else {
-            return Err(BindingError::invalid_input("options", "esperado um objeto"));
+            return Err(BindingError::invalid_input("options", "expected an object"));
         };
         if let Some(unknown) = map
             .keys()
@@ -980,7 +977,7 @@ impl EngineHandle {
         {
             return Err(BindingError::invalid_input(
                 "options",
-                format!("campo desconhecido: {unknown}"),
+                format!("unknown field: {unknown}"),
             ));
         }
         if let Some(decisions) = map.get("maxDecisions") {
@@ -1050,11 +1047,11 @@ impl EngineHandle {
         to_value(&self.engine.catalog().export())
     }
 
-    /// O alcance de `subject` com `permission` sobre os recursos de `kind`, sem enumerar a
-    /// tabela: `{ kind, permission, exact, shape, expr, residual, warnings, ids }`. `expr` é a
-    /// forma estrutural sobre `options.layout`; `ids` só vem com `options.resources`, e já traz
-    /// os recursos que só o motor decide, resolvidos por `check`. O que só o recurso decide fica em
-    /// `residual` e nunca conta como permissão.
+    /// The reach of `subject` with `permission` over resources of `kind`, without enumerating the
+    /// table: `{ kind, permission, exact, shape, expr, residual, warnings, ids }`. `expr` is the
+    /// structural shape over `options.layout`; `ids` only comes with `options.resources`, and already carries
+    /// the resources that only the engine decides, resolved by `check`. What only the resource decides stays in
+    /// `residual` and never counts as permission.
     pub fn list(
         &self,
         ctx: &ContextData,
@@ -1094,7 +1091,7 @@ impl EngineHandle {
         }))
     }
 
-    /// Partes nomeadas por um grant allow da permissão, em qualquer lugar.
+    /// Parties named by an allow grant of the permission, anywhere.
     pub fn who_can(
         &self,
         ctx: &ContextData,
@@ -1110,10 +1107,10 @@ impl EngineHandle {
         Ok(Value::Array(parties.iter().map(subject_ref_json).collect()))
     }
 
-    /// Quem tem a permissão sobre o recurso, com o caminho de cada parte.
+    /// Who has the permission on the resource, with the path of each party.
     ///
     /// # Errors
-    /// `QUERY_LIMIT_EXCEEDED` e `RELATION_DEPTH_EXCEEDED`.
+    /// `QUERY_LIMIT_EXCEEDED` and `RELATION_DEPTH_EXCEEDED`.
     pub fn who_can_on(
         &self,
         ctx: &ContextData,
@@ -1142,10 +1139,10 @@ impl EngineHandle {
         Ok(out!({"permission": who.permission, "resource": who.resource, "entries": entries, "except": except}))
     }
 
-    /// O que cada parte pode fazer no recurso.
+    /// What each party can do on the resource.
     ///
     /// # Errors
-    /// `QUERY_LIMIT_EXCEEDED` e `RELATION_DEPTH_EXCEEDED`.
+    /// `QUERY_LIMIT_EXCEEDED` and `RELATION_DEPTH_EXCEEDED`.
     pub fn access_of(
         &self,
         ctx: &ContextData,
@@ -1168,9 +1165,9 @@ impl EngineHandle {
         ))
     }
 
-    /// A decisão para um sujeito nomeado por referência, com o caminho que decidiu. `subjects`
-    /// são os sujeitos que o resolvedor conhece (`user` e `object` por id); uma referência fora
-    /// dele falha com `UNKNOWN_SUBJECT`, nunca responde como um sujeito inventado.
+    /// The decision for a subject named by reference, with the path that decided. `subjects`
+    /// are the subjects the resolver knows (`user` and `object` by id); a reference outside
+    /// them fails with `UNKNOWN_SUBJECT`, and never answers as an invented subject.
     #[allow(clippy::too_many_arguments)] // mirrors the positional JS signature
     pub fn check_for(
         &self,
@@ -1207,11 +1204,11 @@ impl EngineHandle {
         }))
     }
 
-    /// Aplica uma mudança de grant ou de papel pelos invariantes, no instante `input.now` (ou em
-    /// `clock`, o relógio do alvo, que só falha se a entrada não traz `now`). Devolve `{ ok, grants?, subject?, violations?, audit? }`;
-    /// `subject` é o sujeito com o papel aplicado, numa mudança de papel aceita, e `audit` é o
-    /// registro a gravar quando a entrada pede auditoria. As janelas de validade do ator contam
-    /// nesse instante.
+    /// Applies a grant or role change through the invariants, at instant `input.now` (or at
+    /// `clock`, the target's clock, which only fails if the input carries no `now`). Returns `{ ok, grants?, subject?, violations?, audit? }`;
+    /// `subject` is the subject with the role applied, on an accepted role change, and `audit` is the
+    /// record to write when the input asks for audit. The actor's validity windows count
+    /// at that instant.
     pub fn apply(&self, input: Value, clock: BindingResult<u64>) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let mut input = input;
@@ -1279,10 +1276,10 @@ impl EngineHandle {
         })
     }
 
-    /// O impacto de uma mudança sobre o acesso, sem aplicá-la nem gravar auditoria: quem ganha, quem
-    /// perde e o que não se decide. A entrada é a do `apply` e `impact` diz de onde vêm sujeitos e
-    /// recursos (padrão: derivados das consultas reversas). Devolve `{ ok: true, impact }` ou
-    /// `{ ok: false, violations }` quando as invariantes recusam a mudança.
+    /// The impact of a change on access, without applying it or writing audit: who gains, who
+    /// loses and what is undecided. The input is that of `apply` and `impact` says where subjects and
+    /// resources come from (default: derived from the reverse queries). Returns `{ ok: true, impact }` or
+    /// `{ ok: false, violations }` when the invariants refuse the change.
     pub fn impact(&self, input: Value, clock: BindingResult<u64>) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let mut input = input;
@@ -1319,18 +1316,18 @@ impl EngineHandle {
         )
     }
 
-    /// Materializa um template em grants comuns, sem vínculo com ele: o resultado é só uma cópia
-    /// (`{ template, templateVersion, mutations, meta }`) e mudar o template depois não muda o que
-    /// já foi aplicado.
+    /// Materializes a template into plain grants, with no link to it: the result is only a copy
+    /// (`{ template, templateVersion, mutations, meta }`) and changing the template later does not change what
+    /// was already applied.
     pub fn materialize(&self, input: Value) -> BindingResult<Value> {
         let input: TemplateInput = parse("template", input)?;
         let materialized = input.template.materialize(input.subject, input.scope, &input.id_prefix);
         Ok(to_value(&materialized))
     }
 
-    /// Materializa o template e aplica o lote pela governança, na ordem das dependências
-    /// (`depends_on`). O lote inteiro é simulado antes de gravar qualquer registro de auditoria:
-    /// numa recusa, `ok` é `false`, só a recusa vai à trilha e nada deve ser gravado. Devolve
+    /// Materializes the template and applies the batch through governance, in dependency order
+    /// (`depends_on`). The whole batch is simulated before any audit record is written:
+    /// on a refusal, `ok` is `false`, only the refusal goes to the trail and nothing should be written. Returns
     /// `{ ok, grants?, violations?, audits }`.
     pub fn apply_template(&self, input: Value, clock: BindingResult<u64>) -> BindingResult<Value> {
         host::forbid_reentry()?;
@@ -1379,7 +1376,7 @@ impl EngineHandle {
             out
         };
 
-        // Simulação sem auditoria: a trilha nunca diz `applied` de um lote que será descartado.
+        // Simulation without audit: the trail never says `applied` for a batch that will be discarded.
         let silent = governed.governance(None)?;
         let mut grants = input.current.clone();
         for mutation in &ordered {
@@ -1393,7 +1390,7 @@ impl EngineHandle {
             ) {
                 Ok(next) => grants = next,
                 Err(violations) => {
-                    // Registra só a recusa, no estado em que o lote chegou nela.
+                    // Records only the refusal, in the state the batch reached it in.
                     let refused = audited_at(now).apply_with(
                         &self.engine,
                         &input.actor,
@@ -1424,8 +1421,8 @@ impl EngineHandle {
         Ok(reply(true, out!({"grants": grants})))
     }
 
-    /// Prepara um passo do fluxo de pedido pendente: o instante, a governança com a auditoria
-    /// capturada e a política.
+    /// Prepares a step of the pending-request flow: the instant, the governance with the captured
+    /// audit and the policy.
     fn flow_parts(
         &self,
         flow: &mut FlowInput,
@@ -1452,10 +1449,10 @@ impl EngineHandle {
         Ok((now, governance, capture, policy, tuples))
     }
 
-    /// Propõe uma mudança. Sem regra de aprovação para o tipo dela, aplica na hora (`applied: true`,
-    /// `grants`); com regra, devolve o pedido (`applied: false`, `request`) para o chamador guardar.
-    /// Recusa: `{ ok: false, code: 'REFUSED', violations }`. `ok` é `true` quando a mudança foi aplicada ou
-    /// ficou pendente.
+    /// Proposes a change. Without an approval rule for its kind, it applies at once (`applied: true`,
+    /// `grants`); with a rule, it returns the request (`applied: false`, `request`) for the caller to store.
+    /// Refusal: `{ ok: false, code: 'REFUSED', violations }`. `ok` is `true` when the change was applied or
+    /// was left pending.
     pub fn propose(&self, input: Value, clock: BindingResult<u64>) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let mut input = input;
@@ -1501,10 +1498,10 @@ impl EngineHandle {
         )
     }
 
-    /// Aprova (`decision: 'approve'`) ou recusa (`'reject'`, com `reason`) o `request`. Na aprovação a
-    /// mudança roda de novo pelas invariantes sobre `current` e só então se aplica: `{ ok: true,
-    /// grants, subject?, request }`. Recusas do fluxo: `{ ok: false, code, ... }` com `code` em
-    /// `REFUSED` (`violations`; o pedido segue pendente), `EXPIRED` (`request` já expirado) e
+    /// Approves (`decision: 'approve'`) or refuses (`'reject'`, with `reason`) the `request`. On approval the
+    /// change runs again through the invariants over `current` and only then is applied: `{ ok: true,
+    /// grants, subject?, request }`. Flow refusals: `{ ok: false, code, ... }` with `code` in
+    /// `REFUSED` (`violations`; the request stays pending), `EXPIRED` (`request` already expired) and
     /// `NOT_PENDING`.
     pub fn resolve(&self, input: Value, clock: BindingResult<u64>) -> BindingResult<Value> {
         host::forbid_reentry()?;
@@ -1552,18 +1549,18 @@ impl EngineHandle {
             other => {
                 return Err(BindingError::invalid_argument(
                     "decision",
-                    format!("esperado approve ou reject, veio {other}"),
+                    format!("expected approve or reject, got {other}"),
                 ));
             }
         })
     }
 
-    /// A elevação temporária e o break-glass. `op: 'request'` pede (`elevationRequest`, `expiresAt?`):
-    /// `{ ok: true, applied: false, request }` fica à espera de um aprovador e
-    /// `{ ok: true, applied: true, grants, request }` é um break-glass já em vigor. `approve`, `reject`,
-    /// `revoke` e `close_review` agem sobre o `request` guardado, como `by`: `approve` devolve
-    /// `{ grants, request }` como `resolve`, `revoke` devolve `{ grants, request }` e `reject` e
-    /// `close_review` devolvem `{ request }`. Recusas como as de `resolve`; nada se grava aqui.
+    /// Temporary elevation and break-glass. `op: 'request'` asks (`elevationRequest`, `expiresAt?`):
+    /// `{ ok: true, applied: false, request }` waits for an approver and
+    /// `{ ok: true, applied: true, grants, request }` is a break-glass already in force. `approve`, `reject`,
+    /// `revoke` and `close_review` act on the stored `request`, as `by`: `approve` returns
+    /// `{ grants, request }` like `resolve`, `revoke` returns `{ grants, request }` and `reject` and
+    /// `close_review` return `{ request }`. Refusals like those of `resolve`; nothing is written here.
     pub fn elevate(&self, input: Value, clock: BindingResult<u64>) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let mut input = input;
@@ -1605,7 +1602,7 @@ impl EngineHandle {
             "request" => {
                 let request = input
                     .elevation_request
-                    .ok_or_else(|| BindingError::invalid_argument("elevationRequest", "falta o pedido"))?;
+                    .ok_or_else(|| BindingError::invalid_argument("elevationRequest", "missing request"))?;
                 let expires_at = match &input.expires_at {
                     Some(v) if !v.is_null() => Some(millis_value("expiresAt", v)?),
                     _ => None,
@@ -1622,10 +1619,7 @@ impl EngineHandle {
                         flow_reply(&capture, true, extra)
                     }
                     Ok(_) => {
-                        return Err(BindingError::invalid_input(
-                            "elevate",
-                            "resultado de elevação desconhecido",
-                        ));
+                        return Err(BindingError::invalid_input("elevate", "unknown elevation result"));
                     }
                     Err(error) => refused_reply(&capture, error, None)?,
                 }
@@ -1673,18 +1667,18 @@ impl EngineHandle {
             other => {
                 return Err(BindingError::invalid_argument(
                     "op",
-                    format!("esperado request, approve, reject, revoke ou close_review, veio {other}"),
+                    format!("expected request, approve, reject, revoke or close_review, got {other}"),
                 ));
             }
         })
     }
 
-    /// A recertificação de acesso. `op: 'open'` abre a campanha (`campaignSpec`, `subjects?`, `by`) e devolve
-    /// `{ ok: true, campaign }`; `decide` (`campaign`, `item`, `decision`, `by`, `reason?`) devolve
-    /// `{ grants, revokedRole, campaign, item }`; `close` (`campaign`, `by`) devolve
-    /// `{ grants, revokedRoles, campaign, report }`; `report` (`campaign`) devolve `{ report }` e `list`
-    /// (`campaigns`) devolve `{ campaigns }` só com as abertas. Recusas como as de `resolve`
-    /// (`REFUSED`, `UNKNOWN`, `CLOSED`, `STALE`); nada se grava aqui, quem chama persiste.
+    /// Access recertification. `op: 'open'` opens the campaign (`campaignSpec`, `subjects?`, `by`) and returns
+    /// `{ ok: true, campaign }`; `decide` (`campaign`, `item`, `decision`, `by`, `reason?`) returns
+    /// `{ grants, revokedRole, campaign, item }`; `close` (`campaign`, `by`) returns
+    /// `{ grants, revokedRoles, campaign, report }`; `report` (`campaign`) returns `{ report }` and `list`
+    /// (`campaigns`) returns `{ campaigns }` only with the open ones. Refusals like those of `resolve`
+    /// (`REFUSED`, `UNKNOWN`, `CLOSED`, `STALE`); nothing is written here, the caller persists.
     pub fn recertify(&self, input: Value, clock: BindingResult<u64>) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let mut input = input;
@@ -1740,7 +1734,7 @@ impl EngineHandle {
                 let decision = input
                     .decision
                     .take()
-                    .ok_or_else(|| BindingError::invalid_argument("decision", "falta a decisão"))?;
+                    .ok_or_else(|| BindingError::invalid_argument("decision", "missing decision"))?;
                 match flow.decide(
                     &review,
                     &who(input.by.as_ref())?,
@@ -1789,14 +1783,14 @@ impl EngineHandle {
             other => {
                 return Err(BindingError::invalid_argument(
                     "op",
-                    format!("esperado open, decide, close, report ou list, veio {other}"),
+                    format!("expected open, decide, close, report or list, got {other}"),
                 ));
             }
         })
     }
 
-    /// O impacto do `request` pendente como foi proposto e como seria agora sobre `current`, para o
-    /// aprovador ver antes de decidir: `{ ok: true, proposed, current, changed }`. Nada se grava.
+    /// The impact of the pending `request` as proposed and as it would be now over `current`, for the
+    /// approver to see before deciding: `{ ok: true, proposed, current, changed }`. Nothing is written.
     pub fn review_impact(&self, input: Value, clock: BindingResult<u64>) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let mut input = input;
@@ -1827,8 +1821,8 @@ impl EngineHandle {
         })
     }
 
-    /// Fecha os pedidos pendentes cujo prazo chegou em `now` e devolve `{ ok, expired, audits }`, com os
-    /// pedidos já expirados para o chamador gravar.
+    /// Closes the pending requests whose deadline arrived at `now` and returns `{ ok, expired, audits }`, with the
+    /// expired requests for the caller to store.
     pub fn expire(&self, input: Value, clock: BindingResult<u64>) -> BindingResult<Value> {
         host::forbid_reentry()?;
         let mut input = input;
@@ -1871,15 +1865,15 @@ impl EngineHandle {
         }
     }
 
-    /// Tenta gravar agora os registros que esperam na fila (`failMode: 'open'`) e devolve os
-    /// contadores: `{ pending, writtenLate, dropped, failures, nextRetryAt }`. `now` é o instante do
-    /// relógio do alvo, ou o dado.
+    /// Tries to write now the records waiting in the queue (`failMode: 'open'`) and returns the
+    /// counters: `{ pending, writtenLate, dropped, failures, nextRetryAt }`. `now` is the instant of the
+    /// target's clock, or the given one.
     pub fn flush_audit(&self, clock: BindingResult<u64>) -> BindingResult<Value> {
         host::forbid_reentry()?;
         Ok(camel_keys(self.host.flush_audit(clock?)))
     }
 
-    /// Os contadores da fila de retentativa, sem tentar gravar.
+    /// The counters of the retry queue, without trying to write.
     pub fn audit_stats(&self) -> Value {
         camel_keys(self.host.audit_stats())
     }
@@ -1897,17 +1891,17 @@ fn seed(store: &MemoryPendingStore, requests: &[PendingRequest]) -> BindingResul
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChainAnchors {
-    /// O hash que o primeiro registro continua; sem ele, a lista começa a cadeia.
+    /// The hash the first record continues from; without it, the list starts the chain.
     #[serde(default)]
     start: Option<String>,
-    /// A cabeça publicada, que o último registro tem de ter.
+    /// The published head, which the last record must have.
     #[serde(default)]
     head: Option<String>,
 }
 
-/// Verifica uma sequência de registros `forensic` na ordem em que foram gravados, contra as
-/// âncoras conhecidas de fora. Devolve `{ ok: true, head }` ou `{ ok: false, code, index?, message }`
-/// com `code` em `TAMPERED`, `BROKEN`, `UNCHAINED`, `ANCHOR_MISMATCH` e `HEAD_MISMATCH`.
+/// Verifies a sequence of `forensic` records in the order they were written, against the
+/// anchors known from outside. Returns `{ ok: true, head }` or `{ ok: false, code, index?, message }`
+/// with `code` in `TAMPERED`, `BROKEN`, `UNCHAINED`, `ANCHOR_MISMATCH` and `HEAD_MISMATCH`.
 pub fn verify_audit_chain(records: Value, anchors: Option<Value>) -> BindingResult<Value> {
     let records: Vec<AuditRecord> = parse("records", records)?;
     let anchors: ChainAnchors = match anchors {
@@ -1932,15 +1926,15 @@ pub fn verify_audit_chain(records: Value, anchors: Option<Value>) -> BindingResu
     )
 }
 
-/// Bytes estimados para `records` registros de auditoria no nível dado. `records` é um número
-/// finito (um fracionário arredonda para baixo e um negativo conta 0); outro tipo é `INVALID_ARGUMENT`.
+/// Estimated bytes for `records` audit records at the given level. `records` is a
+/// finite number (a fraction rounds down and a negative counts 0); another type is `INVALID_ARGUMENT`.
 pub fn audit_estimate(level: Value, records: Value) -> BindingResult<f64> {
     let level: AuditLevel = parse("level", level)?;
     let records = records
         .as_f64()
-        .ok_or_else(|| BindingError::invalid_argument("records", "esperado um número"))?;
+        .ok_or_else(|| BindingError::invalid_argument("records", "expected a number"))?;
     let records = millis("records", records.max(0.0).floor())?;
-    // O estimado passa de 2^53 só com registros absurdos: a perda de precisão é só de arredondamento.
+    // The estimate passes 2^53 only with absurd record counts: the precision loss is only rounding.
     Ok(level.estimate_bytes(records) as f64)
 }
 
@@ -2043,7 +2037,7 @@ mod tests {
                 .err()
                 .unwrap();
         assert_eq!(err.code, "INVALID_SPEC");
-        assert!(err.message.contains("chave inválida"));
+        assert!(err.message.contains("invalid key"));
         assert!(audit_estimate(json!("minimal"), json!(1e6)).unwrap() > 1e8);
     }
     const T0: u64 = 1_700_000_000_000;
@@ -2133,12 +2127,12 @@ mod tests {
         ctx.set_now(json!(T0)).unwrap();
         assert!(
             !engine.check(&ctx, view(&ana(), "p1"), None).unwrap(),
-            "grant futuro não vale"
+            "future grant is not valid yet"
         );
         ctx.set_now(json!(T0 + 10)).unwrap();
         assert!(
             engine.check(&ctx, view(&ana(), "p1"), None).unwrap(),
-            "vale no início da janela"
+            "valid at the start of the window"
         );
 
         let expiring = json!([allow("old", ana_matcher(), "project.view", json!({"validUntil": T0}))]);
@@ -2148,7 +2142,7 @@ mod tests {
         ctx.set_now(json!(T0)).unwrap();
         assert!(
             !engine.check(&ctx, view(&ana(), "p1"), None).unwrap(),
-            "validUntil é exclusivo"
+            "validUntil is exclusive"
         );
     }
 
@@ -2180,13 +2174,13 @@ mod tests {
         };
         let before = engine.apply(input(json!(T0 - 1)), Ok(T0 + 5_000)).unwrap();
         assert_eq!(before["ok"], true, "o grant do ator ainda vale");
-        assert_eq!(before["audit"]["at"], T0 - 1, "a auditoria usa o instante da entrada");
+        assert_eq!(before["audit"]["at"], T0 - 1, "the audit uses the instant of the input");
         let after = engine.apply(input(json!(T0)), Ok(T0 + 5_000)).unwrap();
-        assert_eq!(after["ok"], false, "o grant do ator venceu: não pode repassar");
+        assert_eq!(after["ok"], false, "the actor's grant expired: cannot pass it on");
         assert_eq!(after["violations"][0]["invariant"], "no_escalation");
 
         let fallback = engine.apply(input(Value::Null), Ok(T0 - 1)).unwrap();
-        assert_eq!(fallback["ok"], true, "sem now vale o relógio do alvo");
+        assert_eq!(fallback["ok"], true, "without now the target's clock applies");
         assert_eq!(fallback["audit"]["at"], T0 - 1);
 
         for bad in [json!(-1), json!("x"), json!(1.5), json!(true), json!([])] {
@@ -2282,7 +2276,7 @@ mod tests {
         assert_eq!(
             refused["audits"].as_array().unwrap().len(),
             1,
-            "só a recusa vai à trilha"
+            "only the refusal goes to the trail"
         );
 
         apply["now"] = json!("x");
@@ -2324,7 +2318,7 @@ mod tests {
         assert_eq!(out["ok"], false);
         assert!(
             out["violations"][0].get("suggestion").is_none(),
-            "sem reserva não há sugestão"
+            "without a reserve there is no suggestion"
         );
     }
 
@@ -2477,7 +2471,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             denied.code, "EXCLUSIVE_DENIED",
-            "sem a permissão de preempção não toma a posse"
+            "without the preemption permission it does not take the lease"
         );
 
         let err = exclusive
@@ -2589,9 +2583,9 @@ mod tests {
             )
             .unwrap();
         let renewed = exclusive.renew(&engine, &ctx, who.clone(), slot.clone(), 10_000, T0 + 100);
-        assert!(renewed.is_ok(), "ainda vale dentro da janela");
+        assert!(renewed.is_ok(), "still holds inside the window");
         let err = exclusive.renew(&engine, &ctx, who, slot, 10_000, T0 + 500).unwrap_err();
-        assert_eq!(err.code, "EXCLUSIVE_DENIED", "o grant venceu: não renova");
+        assert_eq!(err.code, "EXCLUSIVE_DENIED", "the grant expired: no renewal");
     }
 
     fn host_fn(f: impl Fn(Value) -> Result<Value, String> + Send + Sync + 'static) -> Arc<dyn HostFn> {

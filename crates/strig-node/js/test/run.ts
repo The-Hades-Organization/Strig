@@ -1,6 +1,6 @@
-// Roda em Node (`node dist-test/run.js`) e em Bun (`bun dist-test/run.js`).
-// Variáveis opcionais: STRIG_RUST_SERVER (url do example `server` do strig-axum),
-// STRIG_REDIS_URL (Redis; usado com o RedisClient do Bun), STRIG_PG_URL (Postgres; usa o pacote `pg`).
+// Runs in Node (`node dist-test/run.js`) and in Bun (`bun dist-test/run.js`).
+// Optional variables: STRIG_RUST_SERVER (url of the strig-axum `server` example),
+// STRIG_REDIS_URL (Redis; used with Bun's RedisClient), STRIG_PG_URL (Postgres; uses the `pg` package).
 import assert from 'node:assert/strict';
 import { PermissionClient } from '../dist/client.js';
 import type { Grant, Subject } from '../dist/index.js';
@@ -75,7 +75,7 @@ async function until(check: () => unknown, ms = 3000): Promise<void> {
     if (check()) return;
     await sleep(20);
   }
-  throw new Error('condição não atingida a tempo');
+  throw new Error('condition not reached in time');
 }
 
 const SPEC = {
@@ -98,7 +98,7 @@ const admin: Subject = { kind: 'user', id: 'ana', roles: [{ role: 'admin' }] };
 console.log(`# ${runtime}`);
 
 for (const backend of ['native', 'wasm'] as const) {
-  await test(`${backend}: decisão, capacidades, governança e auditoria`, async () => {
+  await test(`${backend}: decision, capabilities, governance and audit`, async () => {
     const { Engine, Context, auditEstimate, backend: got } = await load({ backend });
     assert.equal(got, backend);
     const engine = new Engine(SPEC);
@@ -115,8 +115,8 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(explained.decision.effect, 'allow');
     assert.equal(explained.grants[0]?.verdict.kind, 'candidate');
     assert.deepEqual(explained.roles, ['admin', 'member']);
-    assert.throws(() => engine.validateGrant({ ...memberGrant, permission: 'nope' }), /desconhecida/);
-    assert.throws(() => new Engine({ catalog: { targetKinds: [], permissions: [{ key: 'Bad', targets: [] }] } }), /inválid/);
+    assert.throws(() => engine.validateGrant({ ...memberGrant, permission: 'nope' }), /unknown permission/);
+    assert.throws(() => new Engine({ catalog: { targetKinds: [], permissions: [{ key: 'Bad', targets: [] }] } }), /invalid/);
 
     const out = engine.apply({
       actor: admin,
@@ -126,11 +126,11 @@ for (const backend of ['native', 'wasm'] as const) {
       audit: { level: 'forensic' },
       meta: { ip: '203.0.113.1' },
     });
-    assert.equal(out.ok, false, 'admin herda member: autogestão');
+    assert.equal(out.ok, false, 'admin inherits member: self-management');
     const outAudit = out.audit as { outcome: string; hash: string; at: number; action?: string };
     assert.equal(outAudit.outcome, 'rejected');
     assert.equal(outAudit.hash.length, 64);
-    assert.ok(outAudit.at > 1.7e12, 'relógio do runtime');
+    assert.ok(outAudit.at > 1.7e12, 'runtime clock');
 
     const ok = engine.apply({ actor: { kind: 'user', id: 'root' }, current: [], mutation: { add: memberGrant }, audit: { level: 'minimal' } });
     assert.equal(ok.ok, true);
@@ -164,7 +164,7 @@ const engine = new strig.Engine(SPEC);
 const grants: Grant[] = [];
 const provider = engineProvider({ engine, Context: strig.Context, loadGrants: () => grants });
 
-await test('sessão JS: capacidades, mudança, watch e resync', async () => {
+await test('JS session: capabilities, change, watch and resync', async () => {
   const hub = new Hub();
   const messages: any[] = [];
   const session = openSession({ hub, subject: { kind: 'user', id: 'bob' }, scopes: [p1], provider, heartbeatMs: 0, send: (m) => messages.push(m) });
@@ -183,7 +183,7 @@ await test('sessão JS: capacidades, mudança, watch e resync', async () => {
   session.close();
 });
 
-await test('hubs JS trocam mudanças pelo transporte, sem eco', async () => {
+await test('JS hubs exchange changes over the transport, without echo', async () => {
   const transport = memoryTransport();
   const a = new Hub({ origin: 'a', transport });
   const b = new Hub({ origin: 'b', transport });
@@ -244,10 +244,10 @@ async function exerciseClient({ url, transport, mutate, label }: { url: string; 
   await mutate();
   await until(() => client.can('project.edit', doc), 4000);
   client.close();
-  assert.equal(before, false, `${label}: sem permissão antes`);
+  assert.equal(before, false, `${label}: no permission before`);
 }
 
-await test('cliente SSE contra servidor JS', async () => {
+await test('SSE client against a JS server', async () => {
   grants.length = 0;
   const hub = new Hub();
   const server = await serveJs(hub);
@@ -285,7 +285,7 @@ async function serveRevisions(hub: Hub, state: { rev: number }) {
   return { url: `http://127.0.0.1:${port}/events`, stop: () => (server.closeAllConnections(), server.close()) };
 }
 
-await test('leitura da própria escrita: cliente atrás nega e decide quando a revisão chega', async () => {
+await test('read-your-own-write: a client behind denies and decides when the revision arrives', async () => {
   grants.length = 0;
   grants.push({ ...memberGrant, id: 'bob-edit', subject: { kind: 'user', id: 'bob' }, permission: 'project.edit' });
   const hub = new Hub();
@@ -297,7 +297,7 @@ await test('leitura da própria escrita: cliente atrás nega e decide quando a r
     client.on('error', (e) => errors.push(e.message));
     client.connect();
     await until(() => errors.includes('revision_not_reached'));
-    assert.equal(client.can('project.edit', doc), false, 'atrás: sem decisão, nega');
+    assert.equal(client.can('project.edit', doc), false, 'behind: no decision, denies');
     assert.equal(client.behind(), true);
     state.rev = 2;
     await hub.publish(change('grants', { kind: 'project', id: 'p1' }));
@@ -310,7 +310,7 @@ await test('leitura da própria escrita: cliente atrás nega e decide quando a r
   }
 });
 
-await test('leitura da própria escrita: requireRevision em cliente já conectado e escopo de outro dado', async () => {
+await test('read-your-own-write: requireRevision on an already connected client and another data scope', async () => {
   grants.length = 0;
   grants.push({ ...memberGrant, id: 'bob-edit', subject: { kind: 'user', id: 'bob' }, permission: 'project.edit' });
   const hub = new Hub();
@@ -323,17 +323,17 @@ await test('leitura da própria escrita: requireRevision em cliente já conectad
     client.connect();
     await until(() => client.can('project.edit', doc));
     client.requireRevision('tenant@3');
-    assert.equal(client.can('project.edit', doc), false, 'exigiu a revisão: nega até alcançá-la');
+    assert.equal(client.can('project.edit', doc), false, 'required the revision: denies until it is reached');
     assert.equal(client.minRevision, 'tenant@3');
     client.requireRevision('tenant@2');
-    assert.equal(client.minRevision, 'tenant@3', 'a exigência nunca recua');
+    assert.equal(client.minRevision, 'tenant@3', 'the requirement never recedes');
     await new Promise((r) => setTimeout(r, 100));
     state.rev = 3;
     await hub.publish(change('grants', { kind: 'project', id: 'p1' }));
     await until(() => client.can('project.edit', doc), 4000);
     client.requireRevision('other@1');
-    assert.equal(client.can('project.edit', doc), false, 'revisão de outro escopo nega');
-    assert.throws(() => client.requireRevision('sem-arroba'));
+    assert.equal(client.can('project.edit', doc), false, 'a revision of another scope denies');
+    assert.throws(() => client.requireRevision('no-at-sign'));
     client.close();
   } finally {
     server.stop();
@@ -341,7 +341,7 @@ await test('leitura da própria escrita: requireRevision em cliente já conectad
 });
 
 if (Bun) {
-  await test('cliente WebSocket contra Bun.serve', async () => {
+  await test('WebSocket client against Bun.serve', async () => {
     grants.length = 0;
     const hub = new Hub();
     const server = await serveJs(hub);
@@ -365,7 +365,7 @@ const rust = process.env.STRIG_RUST_SERVER;
 if (rust) {
   for (const transport of ['sse', 'websocket'] as const) {
     if (transport === 'websocket' && !globalThis.WebSocket) continue;
-    await test(`cliente ${transport} contra o servidor Rust (strig-axum)`, async () => {
+    await test(`${transport} client against the Rust server (strig-axum)`, async () => {
       const spec = await (await fetch(`${rust}/spec`)).json();
       const rustEngine = new strig.Engine(spec);
       const user = `u${transport}${Date.now()}`;
@@ -384,7 +384,7 @@ if (rust) {
       client.on('capabilities', (m) => updates.push(m));
       client.connect();
       await until(() => updates.length >= 1);
-      // WebSocket do navegador não manda cabeçalho próprio: o servidor de demonstração cai em `alice`.
+      // The browser WebSocket does not send its own header: the demo server falls back to `alice`.
       const who = transport === 'sse' ? user : 'alice';
       assert.equal(client.can('project.edit', resource), false);
       const res = await fetch(`${rust}/grant/${project}/${who}/project.edit`, { method: 'POST' });
@@ -397,7 +397,7 @@ if (rust) {
 
 const redisUrl = process.env.STRIG_REDIS_URL;
 if (redisUrl && Bun?.RedisClient) {
-  await test('redisTransport com o RedisClient do Bun', async () => {
+  await test('redisTransport with Bun\'s RedisClient', async () => {
     const channel = `strig:js:${process.pid}`;
     const RedisClient = Bun.RedisClient!;
     const make = () => new RedisClient(redisUrl);
@@ -419,7 +419,7 @@ const pgUrl = process.env.STRIG_PG_URL;
 if (pgUrl) {
   const pg = await import('pg').then((m) => m.default ?? m).catch(() => undefined);
   if (pg) {
-    await test('pgTransport com o pacote pg, incluindo NOTIFY na transação', async () => {
+    await test('pgTransport with the pg package, including NOTIFY in the transaction', async () => {
       const channel = `strig_js_${process.pid}`;
       const connect = async () => {
         const c = new pg.Client({ connectionString: pgUrl });
@@ -438,7 +438,7 @@ if (pgUrl) {
       await pubA.query('BEGIN');
       await pubA.query('SELECT pg_notify($1, $2)', [channel, JSON.stringify(change('grants', { kind: 'org', id: 'o2' }))]);
       await sleep(200);
-      assert.equal(atB.length, 1, 'NOTIFY não sai antes do COMMIT');
+      assert.equal(atB.length, 1, 'NOTIFY does not go out before COMMIT');
       await pubA.query('COMMIT');
       await until(() => atB.length === 2);
       await a.close();
@@ -450,5 +450,5 @@ if (pgUrl) {
   }
 }
 
-console.log(failures ? `# ${failures} falha(s)` : '# tudo ok');
+console.log(failures ? `# ${failures} failure(s)` : '# all ok');
 process.exit(failures || process.exitCode ? 1 : 0);

@@ -1,4 +1,4 @@
-// Formatos compartilhados com o crate strig-sync: escopo em texto, filtro de mudança e quadro SSE.
+// Formats shared with the strig-sync crate: scope as text, change filter and SSE frame.
 
 export interface Anchor {
   kind: string;
@@ -74,7 +74,7 @@ export function anchorToString(anchor: Anchor): string {
   return anchor.id == null ? anchor.kind : `${anchor.kind}:${anchor.id}`;
 }
 
-/** `document:d1/project:p1/org:o1`, igual a `strig_sync::scope_to_string`. */
+/** `document:d1/project:p1/org:o1`, same as `strig_sync::scope_to_string`. */
 export function scopeToString(scope: Resource): string {
   return scope.path.map(anchorToString).join('/');
 }
@@ -98,14 +98,14 @@ export function resourceContains(resource: Resource, anchor: Anchor): boolean {
   return anchor.kind === GLOBAL || resource.path.some((a) => sameAnchor(a, anchor));
 }
 
-/** Mesma regra de `Change::affects` no Rust. */
+/** Same rule as `Change::affects` in Rust. */
 export function changeAffects(change: Change, subjectId: string | null, scope: Resource): boolean {
   if (change.kind === 'resync') return true;
   if (change.subject != null && change.subject !== subjectId) return false;
   return resourceContains(scope, change.scope);
 }
 
-/** O recurso está sob o escopo: o degrau principal do escopo aparece no caminho do recurso. */
+/** The resource is under the scope: the scope's main step appears in the resource's path. */
 export function resourceWithin(resource: Resource, scope: Resource): boolean {
   const primary = scope.path[0];
   return primary === undefined || resourceContains(resource, primary);
@@ -115,7 +115,7 @@ export function encodeSse(message: ServerMessage): string {
   return `event: ${message.type}\ndata: ${JSON.stringify(message)}\n\n`;
 }
 
-/** Lê um stream de bytes SSE e chama `onMessage` com cada mensagem JSON. */
+/** Reads an SSE byte stream and calls `onMessage` with each JSON message. */
 export async function readSse(body: ReadableStream<Uint8Array>, onMessage: (message: ServerMessage) => void): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();

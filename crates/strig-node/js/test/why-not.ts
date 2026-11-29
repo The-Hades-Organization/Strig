@@ -1,5 +1,5 @@
-// `engine.whyNot`: as mudanças verificadas que permitiriam um pedido negado. Roda nos dois alvos
-// (N-API e wasm); `run.js` importa este arquivo.
+// `engine.whyNot`: the verified changes that would allow a denied request. Runs in both targets
+// (N-API and wasm); `run.js` imports this file.
 import assert from 'node:assert/strict';
 import { load, scopeFromString } from '../dist/node.js';
 import type { BindingError, DecisionRequest, Grant, Remedy, Subject } from '../dist/index.js';
@@ -43,7 +43,7 @@ const as = <K extends Remedy['kind']>(remedy: Remedy | undefined, kind: K): Extr
 const ask = (permission: string, subject: Subject = ana): DecisionRequest => ({ subject, permission, resource: p1 });
 
 for (const backend of ['native', 'wasm'] as const) {
-  await test(`${backend}: whyNot sugere grant e papel verificados, o menor primeiro`, async () => {
+  await test(`${backend}: whyNot suggests a verified grant and role, the smallest first`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec());
     const ctx = new Context({ grants: [viewerGrant], now: NOW });
@@ -61,14 +61,14 @@ for (const backend of ['native', 'wasm'] as const) {
     }
   });
 
-  await test(`${backend}: whyNot devolve null quando o pedido já é permitido`, async () => {
+  await test(`${backend}: whyNot returns null when the request is already allowed`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec());
     const ctx = new Context({ grants: [viewerGrant], now: NOW });
     assert.equal(engine.whyNot(ctx, ask('doc.view', { ...ana, roles: [{ role: 'viewer' }] })), null);
   });
 
-  await test(`${backend}: whyNot nomeia o deny que decidiu e marca o que é compartilhado e o governo do catálogo`, async () => {
+  await test(`${backend}: whyNot names the deny that decided and marks what is shared and the catalog's governance`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec());
     const deny: Grant = { id: 'd', subject: { kind: 'any' }, permission: 'doc.view', target: { kind: 'project', id: 'p1' }, effect: 'deny' };
@@ -84,7 +84,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(admin.remedies.every((r) => r.caveats?.includes('management_only')));
   });
 
-  await test(`${backend}: whyNot diz o que falhou na condição sem inventar valor`, async () => {
+  await test(`${backend}: whyNot says what failed in the condition without inventing a value`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec());
     const conditional: Grant = {
@@ -99,7 +99,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(first.failed, ['subject.plan ("free") = "pro"']);
   });
 
-  await test(`${backend}: whyNot de um override diz qual e não oferece remédio`, async () => {
+  await test(`${backend}: whyNot of an override says which one and offers no remedy`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec(), {
       overrides: [{ name: 'suspended', evaluate: (request) => (request.subject.id === 'ana' ? 'denied' : undefined) }],
@@ -109,7 +109,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(answer.remedies, []);
   });
 
-  await test(`${backend}: o limite de verificações e maxRemedies marcam o resultado como parcial`, async () => {
+  await test(`${backend}: the verification limit and maxRemedies mark the result as partial`, async () => {
     const { Engine, Context } = await load({ backend });
     const engine = new Engine(spec());
     const ctx = new Context({ grants: [viewerGrant], now: NOW });
@@ -120,7 +120,7 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual(none.remedies, []);
     assert.equal(none.partial, true);
     ctx.setLimits({ maxDecisions: 0 });
-    assert.equal(engine.whyNot(ctx, ask('doc.view'))!.partial, true, 'o limite do contexto vale');
+    assert.equal(engine.whyNot(ctx, ask('doc.view'))!.partial, true, 'the context limit applies');
     assert.throws(
       () => engine.whyNot(ctx, ask('doc.view'), undefined, { bogus: 1 } as never),
       (e: BindingError) => e.code === 'INVALID_INPUT',
@@ -128,4 +128,4 @@ for (const backend of ['native', 'wasm'] as const) {
   });
 }
 
-if (failures) console.log(`# why-not: ${failures} falha(s)`);
+if (failures) console.log(`# why-not: ${failures} failure(s)`);
