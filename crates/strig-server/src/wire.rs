@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use strig::{
     AccessFilter, AccessVia, Anchor, Attributes, Condition, Decision, Expr, FilterResidual, FilterShape, ObjectRef,
-    Resource, Revision, Subject, SubjectRef, TargetSelector,
+    Resource, Revision, Subject, SubjectRef, TargetSelector, Tuple,
 };
 
 use crate::error::{ApiError, ErrorCode};
@@ -30,6 +30,20 @@ pub struct CheckRequest {
     /// `revision_mismatch`). The `x-strig-min-revision` header means the same on every route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_revision: Option<Revision>,
+    /// Relation tuples that hold for this request only, read like stored ones (condition and expiry
+    /// included). One with the identity of a stored tuple (object, relation, subject) replaces it;
+    /// among these the last wins. Never written to the store and never seen by another request.
+    ///
+    /// They must come from the code of the application that calls the server, never from an end
+    /// user: one that replaces a stored tuple can lift a ban. At most
+    /// [`ServerConfig::max_contextual_tuples`](crate::config::ServerConfig::max_contextual_tuples).
+    #[serde(
+        default,
+        rename = "contextualTuples",
+        alias = "contextual_tuples",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub contextual_tuples: Vec<Tuple>,
 }
 
 impl CheckRequest {
@@ -41,6 +55,7 @@ impl CheckRequest {
             env: Attributes::new(),
             at: None,
             min_revision: None,
+            contextual_tuples: Vec::new(),
         }
     }
 
@@ -62,6 +77,13 @@ impl CheckRequest {
     #[must_use]
     pub fn with_min_revision(mut self, revision: Revision) -> Self {
         self.min_revision = Some(revision);
+        self
+    }
+
+    /// Tuples that hold for this question only; see [`CheckRequest::contextual_tuples`].
+    #[must_use]
+    pub fn with_contextual_tuples(mut self, tuples: Vec<Tuple>) -> Self {
+        self.contextual_tuples = tuples;
         self
     }
 }
@@ -136,6 +158,20 @@ pub struct ListRequest {
     pub env: Attributes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// Relation tuples that hold for this request only, read like stored ones (condition and expiry
+    /// included). One with the identity of a stored tuple (object, relation, subject) replaces it;
+    /// among these the last wins. Never written to the store and never seen by another request.
+    ///
+    /// They must come from the code of the application that calls the server, never from an end
+    /// user: one that replaces a stored tuple can lift a ban. At most
+    /// [`ServerConfig::max_contextual_tuples`](crate::config::ServerConfig::max_contextual_tuples).
+    #[serde(
+        default,
+        rename = "contextualTuples",
+        alias = "contextual_tuples",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub contextual_tuples: Vec<Tuple>,
 }
 
 impl ListRequest {
@@ -148,6 +184,7 @@ impl ListRequest {
             resources: None,
             env: Attributes::new(),
             at: None,
+            contextual_tuples: Vec::new(),
         }
     }
 
@@ -172,6 +209,13 @@ impl ListRequest {
     #[must_use]
     pub fn with_at(mut self, at: u64) -> Self {
         self.at = Some(at);
+        self
+    }
+
+    /// Tuples that hold for this listing only; see [`ListRequest::contextual_tuples`].
+    #[must_use]
+    pub fn with_contextual_tuples(mut self, tuples: Vec<Tuple>) -> Self {
+        self.contextual_tuples = tuples;
         self
     }
 }
@@ -209,6 +253,20 @@ pub struct WhoRequest {
     pub env: Attributes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// Relation tuples that hold for this request only, read like stored ones (condition and expiry
+    /// included). One with the identity of a stored tuple (object, relation, subject) replaces it;
+    /// among these the last wins. Never written to the store and never seen by another request.
+    ///
+    /// They must come from the code of the application that calls the server, never from an end
+    /// user: one that replaces a stored tuple can lift a ban. At most
+    /// [`ServerConfig::max_contextual_tuples`](crate::config::ServerConfig::max_contextual_tuples).
+    #[serde(
+        default,
+        rename = "contextualTuples",
+        alias = "contextual_tuples",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub contextual_tuples: Vec<Tuple>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -248,6 +306,20 @@ pub struct AccessRequest {
     pub env: Attributes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// Relation tuples that hold for this request only, read like stored ones (condition and expiry
+    /// included). One with the identity of a stored tuple (object, relation, subject) replaces it;
+    /// among these the last wins. Never written to the store and never seen by another request.
+    ///
+    /// They must come from the code of the application that calls the server, never from an end
+    /// user: one that replaces a stored tuple can lift a ban. At most
+    /// [`ServerConfig::max_contextual_tuples`](crate::config::ServerConfig::max_contextual_tuples).
+    #[serde(
+        default,
+        rename = "contextualTuples",
+        alias = "contextual_tuples",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub contextual_tuples: Vec<Tuple>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

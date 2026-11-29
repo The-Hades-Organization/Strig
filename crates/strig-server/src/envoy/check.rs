@@ -64,7 +64,15 @@ pub(crate) async fn verdict(state: &AppState, config: &Arc<EnvoyConfig>, request
                 None => return Ok(Verdict::Deny("unknown_resource")),
             }
         }
-        let decision = decide_parts(snapshot, run.now, &subject, &permission, &resource, &Attributes::new())?;
+        let decision = decide_parts(
+            snapshot,
+            run.now,
+            &subject,
+            &permission,
+            &resource,
+            &Attributes::new(),
+            &[],
+        )?;
         Ok(if decision.is_allowed() {
             Verdict::Allow
         } else {
