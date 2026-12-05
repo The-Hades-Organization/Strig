@@ -24,7 +24,7 @@ quote = "1"
 syn = { version = "3", default-features = false, features = ["parsing", "proc-macro", "printing"] }
 
 [dev-dependencies]
-trybuild = "=1.0.125"
+trybuild = "=1.0.126"
 
 [lints]
 workspace = true
