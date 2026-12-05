@@ -65,7 +65,7 @@
     "package": "vsce package"
   },
   "dependencies": {
-    "vscode-languageclient": "9.0.1"
+    "vscode-languageclient": "12.0.0"
   },
   "devDependencies": {
     "@vscode/vsce": "4.1.1"
