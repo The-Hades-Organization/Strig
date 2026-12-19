@@ -17,7 +17,7 @@ strig = { path = "crates/strig", version = "1.0.2" }
 strig-sync = { path = "crates/strig-sync", version = "1.0.2" }
 async-trait = "0.1"
 tracing = "0.1"
-metrics = "0.24"
+metrics = "0.25"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
