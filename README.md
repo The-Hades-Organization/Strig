@@ -282,12 +282,12 @@ const flow = new Approvals(engine, new MemoryPendingStore(), {
   invariants,
 });
 const proposed = await flow.propose(ana, { add: grant }, grants, { id: 'req-1', expiresAt: Date.now() + 3_600_000 });
-const done = await flow.approve('req-1', caio, grants, { persist: (r) => saveGrants(r.grants) }); // `persist` runs before the request is marked approved
+const done = await flow.approve('req-1', caio, grants, { persist: (r) => saveGrants(r.grants) }); // the decision is recorded, then `persist` runs; if it throws, the request is pending again
 await flow.reject('req-2', caio, 'outside the change window', grants);
 await flow.expire();
 ```
 
-`JsonFileStore` keeps the requests in the same file (`new Approvals(engine, store.pendingStore, options)`, and `store.approvePending(flow, id, approver)` persists the grants before marking the request approved). Without a rule for its kind, `propose` applies the change at once (`applied: true`).
+`JsonFileStore` keeps the requests in the same file (`new Approvals(engine, store.pendingStore, options)`, and `store.approvePending(flow, id, approver)` writes the grants and the decision in one write). Without a rule for its kind, `propose` applies the change at once (`applied: true`). In a store of your own, implement `reopen(decided, pending)`: without it, a request whose `persist` failed stays decided with nothing applied and has to be proposed again.
 
 ### Seeing the impact of a change before it applies
 
@@ -408,7 +408,7 @@ Some rules belong to a permission, so they are declared on its `PermissionDef`:
 | `management_only` | Grantable only to management roles. |
 | `override_only` | Valid only through an override; a plain grant of it does not count. |
 
-`NoEscalation` keeps an actor from handing out what they do not hold: an `allow` grant or a role assignment is refused unless the actor holds every permission it confers, and every permission those imply, wherever it would apply. Holding `org.roles.edit` is therefore not a way to give someone a stronger role than your own.
+`NoEscalation` keeps an actor from handing out what they do not hold: an `allow` grant or a role assignment is refused unless the actor holds every permission it confers, and every permission those imply, wherever it would apply. Holding `org.roles.edit` is therefore not a way to give someone a stronger role than your own. Nor does it last longer: someone who holds a permission only until some date (the window of the grant or of the role, or the expiry of a tuple) can hand it out only with an end no later than that.
 
 ```rust
 let catalog = Catalog::builder()
@@ -773,7 +773,7 @@ An instance that is behind reloads (or waits for the `Change`) until the timeout
 
 A client that can open the real-time endpoint can send `watch`. A session keeps at most `SessionOptions::with_max_scopes` scopes (default 256, counting the ones it opened with); a `watch` past it gets an `error` with `too_many_scopes` and the rest of that batch is ignored. `with_scope_filter(|subject, scope| ...)` is the hook where the application authorizes the scopes a client asks to watch (the ones refused when the session opens are dropped, a refused `watch` gets `scope_not_allowed`): without it every scope is accepted, so check the tenant of the scope there. `with_min_revision` (and `Realtime::sse_at_least`) makes the SSE endpoint honor `?min_revision=`. An `error` never carries the text of the loader: it is the fixed code `source_unavailable`, and the detail goes to the log. Lower `WebSocketUpgrade::max_message_size` too, since a `watch` is small. `CapabilityCache` counts the changes it sees, and `EngineProvider` stores a set only if none arrived while it was loading, so a revoked grant is not put back by a slow load.
 
-In JavaScript, `openSession` takes `maxScopes` (default 256), `scopeFilter` and `onError`, answers a message of the wrong shape with `invalid_message`, and handles one message at a time per session, so the newest data is the last the client receives. `PermissionClient` takes `idleTimeoutMs` (default 60000, `0` off): a connection silent for that long is dropped and reopened, the capabilities it held are forgotten, and `can()` denies until the new connection sends fresh ones. Set it above your server's heartbeat.
+In JavaScript, `openSession` takes `maxScopes` (default 256), `scopeFilter` and `onError`, answers a message of the wrong shape with `invalid_message`, and handles one message at a time per session, so the newest data is the last the client receives. `PermissionClient` takes `idleTimeoutMs` (default 60000, `0` off): a connection silent for that long is dropped and reopened, the capabilities it held are forgotten, and `can()` denies until the new connection sends fresh ones. Set it above your server's heartbeat. On `source_unavailable` it also forgets the capabilities of every scope, denies, and asks again with a growing wait until the source answers.
 
 ## Postgres storage
 
@@ -1066,7 +1066,7 @@ await engine.checkAsync(context, {
 
 - A request that carries the data is judged as before: a `resource.path` of more than one step, or a `subject.roles` array (even an empty one), is never replaced.
 - A resolver that throws, answers with the wrong shape, returns a path that does not start at the resource or, in an `*Async` call, does not answer within `timeoutMs`, denies. `check` and `checkMany` give `false`, `decide` gives a `deny` with the warning `resolver_failed`, and the calls that cannot say no (`explain`, `list`, `whyNot`, ...) throw `RESOLVER_FAILED`. A synchronous call does not wait for a Promise: use the `*Async` methods with async resolvers.
-- Each resolver runs once per distinct subject and resource in a `checkMany`.
+- Each resolver runs once per distinct input in a `checkMany`: subjects share a call only when `kind`, `id` and `attrs` are equal. Data that cannot be compared (a class instance, a function) is not shared.
 - A resource kind, a role or a permission that the catalog does not declare is reported once to `onWarning` (or `console.warn`); with `unknown: 'error'` the call throws `UNKNOWN_CATALOG_ENTRY`. Roles are compared only when the spec declares some.
 - `Exclusive` and `apply` call the engine directly and do not use the resolver.
 
@@ -1089,8 +1089,8 @@ const result = await store.apply(engine, { actor, mutation: { assign_role: { sub
 // accepted: the new grants and roles are written; refused: nothing is written
 ```
 
-- **File:** `{ "version": 1, "grants": [...], "roles": { "<subject id>": [<assignment>, ...] } }`. Roles themselves (the hierarchy) stay in the engine spec; the file holds who has which.
-- **Fails closed.** A missing file, invalid JSON, a repeated grant id or a `version` other than 1 throws `JsonStoreError` (`STORE_NOT_FOUND`, `STORE_CORRUPT`, `STORE_VERSION`) on load. The store never starts empty on its own; `createIfMissing` is the explicit way to start one.
+- **File:** `{ "version": 1, "grants": [...], "roles": { "<subject id>": [<assignment>, ...] } }`. Roles themselves (the hierarchy) stay in the engine spec; the file holds who has which. `roles` holds subjects of kind `user`; other kinds go in `"rolesByKind": { "<kind>": { "<id>": [...] } }`, and the file is then `version` 2. `assignRole('ana', ...)` is the user; pass `{ kind: 'service', id: 'ci' }` for any other subject.
+- **Fails closed.** A missing file, invalid JSON, a repeated grant id or a `version` other than 1 or 2 throws `JsonStoreError` (`STORE_NOT_FOUND`, `STORE_CORRUPT`, `STORE_VERSION`) on load. The store never starts empty on its own; `createIfMissing` is the explicit way to start one.
 - **Writes are atomic and serialised.** Temp file in the same directory, `fsync`, `rename`, then `fsync` of the directory. Calls in one process queue up; between processes a `<file>.lock` (created with `O_EXCL`) is held, and a lock whose owner died on this host, or that is older than `lockStaleMs` (30 s), is taken over. Each change re-reads the file under the lock, so processes do not overwrite each other. `STORE_LOCK_TIMEOUT` after `lockTimeoutMs` (5 s).
 - **Changes:** `addGrant`, `updateGrant`, `removeGrant`, `assignRole`, `revokeRole`, `setRoles`, or `apply(engine, input)`, which runs the governance over the grants the file holds right now and persists what it accepts.
 - **Reload:** `reload()` after an outside edit, or `watch()` to reload on its own (it watches the directory, since the rename replaces the file). A bad file on reload keeps the last good snapshot, throws from `reload()` and goes to `onError` from `watch()`. `onChange` fires after every reload and write.

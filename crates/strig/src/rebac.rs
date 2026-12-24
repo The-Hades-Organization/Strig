@@ -799,9 +799,9 @@ pub enum RebacError {
     /// The tuple store could not answer ([`TupleStore::try_visit`]); the check is undecided.
     #[error("tuple store unavailable: {0}")]
     Unavailable(String),
-    /// A tuple that subtracts (`but not`) has a condition or expiry that cannot be evaluated, so
-    /// what it removes is unknown. It never reads as "removes nothing".
-    #[error("tuple with an undecidable condition or expiry under an exclusion: {0}")]
+    /// The answer depends on a tuple whose condition or expiry cannot be evaluated, where "no" would
+    /// open access: one that subtracts (`but not`), or one behind a `deny` grant.
+    #[error("tuple with an undecidable condition or expiry: {0}")]
     Undecided(String),
 }
 
@@ -929,20 +929,42 @@ impl RelationSchema {
         max_nodes: usize,
         caveats: &CaveatContext<'_>,
     ) -> Result<bool, RebacError> {
-        Checker {
-            schema: self,
-            store,
-            subject,
-            caveats,
-            max_depth,
-            max_nodes,
-            nodes: 0,
-            visiting: HashMap::new(),
-            memo: HashMap::new(),
-            low: usize::MAX,
-            unresolved: None,
+        Checker::new(self, store, subject, max_depth, max_nodes, caveats).relation(object, relation, 0)
+    }
+
+    /// [`RelationSchema::check_with`] for a `deny`, where "cannot tell" must not read as "no": when the
+    /// answer is false and a tuple that could not be told in force would make it true, the check ends
+    /// with [`RebacError::Undecided`]. An undecided tuple that leads to someone else changes nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn check_for_denial(
+        &self,
+        store: &dyn TupleStore,
+        object: &ObjectRef,
+        relation: &str,
+        subject: &ObjectRef,
+        max_depth: usize,
+        max_nodes: usize,
+        caveats: &CaveatContext<'_>,
+    ) -> Result<bool, RebacError> {
+        let mut checker = Checker::new(self, store, subject, max_depth, max_nodes, caveats);
+        if checker.relation(object, relation, 0)? {
+            return Ok(true);
         }
-        .relation(object, relation, 0)
+        let Some(why) = checker.unresolved.take() else {
+            return Ok(false);
+        };
+        // The second pass meets the lapsed tuples again: their notes are already there.
+        let noted = caveats.notes.map(|notes| notes.borrow().len());
+        let mut checker = Checker::new(self, store, subject, max_depth, max_nodes, caveats);
+        checker.assume = true;
+        let possible = checker.relation(object, relation, 0);
+        if let (Some(notes), Some(noted)) = (caveats.notes, noted) {
+            notes.borrow_mut().truncate(noted);
+        }
+        match possible? {
+            true => Err(RebacError::Undecided(why)),
+            false => Ok(false),
+        }
     }
 
     /// Objects of `kind` on which `subject` has `relation`, usersets and rewrites included.
@@ -997,6 +1019,17 @@ impl RelationSchema {
         max_nodes: usize,
         caveats: &CaveatContext<'_>,
     ) -> (BTreeSet<ObjectRef>, BTreeSet<ObjectRef>) {
+        Self::objects_where(index, kind, |object| {
+            self.check_with(index, object, relation, subject, max_depth, max_nodes, caveats)
+        })
+    }
+
+    /// The objects of `kind` where `check` says yes, and those where it has no answer.
+    pub(crate) fn objects_where(
+        index: &dyn TupleIndex,
+        kind: &str,
+        check: impl Fn(&ObjectRef) -> Result<bool, RebacError>,
+    ) -> (BTreeSet<ObjectRef>, BTreeSet<ObjectRef>) {
         let mut candidates = BTreeSet::new();
         index.visit_objects(kind, &mut |o| {
             candidates.insert(o.clone());
@@ -1004,7 +1037,7 @@ impl RelationSchema {
         let mut holds = BTreeSet::new();
         let mut failed = BTreeSet::new();
         for object in candidates {
-            match self.check_with(index, &object, relation, subject, max_depth, max_nodes, caveats) {
+            match check(&object) {
                 Ok(true) => {
                     holds.insert(object);
                 }
@@ -1177,9 +1210,36 @@ struct Checker<'a> {
     /// Why a tuple met so far could not be told in force or not. While it is set, no answer is
     /// memoised: a later question under a `but not` must see the same doubt.
     unresolved: Option<String>,
+    /// Asks whether the relation could hold instead of whether it does: a tuple that cannot be told in
+    /// force counts, except under a `but not`, where it counts for nothing.
+    assume: bool,
 }
 
 impl<'a> Checker<'a> {
+    fn new(
+        schema: &'a RelationSchema,
+        store: &'a dyn TupleStore,
+        subject: &'a ObjectRef,
+        max_depth: usize,
+        max_nodes: usize,
+        caveats: &'a CaveatContext<'a>,
+    ) -> Self {
+        Self {
+            schema,
+            store,
+            subject,
+            caveats,
+            max_depth,
+            max_nodes,
+            nodes: 0,
+            visiting: HashMap::new(),
+            memo: HashMap::new(),
+            low: usize::MAX,
+            unresolved: None,
+            assume: false,
+        }
+    }
+
     fn relation(&mut self, object: &ObjectRef, relation: &str, depth: usize) -> Result<bool, RebacError> {
         if depth > self.max_depth {
             return Err(RebacError::DepthExceeded(self.max_depth));
@@ -1269,7 +1329,14 @@ impl<'a> Checker<'a> {
                 // `but not` subtract nothing: such a derivation has no answer, so it fails closed.
                 let outer_low = std::mem::replace(&mut self.low, usize::MAX);
                 let outer_unresolved = self.unresolved.take();
+                // What is subtracted answers the opposite question, so its answers are kept apart.
+                let assume = std::mem::take(&mut self.assume);
+                let kept = assume.then(|| std::mem::take(&mut self.memo));
                 let subtracted = self.eval(subtract, object, relation, depth);
+                self.assume = assume;
+                if let Some(kept) = kept {
+                    self.memo = kept;
+                }
                 let cycle = self.low != usize::MAX;
                 self.low = outer_low.min(self.low);
                 let doubt = self.unresolved.take();
@@ -1278,6 +1345,7 @@ impl<'a> Checker<'a> {
                 match subtracted? {
                     true => Ok(false),
                     false if cycle => Err(RebacError::Cycle),
+                    false if assume => Ok(true),
                     false => match doubt {
                         Some(why) => Err(RebacError::Undecided(why)),
                         None => Ok(true),
@@ -1311,7 +1379,7 @@ impl<'a> Checker<'a> {
     fn subjects(&mut self, object: &ObjectRef, relation: &str) -> Result<Vec<TupleSubject>, RebacError> {
         let mut out = Vec::new();
         let mut doubt: Option<String> = None;
-        let caveats = self.caveats;
+        let (caveats, assume) = (self.caveats, self.assume);
         self.store
             .try_visit_guarded(object, relation, &mut |subject, caveat| match caveat
                 .map_or(Standing::Holds, |c| c.standing(caveats))
@@ -1330,6 +1398,9 @@ impl<'a> Checker<'a> {
                 }
                 Standing::Unknown(why) => {
                     doubt.get_or_insert(why);
+                    if assume {
+                        out.push(subject.clone());
+                    }
                 }
             })
             .map_err(|error| RebacError::Unavailable(error.message))?;

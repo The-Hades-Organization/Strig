@@ -2316,29 +2316,38 @@ mod tests {
     fn apply_judges_the_actor_window_at_now() {
         let engine = EngineHandle::new(spec()).unwrap();
         let mine = allow("a", ana_matcher(), "project.edit", json!({"validUntil": T0}));
-        let input = |now: Value| {
+        let input = |now: Value, until: u64| {
             json!({
                 "actor": ana(),
                 "current": [mine],
-                "mutation": {"add": allow("b", json!({"kind": "user", "id": "bob"}), "project.edit", json!({}))},
+                "mutation": {"add": allow("b", json!({"kind": "user", "id": "bob"}), "project.edit", json!({"validUntil": until}))},
                 "invariants": [{"kind": "no_escalation"}],
                 "audit": {"level": "standard"},
                 "now": now
             })
         };
-        let before = engine.apply(input(json!(T0 - 1)), Ok(T0 + 5_000)).unwrap();
+        let before = engine.apply(input(json!(T0 - 1), T0), Ok(T0 + 5_000)).unwrap();
         assert_eq!(before["ok"], true, "the actor's grant still holds");
         assert_eq!(before["audit"]["at"], T0 - 1, "the audit uses the instant of the input");
-        let after = engine.apply(input(json!(T0)), Ok(T0 + 5_000)).unwrap();
+        let after = engine.apply(input(json!(T0), T0 + 10), Ok(T0 + 5_000)).unwrap();
         assert_eq!(after["ok"], false, "the actor's grant expired: cannot pass it on");
         assert_eq!(after["violations"][0]["invariant"], "no_escalation");
 
-        let fallback = engine.apply(input(Value::Null), Ok(T0 - 1)).unwrap();
+        let longer = engine.apply(input(json!(T0 - 1), T0 + 10), Ok(T0)).unwrap();
+        assert_eq!(
+            longer["ok"], false,
+            "what is passed on ends no later than the actor's grant"
+        );
+
+        let fallback = engine.apply(input(Value::Null, T0), Ok(T0 - 1)).unwrap();
         assert_eq!(fallback["ok"], true, "without now the target's clock applies");
         assert_eq!(fallback["audit"]["at"], T0 - 1);
 
         for bad in [json!(-1), json!("x"), json!(1.5), json!(true), json!([])] {
-            assert_eq!(engine.apply(input(bad), Ok(T0)).unwrap_err().code, "INVALID_ARGUMENT");
+            assert_eq!(
+                engine.apply(input(bad, T0), Ok(T0)).unwrap_err().code,
+                "INVALID_ARGUMENT"
+            );
         }
         assert_eq!(
             engine.apply(json!({"actor": 5}), Ok(T0)).unwrap_err().code,

@@ -952,4 +952,4 @@ tuples {
 }
 ```
 
-A tuple whose condition is false or cannot be evaluated, or whose date has passed, does not hold. A tuple is its `object#relation@subject`: a second line for the same triple is an error.
+A tuple whose condition is false or cannot be evaluated, or whose date has passed, does not hold; a `deny` through a relation still applies when it cannot be told whether the tuple holds. A tuple is its `object#relation@subject`: a second line for the same triple is an error.

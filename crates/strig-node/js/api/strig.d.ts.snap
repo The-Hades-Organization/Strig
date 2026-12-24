@@ -120,7 +120,15 @@ export interface PendingStore {
      * review this way. Needed by `Elevations`, not by `Approvals`.
      */
     annotate?(request: PendingRequest): Promise<void> | void;
+    /**
+     * Undoes a decision whose `persist` failed: puts `pending` back only while the stored request is still exactly `decided`,
+     * in one atomic step, and throws `PENDING_NOT_PENDING` otherwise. Optional. Without it a failed `persist` cannot be
+     * undone: the request stays decided with nothing applied, so no access is given and the change has to be proposed again.
+     */
+    reopen?(decided: PendingRequest, pending: PendingRequest): Promise<void> | void;
 }
+/** Checks the rules of `PendingStore.reopen` against the stored request; the stores share it. */
+export declare function checkReopen(stored: PendingRequest | undefined, decided: PendingRequest): void;
 /** The three calls of the engine the flow needs. `Engine` has them. */
 export interface ApprovalEngine {
     /** Applies a change at once, or turns it into a pending request, according to the approval rules. */
@@ -143,6 +151,8 @@ export declare class MemoryPendingStore implements PendingStore {
     update(request: PendingRequest): void;
     /** Replaces a request whatever its status, provided the state is the same as the stored one; otherwise `PENDING_NOT_PENDING`. */
     annotate(request: PendingRequest): void;
+    /** Puts `pending` back while the stored request is still exactly `decided`; otherwise `PENDING_NOT_PENDING`. */
+    reopen(decided: PendingRequest, pending: PendingRequest): void;
     /** Copies of every request, oldest `requestedAt` first and by id on a tie. */
     list(): PendingRequest[];
 }
@@ -184,7 +194,10 @@ export interface ProposeOptions extends CallOptions {
 }
 /** Options of {@link Approvals.approve} and {@link Approvals.reject}. */
 export interface DecideOptions extends CallOptions {
-    /** Runs after the engine accepts an approval and before the request is marked approved: persist the grants (and the roles) here. A throw leaves the request pending. */
+    /**
+     * Runs after the engine accepts the decision and the store takes it: persist the grants (and the roles) here. Only the
+     * decision that won runs it. A throw puts the request back to pending, when the store has `reopen`.
+     */
     persist?: (result: Extract<ResolveResult, {
         ok: true;
     }>) => Promise<void> | void;
@@ -261,7 +274,11 @@ export interface ElevationsOptions {
 }
 /** Options of the {@link Elevations} calls that can change grants or roles. */
 export interface ElevationPersistOptions extends CallOptions {
-    /** Runs after the engine accepts the step and before the store keeps it: persist the grants (and the roles) here. A throw leaves the store as it was. */
+    /**
+     * Persist the grants (and the roles) here, after the engine accepts the step. In `approve` it runs once the store took the
+     * approval, and a throw puts the request back to pending when the store has `reopen`. In the other steps it runs before the
+     * store keeps them, and a throw leaves the store as it was.
+     */
     persist?: (result: Extract<ElevateResult, {
         ok: true;
     }>) => Promise<void> | void;
@@ -522,8 +539,8 @@ type CapabilitiesMessage = Extract<ServerMessage, {
  * Receives capabilities from the server and decides locally with the same engine.
  *
  * Every decision fails closed: with no capabilities for a scope that contains the resource, while a required
- * revision is not reached, and after a dropped connection, the answer is deny. The client reconnects on its own with
- * a doubling delay.
+ * revision is not reached, after a dropped connection and after the server reports `source_unavailable`, the answer is
+ * deny. The client reconnects, and asks again for what the server could not compute, on its own with a doubling delay.
  *
  * @example
  * ```ts
@@ -573,11 +590,20 @@ export declare class PermissionClient<P extends string = string> {
     private readonly idleMs;
     private idleTimer?;
     private dropSocket?;
+    /** Pending request for fresh capabilities after the server could not compute them. */
+    private retryTimer?;
+    private retryDelay;
     /** Set when this client ends the connection itself (to watch another scope), so the entries stay. */
     private restarting;
     /** Builds the client without opening a connection; call `connect` for that. */
     constructor(options: PermissionClientOptions);
     private touch;
+    /**
+     * Asks again for the capabilities the server could not compute: the source may come back without any change to
+     * announce. A `refresh` over WebSocket, a new stream over SSE, with a wait that doubles up to `reconnectMaxMs`.
+     */
+    private retryLater;
+    private cancelRetry;
     private restartSse;
     /**
      * Listens for an event and returns the function that removes the listener.
@@ -4155,7 +4181,11 @@ export declare function notify(queryable: Queryable, channel: string, item: Chan
 // ===== store.d.ts =====
 import type { Approvals, DecideOptions, PendingStore, RecertStore } from './approvals.js';
 import type { ApplyInput, ApplyResult, Campaign, Grant, PendingRequest, ResolveResult, RoleAssignment, Subject } from './index.js';
-/** The only file version this store reads and writes. */
+/**
+ * The version of a file whose roles all belong to users. A file that holds roles of another kind of subject
+ * (`StoreData.rolesByKind`) is written as version 2, so that a release that does not know the field refuses the file
+ * instead of dropping those roles. The store reads both.
+ */
 export declare const STORE_VERSION = 1;
 /** Why `JsonFileStore` refused or failed a call. */
 export type StoreErrorCode = 
@@ -4178,14 +4208,16 @@ export declare class JsonStoreError extends Error {
         cause?: unknown;
     });
 }
-/** What the file holds. `roles` maps a subject id to the role assignments it carries. */
+/** What the file holds. */
 export interface StoreData {
-    /** The file format version; always {@link STORE_VERSION}. */
+    /** The file format version: {@link STORE_VERSION}, or 2 when `rolesByKind` is present. */
     version: number;
     /** Every grant, with unique ids. */
     grants: Grant[];
-    /** The role assignments by subject id; a subject with none has no entry. */
+    /** The role assignments of the subjects of kind `user`, by id; one with none has no entry. */
     roles: Record<string, RoleAssignment[]>;
+    /** The role assignments of the subjects of any other kind, by kind and then by id. Absent when there is none. */
+    rolesByKind?: Record<string, Record<string, RoleAssignment[]>>;
     /** Requests of the approval flow (`@the-hades-organization/strig/approvals`). Absent in a file that never held one; the version stays 1. */
     pending?: PendingRequest[];
     /** Campaigns of the recertification flow. Absent in a file that never held one; the version stays 1. */
@@ -4236,7 +4268,7 @@ export declare class JsonFileStore {
     private readonly options;
     private data;
     private queue;
-    private readonly held;
+    private readonly steps;
     private readonly listeners;
     private readonly errorListeners;
     private watcher;
@@ -4265,9 +4297,9 @@ export declare class JsonFileStore {
     grants(): Grant[];
     /** The `loadGrants` of `engineProvider`: `engineProvider({ engine, Context, loadGrants: store.loadGrants })`. Every grant; filtering is the engine's job. */
     loadGrants: () => Grant[];
-    /** A copy of the assignments held by `subjectId`; an empty list when it has none. */
-    rolesOf(subjectId: string): RoleAssignment[];
-    /** `base` with the assignments the file holds for its id; the ones `base` already carries are kept. */
+    /** A copy of the assignments held by a user (a string is a user id) or by any subject (kind and id); an empty list when it has none. */
+    rolesOf(subject: string | Pick<Subject, 'kind' | 'id'>): RoleAssignment[];
+    /** `base` with the assignments the file holds for its kind and id; the ones `base` already carries are kept. */
     subject(base: Subject): Subject;
     /** A copy of everything in the snapshot. */
     snapshot(): StoreData;
@@ -4281,20 +4313,28 @@ export declare class JsonFileStore {
     readonly recertStore: RecertStore;
     /**
      * Approves a pending request over the grants the file holds right now. The grants (and, in a role change, the
-     * assignments) are persisted before the request is marked approved, so a failed write leaves it pending.
+     * assignments) and the decision reach the file in one write, so a failed write leaves the request pending.
      */
     approvePending(approvals: Approvals, id: string, approver: Subject, options?: Omit<DecideOptions, 'persist'>): Promise<ResolveResult>;
     /** `subject` with the assignments the file holds for it, and no others. */
     private storedSubject;
     private fresh;
+    private step;
+    /** Keeps what was read as the snapshot, unless it is a draft that has not reached the file. */
+    private remember;
+    /** Writes the file and the snapshot, or the draft when a step is open. */
+    private save;
+    /** Waits for the calls made inside the step, so none of them outlives the lock, and writes what they left. */
+    private settle;
+    private flush;
     /** Whether the grant existed. */
     removeGrant(id: string): Promise<boolean>;
-    /** Adds the assignment; the same one twice changes nothing. */
-    assignRole(subjectId: string, assignment: RoleAssignment): Promise<void>;
-    /** Whether the assignment existed. A subject left with no assignment is dropped from the file. */
-    revokeRole(subjectId: string, assignment: RoleAssignment): Promise<boolean>;
-    /** Replaces every assignment of the subject; an empty list drops it. */
-    setRoles(subjectId: string, assignments: RoleAssignment[]): Promise<void>;
+    /** Adds the assignment to a user (a string is a user id) or to any subject (kind and id); the same one twice changes nothing. */
+    assignRole(subject: string | Pick<Subject, 'kind' | 'id'>, assignment: RoleAssignment): Promise<void>;
+    /** Whether the assignment existed; a string is a user id. A subject left with no assignment is dropped from the file. */
+    revokeRole(subject: string | Pick<Subject, 'kind' | 'id'>, assignment: RoleAssignment): Promise<boolean>;
+    /** Replaces every assignment of the subject (a string is a user id); an empty list drops it. */
+    setRoles(subject: string | Pick<Subject, 'kind' | 'id'>, assignments: RoleAssignment[]): Promise<void>;
     /**
      * Runs the engine's `apply` over the grants the file holds right now and, when the change is accepted, persists
      * the result in the same locked write. A refusal writes nothing and comes back as the engine returned it.

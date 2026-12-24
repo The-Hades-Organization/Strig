@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Security
+
+What may need action is in [docs/migration.md](docs/migration.md).
+
+- A `deny` grant through a relation applies when a tuple it depends on cannot be told in force or not (a missing attribute, an expiry without an instant), as the READMEs say, in decisions and in listings. A subject the tuple does not lead to is not affected.
+- `NoEscalation` compares how long the actor holds a permission with how long the change hands it out, and refuses one that would last longer.
+- An elevation request is written to the store only with its decision, never while the approver is still being judged.
+- JavaScript: `checkMany`, `checkManyAsync` and the other batch calls share a resolver lookup only between requests that give the resolver the same data, `attrs` included.
+- JavaScript: `JsonFileStore` keeps roles by kind and id. Roles stored by id alone hold for subjects of kind `user` only; other kinds go in `rolesByKind`, and a file that has it is written as version 2, which older releases refuse. `rolesOf`, `assignRole`, `revokeRole` and `setRoles` also take `{ kind, id }`.
+- JavaScript: `Approvals` and `Elevations.approve` record the decision before `persist` runs, so of two simultaneous decisions only the one that holds is applied. A failed `persist` puts the request back to pending through the new optional `PendingStore.reopen`; a store without it keeps the request decided with nothing applied. `JsonFileStore.approvePending` writes the decision and the grants together.
+- JavaScript: `PermissionClient` drops its capabilities on `source_unavailable`, denies, and asks again with backoff until the source is back.
+- `strig-server`: the write API refuses a body with an unknown field (`400 unknown_field`) instead of ignoring the field.
+- `strig-server`: with the memory store, writing a tuple again replaces its condition and expiry, and deleting it needs only object, relation and subject, as with Postgres and Redis.
+- `strig-server`: the `nbf` of a token is checked, and a key set that cannot be refreshed stops counting after `auth.jwt.jwks_max_stale_secs` (default 3600).
+- `strig-server`: a connection has 10 seconds to send its first request, and `server.max_connections` (default 4096) caps the open ones. The `method` label of the metrics is a known method or `OTHER`.
+- `strig-server`: an edit that lands while the policy is being read is no longer missed by the reloads that follow.
+- `strig-server`: it reconnects to Postgres after losing the connection.
+- `strig-server`: audit records are written at the `forensic` level, with the hash chain the docs describe, which goes on across restarts when `audit.path` is set.
+
 ### Fixed
 
 - JavaScript: a `PermissionClient` that was closed denies every decision until it connects again, instead of answering from what it had received. An SSE failure reports `SSE responded <status>` in English.

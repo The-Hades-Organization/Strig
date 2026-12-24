@@ -67,10 +67,18 @@ fn launch(tag: &str, policy: &str, sections: &str, extra: &str, envs: &[(&str, S
     );
     let file = dir.join("strig.toml");
     std::fs::write(&file, config).unwrap();
+    Server {
+        child: spawn(&file, envs),
+        base: format!("http://127.0.0.1:{port}"),
+        dir,
+    }
+}
+
+fn spawn(config: &std::path::Path, envs: &[(&str, String)]) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_strig-server"));
     command
         .arg("--config")
-        .arg(&file)
+        .arg(config)
         .env("TEST_DECIDE_KEY", DECIDE_KEY)
         .env("TEST_WRITE_KEY", WRITE_KEY)
         .env("STRIG_LOG_LEVEL", "warn")
@@ -79,11 +87,7 @@ fn launch(tag: &str, policy: &str, sections: &str, extra: &str, envs: &[(&str, S
     for (k, v) in envs {
         command.env(k, v);
     }
-    Server {
-        child: command.spawn().unwrap(),
-        base: format!("http://127.0.0.1:{port}"),
-        dir,
-    }
+    command.spawn().unwrap()
 }
 
 async fn wait_ready(server: &Server) {
@@ -675,4 +679,133 @@ async fn contextual_tuples_do_not_stay_in_redis() {
         &[("STRIG_REDIS_URL", url)],
     );
     contextual_tuples_do_not_stay(&server).await;
+}
+
+async fn send(server: &Server, method: reqwest::Method, path: &str, body: &Value) -> (u16, Value) {
+    let response = reqwest::Client::new()
+        .request(method, format!("{}/admin/v1/{path}", server.base))
+        .bearer_auth(WRITE_KEY)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn a_write_with_a_field_nothing_reads_is_refused() {
+    let server = start("unknown-field", "", &[]);
+    wait_ready(&server).await;
+    let mut misspelled = ana_grant("g", "project.view");
+    misspelled["valid_until"] = json!(5);
+    let (status, body) = send(&server, reqwest::Method::POST, "grants", &misspelled).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (400, Some("unknown_field")));
+    assert_eq!(
+        check(&server, Some(DECIDE_KEY), "project.view").await.1["decision"]["effect"],
+        "deny"
+    );
+
+    let mut expired = ana_grant("g", "project.view");
+    expired["validUntil"] = json!(5);
+    assert_eq!(send(&server, reqwest::Method::POST, "grants", &expired).await.0, 200);
+    assert_eq!(
+        check(&server, Some(DECIDE_KEY), "project.view").await.1["decision"]["effect"],
+        "deny"
+    );
+}
+
+/// Whether the server closes `stream` by itself before `limit`.
+async fn closed_within(mut stream: tokio::net::TcpStream, limit: Duration) -> bool {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(limit, async {
+        let mut buffer = [0_u8; 1024];
+        while stream.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn a_connection_that_never_sends_a_request_is_closed() {
+    use tokio::io::AsyncWriteExt;
+    let server = start("idle", "", &[]);
+    wait_ready(&server).await;
+    let address = server.base.trim_start_matches("http://").to_owned();
+    let mut waiting = Vec::new();
+    for sent in ["", "PRI * HT", "GET /healthz HTTP/1.1\r\nhost: x\r\n"] {
+        let mut stream = tokio::net::TcpStream::connect(&address).await.unwrap();
+        stream.write_all(sent.as_bytes()).await.unwrap();
+        waiting.push((sent, tokio::spawn(closed_within(stream, Duration::from_secs(15)))));
+    }
+    // One that did send a request stays open past that time.
+    let mut used = tokio::net::TcpStream::connect(&address).await.unwrap();
+    used.write_all(b"GET /healthz HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(!closed_within(used, Duration::from_secs(12)).await);
+    for (sent, closed) in waiting {
+        assert!(closed.await.unwrap(), "still open after sending {sent:?}");
+    }
+}
+
+fn audit_records(server: &Server) -> Vec<strig::audit::AuditRecord> {
+    std::fs::read_to_string(server.dir.join("audit.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_audit_file_is_one_chain_across_restarts() {
+    let mut server = start("audit-chain", "", &[]);
+    wait_ready(&server).await;
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
+    assert_eq!(write_grant(&server, WRITE_KEY, "g2").await, 200);
+    server.child.kill().unwrap();
+    server.child.wait().unwrap();
+    server.child = spawn(&server.dir.join("strig.toml"), &[]);
+    wait_ready(&server).await;
+    assert_eq!(write_grant(&server, WRITE_KEY, "g3").await, 200);
+
+    let mut records = audit_records(&server);
+    assert!(records.len() >= 3);
+    assert!(records.iter().all(|r| r.hash.is_some()));
+    strig::audit::verify_chain(&records).unwrap();
+    records.remove(1);
+    assert!(strig::audit::verify_chain(&records).is_err());
+}
+
+#[tokio::test]
+async fn it_comes_back_after_postgres_drops_the_connection() {
+    let Ok(admin) = std::env::var("STRIG_PG_URL") else {
+        return;
+    };
+    let url = fresh_database(&admin, "serverd_drop").await;
+    let server = start("pgdrop", PG_STORE, &[("STRIG_DATABASE_URL", url.clone())]);
+    wait_ready(&server).await;
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
+
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    let ended = client
+        .execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(ended > 0);
+    // What another replica writes now has to reach this one.
+    let mut wrote = 0;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        wrote = write_grant(&server, WRITE_KEY, "g2").await;
+        if wrote == 200 {
+            break;
+        }
+    }
+    assert_eq!(wrote, 200);
+    wait_ready(&server).await;
 }

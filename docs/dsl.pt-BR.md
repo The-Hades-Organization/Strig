@@ -952,4 +952,4 @@ tuples {
 }
 ```
 
-Uma tupla cuja condição é falsa ou não pode ser avaliada, ou cuja data passou, não vale. Uma tupla é o seu `objeto#relação@sujeito`: uma segunda linha para o mesmo trio é um erro.
+Uma tupla cuja condição é falsa ou não pode ser avaliada, ou cuja data passou, não vale; um `deny` por relação continua valendo quando não dá para saber se a tupla vale. Uma tupla é o seu `objeto#relação@sujeito`: uma segunda linha para o mesmo trio é um erro.

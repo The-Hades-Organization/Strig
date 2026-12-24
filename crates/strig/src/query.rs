@@ -25,7 +25,8 @@ use crate::explain::Explanation;
 use crate::grant::{Effect, Grant, GrantIndex, SubjectMatcher, TargetSelector};
 use crate::overrides::{OverrideGate, OverrideReach, ReachRequest, SubjectsRequest};
 use crate::rebac::{
-    CaveatContext, Layered, RebacError, Tuple, TupleCaveat, TupleIndex, TupleStore, TupleStoreError, TupleSubject,
+    CaveatContext, Layered, RebacError, RelationSchema, Tuple, TupleCaveat, TupleIndex, TupleStore, TupleStoreError,
+    TupleSubject,
 };
 use crate::resource::{Anchor, GLOBAL, ObjectRef, Resource};
 use crate::strategy::{Candidate, NativeStrategy, Strategy};
@@ -1572,35 +1573,27 @@ impl Engine {
             .with_subject(subject)
             .with_env(ctx.env)
             .at(ctx.now);
+        let (depth, nodes) = (self.max_relation_depth, self.max_relation_nodes);
+        let check = |object: &ObjectRef| {
+            if fail_safe {
+                schema.check_for_denial(tuples, object, relation, &who, depth, nodes, &caveats)
+            } else {
+                schema.check_with(tuples, object, relation, &who, depth, nodes, &caveats)
+            }
+        };
         if let Some(id) = &target.id {
             let object = ObjectRef::new(target.kind.clone(), id.clone());
-            return match schema.check_with(
-                tuples,
-                &object,
-                relation,
-                &who,
-                self.max_relation_depth,
-                self.max_relation_nodes,
-                &caveats,
-            ) {
+            return match check(&object) {
                 Ok(true) => Some(Expr::True),
                 Ok(false) => None,
                 Err(error) => problem(filter, &error.to_string()),
             };
         }
-        let (holds, failed) = schema.objects_with_in(
-            tuples,
-            &target.kind,
-            relation,
-            &who,
-            self.max_relation_depth,
-            self.max_relation_nodes,
-            &caveats,
-        );
+        let (holds, failed) = RelationSchema::objects_where(tuples, &target.kind, check);
         let mut ids: BTreeSet<String> = holds.into_iter().map(|o| o.id).collect();
         if !failed.is_empty() {
             filter.warnings.push(format!(
-                "grant {}: relation depth exceeded on {} object(s)",
+                "grant {}: the relation could not be decided on {} object(s)",
                 grant.id,
                 failed.len()
             ));
@@ -1789,17 +1782,16 @@ impl WhoCan {
                 if let Some(resource) = self.resource.as_ref() {
                     caveats = caveats.with_resource(resource);
                 }
-                schema
-                    .check_with(
-                        store,
-                        object,
-                        relation,
-                        &who,
-                        engine.max_relation_depth,
-                        engine.max_relation_nodes,
-                        &caveats,
-                    )
-                    .unwrap_or(false)
+                let (depth, nodes) = (engine.max_relation_depth, engine.max_relation_nodes);
+                if denying {
+                    schema
+                        .check_for_denial(store, object, relation, &who, depth, nodes, &caveats)
+                        .unwrap_or(true)
+                } else {
+                    schema
+                        .check_with(store, object, relation, &who, depth, nodes, &caveats)
+                        .unwrap_or(false)
+                }
             }
         }
     }

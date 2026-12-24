@@ -53,7 +53,11 @@ export class ClientBridge<P extends string = string> {
       this.update({ resyncing: true });
     });
     client.on('revision', () => this.update({}));
-    client.on('error', (error) => this.update({ error }));
+    client.on('error', (error) => {
+      // The client dropped its capabilities: not connected again until the server sends fresh ones.
+      if (error.message === 'source_unavailable') this.received = false;
+      this.update({ error });
+    });
     client.on('disconnect', () => this.drop());
     client.on('close', () => this.drop());
   }

@@ -414,12 +414,14 @@ mod escalation_domain {
             user_allow("l", "lead", "project.manage").when(in_finance),
         ];
         let bare = Mutation::Add(user_allow("n", "ana", "project.manage"));
+        let as_long = Mutation::Add(window(user_allow("n", "ana", "project.manage")));
 
         governance
             .at(FROM)
-            .apply(&engine, &lead, &grants, &bare, None)
-            .expect("an unconditional grant is in force");
+            .apply(&engine, &lead, &grants, &as_long, None)
+            .expect("an unconditional grant is in force for as long");
         for result in [
+            governance.at(FROM).apply(&engine, &lead, &grants, &bare, None),
             governance.at(UNTIL).apply(&engine, &lead, &grants, &bare, None),
             governance.apply(&engine, &lead, &grants, &bare, None),
         ] {

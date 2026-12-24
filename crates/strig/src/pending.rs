@@ -901,6 +901,18 @@ impl<'a> Approvals<'a> {
 
     fn approve_inner(&self, review: &Review<'_>, approver: &Subject, id: &str) -> Result<Approved, ApprovalError> {
         let (request, rule) = self.open_for_decision(review, id)?;
+        self.approve_request(review, approver, request, rule)
+    }
+
+    /// Approves `request`, already read from the store and found pending. The store has the last word:
+    /// the update fails if someone else decided it meanwhile.
+    fn approve_request(
+        &self,
+        review: &Review<'_>,
+        approver: &Subject,
+        request: PendingRequest,
+        rule: ApprovalRule,
+    ) -> Result<Approved, ApprovalError> {
         let refuse = |violations: Vec<Violation>| -> ApprovalError {
             match self.record(
                 review,

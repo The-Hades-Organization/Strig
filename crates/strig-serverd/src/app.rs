@@ -5,21 +5,25 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::body::{Body, Bytes};
+use axum::extract::{FromRequest, Path, Request, State};
+use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper::service::Service;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use metrics_exporter_prometheus::PrometheusHandle;
-use serde::Deserialize;
-use serde_json::json;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use strig::{Grant, Mutation, RoleAssignment, Subject, Tuple};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 
 use crate::auth::{Authenticator, Guard, Principal, Scope, require};
@@ -83,11 +87,84 @@ struct Admin {
     source: Arc<Source>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RoleBody {
     subject: Subject,
     role: RoleAssignment,
+}
+
+/// The body of a write, refused when it holds a field nothing reads. A misspelled `validUntil` would
+/// otherwise be dropped in silence, and an access meant to end would not.
+struct Written<T>(T);
+
+impl<T, S> FromRequest<S> for Written<T>
+where
+    T: DeserializeOwned + Serialize,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
+        let (parts, body) = request.into_parts();
+        let bytes = Bytes::from_request(Request::from_parts(parts.clone(), body), state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let Json(value) = Json::<T>::from_request(Request::from_parts(parts, Body::from(bytes.clone())), state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let ignored = serde_json::from_slice::<Value>(&bytes)
+            .and_then(|given| Ok(ignored_field(&given, &serde_json::to_value(&value)?, String::new())))
+            .map_err(|e| error(StatusCode::BAD_REQUEST, "invalid_body", e.to_string()))?;
+        match ignored {
+            Some(field) => Err(error(
+                StatusCode::BAD_REQUEST,
+                "unknown_field",
+                format!("unknown field `{field}`"),
+            )),
+            None => Ok(Self(value)),
+        }
+    }
+}
+
+/// The path of the first field of `given` that did not make it into `kept`, the same value read and
+/// written again. Names are compared without case or underscores, because some fields are read in
+/// two spellings; a field left out for being empty is not reported.
+fn ignored_field(given: &Value, kept: &Value, path: String) -> Option<String> {
+    fn plain(name: &str) -> String {
+        name.replace('_', "").to_lowercase()
+    }
+    match (given, kept) {
+        (Value::Object(given), Value::Object(kept)) => given.iter().find_map(|(name, value)| {
+            let here = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}.{name}")
+            };
+            let twin = kept
+                .get(name)
+                .or_else(|| kept.iter().find(|(k, _)| plain(k) == plain(name)).map(|(_, v)| v));
+            match twin {
+                Some(twin) => ignored_field(value, twin, here),
+                None => (!is_empty(value)).then_some(here),
+            }
+        }),
+        (Value::Array(given), Value::Array(kept)) => given
+            .iter()
+            .zip(kept)
+            .enumerate()
+            .find_map(|(i, (value, twin))| ignored_field(value, twin, format!("{path}[{i}]"))),
+        _ => None,
+    }
+}
+
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
 }
 
 fn now_ms() -> u64 {
@@ -153,7 +230,11 @@ fn store_failed(message: &str) -> Response {
     )
 }
 
-async fn put_grant(State(a): State<Admin>, Extension(p): Extension<Principal>, Json(grant): Json<Grant>) -> Response {
+async fn put_grant(
+    State(a): State<Admin>,
+    Extension(p): Extension<Principal>,
+    Written(grant): Written<Grant>,
+) -> Response {
     write(&a, &p, Op::Mutation(Mutation::Add(grant))).await
 }
 
@@ -161,19 +242,27 @@ async fn delete_grant(State(a): State<Admin>, Extension(p): Extension<Principal>
     write(&a, &p, Op::Mutation(Mutation::Remove { id })).await
 }
 
-async fn put_tuple(State(a): State<Admin>, Extension(p): Extension<Principal>, Json(tuple): Json<Tuple>) -> Response {
+async fn put_tuple(
+    State(a): State<Admin>,
+    Extension(p): Extension<Principal>,
+    Written(tuple): Written<Tuple>,
+) -> Response {
     write(&a, &p, Op::PutTuple(tuple)).await
 }
 
 async fn delete_tuple(
     State(a): State<Admin>,
     Extension(p): Extension<Principal>,
-    Json(tuple): Json<Tuple>,
+    Written(tuple): Written<Tuple>,
 ) -> Response {
     write(&a, &p, Op::DeleteTuple(tuple)).await
 }
 
-async fn assign_role(State(a): State<Admin>, Extension(p): Extension<Principal>, Json(b): Json<RoleBody>) -> Response {
+async fn assign_role(
+    State(a): State<Admin>,
+    Extension(p): Extension<Principal>,
+    Written(b): Written<RoleBody>,
+) -> Response {
     write(
         &a,
         &p,
@@ -185,7 +274,11 @@ async fn assign_role(State(a): State<Admin>, Extension(p): Extension<Principal>,
     .await
 }
 
-async fn revoke_role(State(a): State<Admin>, Extension(p): Extension<Principal>, Json(b): Json<RoleBody>) -> Response {
+async fn revoke_role(
+    State(a): State<Admin>,
+    Extension(p): Extension<Principal>,
+    Written(b): Written<RoleBody>,
+) -> Response {
     write(
         &a,
         &p,
@@ -223,9 +316,26 @@ pub fn admin_router(source: Arc<Source>, auth: Arc<Authenticator>) -> Router {
         .with_state(admin)
 }
 
+/// The method as a metric label. HTTP lets a client invent methods, and each new label value is a new
+/// series kept for the life of the process.
+fn method_label(method: &Method) -> &'static str {
+    match *method {
+        Method::GET => "GET",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::DELETE => "DELETE",
+        Method::HEAD => "HEAD",
+        Method::OPTIONS => "OPTIONS",
+        Method::PATCH => "PATCH",
+        Method::CONNECT => "CONNECT",
+        Method::TRACE => "TRACE",
+        _ => "OTHER",
+    }
+}
+
 /// Counts and times every request by route and status.
-pub async fn observe(request: axum::extract::Request, next: Next) -> Response {
-    let method = request.method().to_string();
+pub async fn observe(request: Request, next: Next) -> Response {
+    let method = method_label(request.method());
     let route = request
         .extensions()
         .get::<axum::extract::MatchedPath>()
@@ -270,18 +380,34 @@ pub fn tls_acceptor(tls: &TlsSection) -> Result<TlsAcceptor, String> {
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-/// Serves `router` on `listener` until `shutdown` completes, then waits up to `grace` for requests
+/// Time a new connection has to finish the TLS handshake and send its first request.
+const FIRST_REQUEST: Duration = Duration::from_secs(10);
+/// Time an HTTP/1.1 connection may sit between requests, the head of the next one included.
+const NEXT_REQUEST: Duration = Duration::from_secs(75);
+/// How often a quiet HTTP/2 connection is asked whether the peer is still there, and how long it has
+/// to answer.
+const PING_EVERY: Duration = Duration::from_secs(30);
+const PING_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Serves `router` on `listener`, at most `max_connections` at a time, until `shutdown` completes, then waits up to `grace` for requests
 /// in flight.
 pub async fn serve(
     listener: TcpListener,
     router: Router,
     tls: Option<TlsAcceptor>,
+    max_connections: usize,
     shutdown: impl Future<Output = ()>,
     grace: Duration,
 ) {
     let graceful = GracefulShutdown::new();
     tokio::pin!(shutdown);
+    let slots = Arc::new(Semaphore::new(max_connections.min(Semaphore::MAX_PERMITS)));
     loop {
+        // With every slot taken the next connections wait in the backlog of the socket.
+        let slot = tokio::select! {
+            slot = Arc::clone(&slots).acquire_owned() => slot,
+            () = &mut shutdown => break,
+        };
         let (stream, peer): (_, SocketAddr) = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
@@ -293,31 +419,58 @@ pub async fn serve(
             },
             () = &mut shutdown => break,
         };
-        let service = TowerToHyperService::new(router.clone());
+        let inner = TowerToHyperService::new(router.clone());
+        let (first_request, mut started) = tokio::sync::watch::channel(false);
+        let service = hyper::service::service_fn(move |request| {
+            first_request.send_replace(true);
+            inner.call(request)
+        });
         let watcher = graceful.watcher();
         let tls = tls.clone();
         tokio::spawn(async move {
-            let builder = Builder::new(TokioExecutor::new());
-            let result = match tls {
-                Some(acceptor) => match acceptor.accept(stream).await {
-                    Ok(stream) => {
+            let _slot = slot;
+            let mut builder = Builder::new(TokioExecutor::new());
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(NEXT_REQUEST);
+            builder
+                .http2()
+                .timer(TokioTimer::new())
+                .keep_alive_interval(PING_EVERY)
+                .keep_alive_timeout(PING_TIMEOUT);
+            let connection = async {
+                match tls {
+                    Some(acceptor) => {
+                        let stream = acceptor.accept(stream).await?;
                         watcher
                             .watch(builder.serve_connection_with_upgrades(TokioIo::new(stream), service))
                             .await
                     }
-                    Err(error) => {
-                        tracing::debug!(%peer, error = %error, "tls handshake failed");
-                        return;
+                    None => {
+                        watcher
+                            .watch(builder.serve_connection_with_upgrades(TokioIo::new(stream), service))
+                            .await
                     }
-                },
-                None => {
-                    watcher
-                        .watch(builder.serve_connection_with_upgrades(TokioIo::new(stream), service))
-                        .await
                 }
             };
-            if let Err(error) = result {
-                tracing::debug!(%peer, error = %error, "connection ended");
+            // The timeouts of the builder start once it knows the protocol, so a peer that sends
+            // nothing, or half a request, is timed here.
+            let stalled = async {
+                if tokio::time::timeout(FIRST_REQUEST, started.wait_for(|s| *s))
+                    .await
+                    .is_ok()
+                {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                result = connection => {
+                    if let Err(error) = result {
+                        tracing::debug!(%peer, error = %error, "connection ended");
+                    }
+                }
+                () = stalled => tracing::debug!(%peer, "no request in time, connection closed"),
             }
         });
     }
@@ -339,4 +492,62 @@ pub fn open_groups(config: &Config, auth: &Authenticator) -> Vec<&'static str> {
     .filter(|(scope, _)| auth.is_open(*scope))
     .map(|(_, name)| name)
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ignored<T: DeserializeOwned + Serialize>(body: &Value) -> Option<String> {
+        let read: T = serde_json::from_value(body.clone()).unwrap();
+        ignored_field(body, &serde_json::to_value(read).unwrap(), String::new())
+    }
+
+    #[test]
+    fn a_field_nothing_reads_is_named() {
+        let grant = |extra: Value| {
+            let mut body = json!({"id": "g", "subject": {"kind": "user", "id": "ana"}, "permission": "p.view",
+                "target": {"kind": "project"}, "effect": "allow"});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            ignored::<Grant>(&body)
+        };
+        assert_eq!(grant(json!({"valid_until": 5})).as_deref(), Some("valid_until"));
+        assert_eq!(
+            grant(json!({"conditions": [{"op": "eq"}]})).as_deref(),
+            Some("conditions")
+        );
+        assert_eq!(
+            grant(json!({"scope": {"kind": "org", "id": "a", "ids": ["b"]}})).as_deref(),
+            Some("scope.ids")
+        );
+        assert_eq!(
+            grant(json!({"validUntil": 5, "validFrom": null, "fields": [], "scope": null})),
+            None
+        );
+
+        let tuple = |extra: Value| {
+            let mut body = json!({"object": {"kind": "doc", "id": "1"}, "relation": "viewer",
+                "subject": {"object": {"kind": "user", "id": "ana"}}});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            ignored::<Tuple>(&body)
+        };
+        assert_eq!(tuple(json!({"validUntil": 5})).as_deref(), Some("validUntil"));
+        assert_eq!(tuple(json!({"expiresAt": 5, "params": {"any_name": 1}})), None);
+        assert_eq!(tuple(json!({"expires_at": 5})), None);
+
+        let role = |role: Value| ignored::<RoleBody>(&json!({"subject": {"kind": "user", "id": "ana"}, "role": role}));
+        assert_eq!(role(json!({"role": "admin", "validUntil": 5})), None);
+        assert_eq!(
+            role(json!({"role": "admin", "expiresAt": 5})).as_deref(),
+            Some("role.expiresAt")
+        );
+    }
+
+    #[test]
+    fn invented_methods_share_one_label() {
+        for name in ["AAAA", "BBBB", "get"] {
+            assert_eq!(method_label(&Method::from_bytes(name.as_bytes()).unwrap()), "OTHER");
+        }
+        assert_eq!(method_label(&Method::GET), "GET");
+    }
 }

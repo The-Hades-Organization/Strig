@@ -70,8 +70,8 @@ interface Entry {
  * Receives capabilities from the server and decides locally with the same engine.
  *
  * Every decision fails closed: with no capabilities for a scope that contains the resource, while a required
- * revision is not reached, and after a dropped connection, the answer is deny. The client reconnects on its own with
- * a doubling delay.
+ * revision is not reached, after a dropped connection and after the server reports `source_unavailable`, the answer is
+ * deny. The client reconnects, and asks again for what the server could not compute, on its own with a doubling delay.
  *
  * @example
  * ```ts
@@ -121,6 +121,9 @@ export class PermissionClient<P extends string = string> {
   private readonly idleMs: number;
   private idleTimer?: ReturnType<typeof setTimeout>;
   private dropSocket?: () => void;
+  /** Pending request for fresh capabilities after the server could not compute them. */
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryDelay: number;
   /** Set when this client ends the connection itself (to watch another scope), so the entries stay. */
   private restarting = false;
 
@@ -136,6 +139,7 @@ export class PermissionClient<P extends string = string> {
     this.WebSocket = options.WebSocket ?? globalThis.WebSocket;
     this.minDelay = options.reconnectMinMs ?? 500;
     this.maxDelay = options.reconnectMaxMs ?? 10_000;
+    this.retryDelay = this.minDelay;
     this.required = options.minRevision;
     this.idleMs = options.idleTimeoutMs ?? 60_000;
   }
@@ -150,6 +154,27 @@ export class PermissionClient<P extends string = string> {
       this.dropSocket?.();
     }, this.idleMs);
     (this.idleTimer as { unref?: () => void }).unref?.();
+  }
+
+  /**
+   * Asks again for the capabilities the server could not compute: the source may come back without any change to
+   * announce. A `refresh` over WebSocket, a new stream over SSE, with a wait that doubles up to `reconnectMaxMs`.
+   */
+  private retryLater(): void {
+    if (this.retryTimer !== undefined) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      if (this.closed) return;
+      if (this.transport === 'sse') this.restartSse();
+      else if (this.socket?.readyState === 1) this.socket.send(JSON.stringify({ type: 'refresh' }));
+    }, this.retryDelay);
+    (this.retryTimer as { unref?: () => void }).unref?.();
+    this.retryDelay = Math.min(this.retryDelay * 2, this.maxDelay);
+  }
+
+  private cancelRetry(): void {
+    if (this.retryTimer !== undefined) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
   }
 
   private restartSse(): void {
@@ -202,6 +227,8 @@ export class PermissionClient<P extends string = string> {
   close(): void {
     this.closed = true;
     this.entries.clear();
+    this.cancelRetry();
+    this.retryDelay = this.minDelay;
     this.touch();
     this.abort?.abort();
     this.socket?.close();
@@ -309,6 +336,10 @@ export class PermissionClient<P extends string = string> {
         const set = message.set as CapabilitySet;
         context.loadCapabilities(set);
         this.entries.set(scopeToString(message.scope), { scope: message.scope, set, context, revision: message.revision });
+        if (this.scopes.every((scope) => this.entries.has(scopeToString(scope)))) {
+          this.cancelRetry();
+          this.retryDelay = this.minDelay;
+        }
         return this.emit('capabilities', message);
       }
       case 'change':
@@ -317,6 +348,11 @@ export class PermissionClient<P extends string = string> {
         this.entries.clear();
         return this.emit('resync', message);
       case 'error':
+        // The message names no scope, so nothing held is known to be current any more: deny until fresh sets arrive.
+        if (message.message === 'source_unavailable') {
+          this.entries.clear();
+          this.retryLater();
+        }
         return this.emit('error', new Error(message.message));
       default:
         return undefined;
@@ -335,6 +371,7 @@ export class PermissionClient<P extends string = string> {
       }
       if (this.idleTimer !== undefined) clearTimeout(this.idleTimer);
       this.idleTimer = undefined;
+      this.cancelRetry();
       if (this.closed) break;
       // A connection that ended on its own (or went silent) leaves capabilities the server can no
       // longer revoke: drop them, so `can()` denies until the new connection has sent fresh ones.

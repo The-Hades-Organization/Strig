@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Approvals } from '../dist/approvals.js';
 import { load } from '../dist/node.js';
 import type { Grant } from '../dist/index.js';
 import { JsonFileStore, JsonStoreError, openJsonStore } from '../dist/store.js';
@@ -56,7 +57,7 @@ await test('load: corrupt JSON and an unknown version fail closed', async (dir) 
   await assert.rejects(openJsonStore({ path: file(dir) }), code('STORE_CORRUPT'));
   await writeFile(file(dir), '');
   await assert.rejects(openJsonStore({ path: file(dir), createIfMissing: true }), code('STORE_CORRUPT'));
-  await seed(dir, { version: 2, grants: [], roles: {} });
+  await seed(dir, { version: 3, grants: [], roles: {} });
   await assert.rejects(openJsonStore({ path: file(dir) }), code('STORE_VERSION'));
   await seed(dir, { grants: [], roles: {} });
   await assert.rejects(openJsonStore({ path: file(dir) }), code('STORE_VERSION'));
@@ -199,6 +200,63 @@ await test('watch() reloads by itself and reports an error without emptying', as
   }
 });
 
+const ANA = { kind: 'user', id: 'ana' };
+const SERVICE = { kind: 'service', id: 'ana' };
+
+await test('roles belong to a kind and an id: the same id in another kind has its own', async (dir) => {
+  await seed(dir);
+  const store = await openJsonStore({ path: file(dir) });
+  await store.assignRole(SERVICE, { role: 'admin' });
+  assert.deepEqual(store.rolesOf(SERVICE), [{ role: 'admin' }]);
+  assert.deepEqual([store.rolesOf('ana'), store.rolesOf(ANA)], [[], []]);
+  assert.equal(store.subject(ANA).roles, undefined);
+  assert.deepEqual(store.subject(SERVICE).roles, [{ role: 'admin' }]);
+  await store.assignRole('ana', { role: 'member' });
+  assert.deepEqual([store.rolesOf(ANA), store.rolesOf(SERVICE)], [[{ role: 'member' }], [{ role: 'admin' }]]);
+  assert.equal(await store.revokeRole('ana', { role: 'admin' }), false, 'the role of the service is not the one of the user');
+  assert.equal(await store.revokeRole(ANA, { role: 'member' }), true);
+  assert.deepEqual((await openJsonStore({ path: file(dir) })).snapshot(), { version: 2, grants: [], roles: {}, rolesByKind: { service: { ana: [{ role: 'admin' }] } } });
+  await store.setRoles(SERVICE, []);
+  assert.deepEqual((await openJsonStore({ path: file(dir) })).snapshot(), { version: 1, grants: [], roles: {} }, 'back to the first version');
+});
+
+await test('a file with roles by id only holds for users and for no other kind', async (dir) => {
+  const roles = { ana: [{ role: 'admin' }], 'service:ana': [{ role: 'member' }] };
+  await seed(dir, { version: 1, grants: [], roles });
+  const store = await openJsonStore({ path: file(dir) });
+  assert.deepEqual(store.subject(ANA).roles, [{ role: 'admin' }]);
+  assert.equal(store.subject(SERVICE).roles, undefined);
+  assert.deepEqual(store.rolesOf(SERVICE), []);
+  await store.addGrant(grant('g1'));
+  assert.deepEqual(JSON.parse(await readFile(file(dir), 'utf8')), { version: 1, grants: [grant('g1')], roles }, 'nothing is lost or moved by a write');
+  // The migration of an id that belonged to a service.
+  await store.setRoles(SERVICE, store.rolesOf('ana'));
+  await store.setRoles('ana', []);
+  const after = await openJsonStore({ path: file(dir) });
+  assert.deepEqual([after.rolesOf(SERVICE), after.rolesOf(ANA)], [[{ role: 'admin' }], []]);
+});
+
+await test('roles by kind of the wrong shape fail closed', async (dir) => {
+  for (const rolesByKind of [[], { service: [] }, { service: { ana: 'admin' } }, { service: { ana: [{}] } }, { user: { ana: [{ role: 'admin' }] } }]) {
+    await seed(dir, { version: 2, grants: [], roles: {}, rolesByKind });
+    await assert.rejects(openJsonStore({ path: file(dir) }), code('STORE_CORRUPT'), JSON.stringify(rolesByKind));
+  }
+});
+
+await test('any text is a valid id or kind, and a subject without an id holds nothing', async (dir) => {
+  await seed(dir);
+  const store = await openJsonStore({ path: file(dir) });
+  for (const name of ['constructor', '__proto__', 'toString']) {
+    for (const who of [name, { kind: name, id: name }]) {
+      assert.deepEqual(store.rolesOf(who), []);
+      await store.assignRole(who, { role: 'member' });
+      assert.deepEqual((await openJsonStore({ path: file(dir) })).rolesOf(who), [{ role: 'member' }]);
+    }
+  }
+  assert.deepEqual(store.rolesOf({ kind: 'service' }), []);
+  await assert.rejects(store.assignRole({ kind: 'service' }, { role: 'admin' }), code('STORE_INVALID'));
+});
+
 for (const backend of ['native', 'wasm'] as const) {
   await test(`${backend}: apply approved persists, refused does not write; the store feeds the provider`, async (dir) => {
     const { Engine, Context } = await load({ backend });
@@ -235,6 +293,35 @@ for (const backend of ['native', 'wasm'] as const) {
     await sleep(0);
     const subject = store.subject({ kind: 'user', id: 'ana' });
     assert.equal(engine.check(context, { subject, permission: 'project.view', resource: { path: [{ kind: 'project', id: 'p1' }] } }), true);
+  });
+
+  await test(`${backend}: a role change of one kind of subject neither reads nor writes the roles of another`, async (dir) => {
+    const { Engine } = await load({ backend });
+    const engine = new Engine({ ...SPEC, catalog: { ...SPEC.catalog, mutuallyExclusive: [{ name: 'duties', of: 'roles', members: ['member', 'auditor'], anchor: 'org' }] } });
+    await seed(dir, { version: 1, grants: [], roles: { ana: [{ role: 'admin' }] } });
+    const store = await openJsonStore({ path: file(dir) });
+    const actor = { kind: 'user', id: 'root' };
+    const given = await store.apply(engine, { actor, mutation: { assign_role: { subject: SERVICE, role: { role: 'auditor' } } }, invariants: [{ kind: 'separation_of_duties' }] });
+    assert.ok(given.ok, JSON.stringify(given));
+    assert.deepEqual([store.rolesOf(ANA), store.rolesOf(SERVICE)], [[{ role: 'admin' }], [{ role: 'auditor' }]]);
+    const taken = await store.apply(engine, { actor, mutation: { revoke_role: { subject: SERVICE, role: { role: 'auditor' } } } });
+    assert.ok(taken.ok, JSON.stringify(taken));
+    assert.deepEqual([store.rolesOf(ANA), store.rolesOf(SERVICE)], [[{ role: 'admin' }], []]);
+  });
+
+  await test(`${backend}: approvePending judges and changes the roles of the kind the request names`, async (dir) => {
+    const { Engine } = await load({ backend });
+    const resource = { path: [{ kind: 'project', id: 'p1' }] };
+    const manage = grant('m', { subject: { kind: 'role', id: 'admin' } });
+    await seed(dir, { version: 1, grants: [manage], roles: { ana: [{ role: 'admin' }] } });
+    const store = await openJsonStore({ path: file(dir) });
+    const flow = new Approvals(new Engine(SPEC), store.pendingStore, { approval: [{ kind: 'assign_role', permission: 'project.view', resource }] });
+    await flow.propose({ kind: 'user', id: 'bob' }, { assign_role: { subject: SERVICE, role: { role: 'member' } } }, store.grants(), { id: 'r1' });
+    const other = await store.approvePending(flow, 'r1', store.subject(SERVICE));
+    assert.equal(other.ok, false, 'the service does not hold what the user holds');
+    const done = await store.approvePending(flow, 'r1', store.subject(ANA));
+    assert.ok(done.ok, JSON.stringify(done));
+    assert.deepEqual([store.rolesOf(ANA), store.rolesOf(SERVICE)], [[{ role: 'admin' }], [{ role: 'member' }]]);
   });
 }
 

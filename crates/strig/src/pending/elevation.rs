@@ -952,27 +952,20 @@ impl<'a> Elevations<'a> {
                 &approval_rule,
             ));
         }
-        let original = request.clone();
-        if !request.is_due(review.now) {
-            let mut opened = request.clone();
-            opened.mutation = mutation;
-            if let Some(opened_info) = opened.elevation.as_mut() {
-                opened_info.valid_until = until;
-            }
-            self.store.update(opened)?;
-        }
         let meta = elevation_meta(review.meta, id, &info);
-        let outcome = approvals.approve(&Review { meta: &meta, ..*review }, approver, id);
-        if outcome.is_err() {
-            // A refused approver or change leaves the request as it was filed.
-            if let Ok(Some(stored)) = self.store.get(id)
-                && stored.is_pending()
-                && stored != original
-            {
-                let _ = self.store.update(original);
-            }
+        let review = &Review { meta: &meta, ..*review };
+        if request.is_due(review.now) {
+            // Closes the request and reports that it expired.
+            return approvals.approve(review, approver, id);
         }
-        outcome
+        // The window opens now. It goes to the store only with the decision: writing it before the
+        // approver is judged would let another decision read a request half changed.
+        let mut opened = request;
+        opened.mutation = mutation;
+        if let Some(opened_info) = opened.elevation.as_mut() {
+            opened_info.valid_until = until;
+        }
+        approvals.approve_request(review, approver, opened, approval_rule)
     }
 
     /// `approver` refuses request `id`, with a `reason`: [`Approvals::reject`].

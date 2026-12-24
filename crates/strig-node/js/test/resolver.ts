@@ -176,6 +176,55 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.throws(() => new Engine(SPEC, { resolver: { resourcePath: 'x' as never } }), code('INVALID_INPUT'));
     assert.throws(() => new Engine(SPEC, { resolver: 1 as never }), code('INVALID_INPUT'));
   });
+
+  await test(tag('a batch gives the same answers as one call per request when the roles depend on attrs'), async () => {
+    const byTenant = (s: { attrs?: Record<string, unknown> }) => (s.attrs?.tenant === 't1' ? ['member'] : []);
+    const engine = new Engine(SPEC, { resolver: { subjectRoles: byTenant } });
+    const one = ask({ ...ana, attrs: { tenant: 't1' } }, full);
+    const two = ask({ ...ana, attrs: { tenant: 't2' } }, full);
+    const none = ask(ana, full);
+    for (const batch of [[one, two, none], [none, two, one], [two, one]]) {
+      const alone = batch.map((r) => engine.check(ctx(), r));
+      assert.deepEqual(engine.checkMany(ctx(), batch), alone);
+      assert.deepEqual(await engine.checkManyAsync(ctx(), batch), alone);
+      assert.deepEqual(engine.explainMany(ctx(), batch).map((e) => e.decision.effect === 'allow'), alone);
+    }
+  });
+
+  await test(tag('a batch shares a lookup only between subjects with equal data'), () => {
+    const seen: unknown[] = [];
+    const engine = new Engine(SPEC, { resolver: { subjectRoles: (s) => { seen.push(s.attrs); return ['member']; } } });
+    const lookups = (...attrs: unknown[]) => {
+      seen.length = 0;
+      try {
+        engine.checkMany(ctx(), attrs.map((a) => ask({ ...ana, attrs: a as object }, full)));
+      } catch {
+        // The engine refuses attrs that are not plain data; what was asked of the resolver is what matters here.
+      }
+      return seen.length;
+    };
+    assert.equal(lookups({ a: 1, b: { c: [1, 2] } }, { b: { c: [1, 2] }, a: 1 }), 1, 'the order of the keys does not matter');
+    assert.equal(lookups({ a: 1 }, { a: '1' }, { a: true }, { a: 'true' }, { a: null }, { a: 'null' }, {}), 7, 'types are told apart');
+    assert.equal(lookups({ a: ['x', 'y'] }, { a: ['x,y'] }, { a: '["x","y"]' }, { a: { 0: 'x', 1: 'y' } }), 4, 'shapes are told apart');
+    assert.equal(lookups({ a: undefined }, {}, { a: Number.NaN }, { a: null }, { a: 1n }, { a: 1 }), 6);
+    assert.equal(lookups({ a: 'x","b":"y' }, { a: 'x', b: 'y' }), 2, 'text cannot imitate a key');
+    assert.equal(lookups({ a: new Date(1) }, { a: new Date(2) }), 2, 'data that cannot be compared is not shared');
+    assert.equal(lookups({ a: new Map([[1, 1]]) }, { a: new Map([[1, 2]]) }), 2);
+    const cycle = (n: number) => { const o: Record<string, unknown> = { n }; o.self = o; return o; };
+    assert.equal(lookups(cycle(1), cycle(2)), 2);
+  });
+
+  await test(tag('a batch gives resourcePath each distinct step it asks about'), () => {
+    const engine = new Engine(SPEC, {
+      resolver: {
+        subjectRoles: () => ['member'],
+        resourcePath: (r) => [{ kind: r.kind, id: r.id }, { kind: 'project', id: 'p1' }].slice(0, (r as { region?: string }).region === 'eu' ? 2 : 1),
+      },
+    });
+    const at = (region: string) => ask(ana, { path: [{ kind: 'document', id: 'd1', region }] });
+    const batch = [at('us'), at('eu'), at('us')];
+    assert.deepEqual(engine.checkMany(ctx(), batch), [false, true, false]);
+  });
 }
 
 if (failures > 0) console.log(`${failures} resolver test(s) failed`);

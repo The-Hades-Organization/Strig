@@ -194,3 +194,96 @@ fn revoking_a_role_that_carries_a_deny_requires_holding_what_it_blocked() {
         .apply(&engine, &Subject::user("boss"), &grants, &revoke, None)
         .expect("the actor holds delete");
 }
+
+/// What `lead`, holding `held`, may hand out to `bob` at instant 150.
+fn hands_out(lead: &Subject, held: &[Grant], given: Grant) -> Result<Vec<Grant>, Vec<Violation>> {
+    governance()
+        .at(150)
+        .apply(&engine(), lead, held, &Mutation::Add(given), None)
+}
+
+#[test]
+fn a_temporary_holder_hands_out_only_what_ends_with_it() {
+    let held = [allow("l", "lead", "project.edit").valid_between(100, 200)];
+    let given = || allow("b", "bob", "project.edit");
+    for too_long in [
+        given(),
+        given().valid_between(100, 201),
+        given().valid_between(300, 400),
+    ] {
+        assert_eq!(refused(hands_out(&lead(), &held, too_long)), "no_escalation");
+    }
+    assert!(hands_out(&lead(), &held, given().valid_between(100, 200)).is_ok());
+    assert!(hands_out(&lead(), &held, given().valid_between(160, 170)).is_ok());
+}
+
+#[test]
+fn any_lasting_way_of_holding_lifts_the_limit() {
+    let given = || allow("b", "bob", "project.edit");
+    let temporary = allow("l1", "lead", "project.edit").valid_between(100, 200);
+    let lasting = [temporary.clone(), allow("l2", "lead", "project.edit")];
+    assert!(hands_out(&lead(), &lasting, given()).is_ok());
+
+    // The one that lasts must also be the one whose condition the grant carries.
+    let mixed = [temporary, allow("l2", "lead", "project.edit").when(in_finance())];
+    assert_eq!(refused(hands_out(&lead(), &mixed, given())), "no_escalation");
+    assert!(hands_out(&lead(), &mixed, given().when(in_finance())).is_ok());
+}
+
+#[test]
+fn the_window_of_the_actors_role_limits_what_it_hands_out() {
+    let held = [Grant::allow(
+        "r",
+        SubjectMatcher::role("editor"),
+        "project.edit",
+        on_projects(),
+    )];
+    let given = || allow("b", "bob", "project.edit");
+    let temporary = Subject::user("lead").with_assignment(role("editor").valid_between(100, 200));
+    assert_eq!(refused(hands_out(&temporary, &held, given())), "no_escalation");
+    assert!(hands_out(&temporary, &held, given().valid_between(100, 200)).is_ok());
+
+    let assign = |role| Mutation::AssignRole {
+        subject: Subject::user("bob"),
+        role,
+    };
+    let judge = |actor: &Subject, role| governance().at(150).apply(&engine(), actor, &held, &assign(role), None);
+    assert_eq!(refused(judge(&temporary, role("editor"))), "no_escalation");
+    assert!(judge(&temporary, role("editor").valid_between(100, 200)).is_ok());
+    assert!(judge(&Subject::user("lead").with_role("editor"), role("editor")).is_ok());
+
+    // Two assignments with a gap between them do not add up to one that covers both.
+    let gap = Subject::user("lead")
+        .with_assignment(role("editor").valid_between(100, 200))
+        .with_assignment(role("editor").valid_between(300, 400));
+    assert_eq!(
+        refused(hands_out(&gap, &held, given().valid_between(100, 400))),
+        "no_escalation"
+    );
+}
+
+#[test]
+fn a_deny_that_a_temporary_grant_outranks_counts_once_the_grant_ends() {
+    let mut builder = Catalog::builder().target_kinds(["project", "org"]);
+    builder = builder.permission(PermissionDef::new("project.edit").targets(["project", "org"]));
+    let engine = Engine::builder(builder.build().unwrap())
+        .strategy(strig::MostSpecific)
+        .build()
+        .unwrap();
+    let on = |id: &str, target| Grant::allow(id, SubjectMatcher::user("lead"), "project.edit", target);
+    let p1 = || TargetSelector::exact("project", "p1");
+    let org = || TargetSelector::exact("org", "a");
+    let scope = || strig::Anchor::new("org", "a");
+    let held = [
+        on("temporary", p1()).scoped(scope()).valid_between(100, 200),
+        Grant::deny("blocked", SubjectMatcher::user("lead"), "project.edit", org()),
+        on("lasting", TargetSelector::kind("org")),
+    ];
+    let given = |until| {
+        let grant = Grant::allow("b", SubjectMatcher::user("bob"), "project.edit", p1()).scoped(scope());
+        Mutation::Add(if until { grant.valid_between(100, 200) } else { grant })
+    };
+    let judge = |until| governance().at(150).apply(&engine, &lead(), &held, &given(until), None);
+    assert_eq!(refused(judge(false)), "no_escalation");
+    assert!(judge(true).is_ok());
+}

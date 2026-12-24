@@ -69,12 +69,43 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
   return (typeof value === 'object' || typeof value === 'function') && value !== null && typeof (value as { then?: unknown }).then === 'function';
 }
 
-function subjectKey(subject: SubjectLike): string {
-  return JSON.stringify([subject.kind, subject.id ?? null]);
-}
+const MAX_KEY_DEPTH = 32;
 
-function anchorKey(anchor: Anchor): string {
-  return JSON.stringify([anchor.kind, anchor.id ?? null]);
+/**
+ * A text two values share only when a resolver cannot tell them apart: the type of every value is kept and object keys
+ * are sorted. `undefined` when the value is not plain data (a class instance, a function, an accessor, a cycle...).
+ */
+function stableKey(value: unknown, depth = 0): string | undefined {
+  switch (typeof value) {
+    case 'string':
+      return JSON.stringify(value);
+    case 'number':
+      return Object.is(value, -0) ? '-0' : String(value);
+    case 'bigint':
+      return `${value}n`;
+    case 'boolean':
+    case 'undefined':
+      return String(value);
+    case 'object':
+      break;
+    default:
+      return undefined;
+  }
+  if (value === null) return 'null';
+  if (depth >= MAX_KEY_DEPTH) return undefined;
+  const list = Array.isArray(value);
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (list ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) return undefined;
+  const parts: string[] = [];
+  for (const name of Reflect.ownKeys(value).filter((k) => !(list && k === 'length')).sort((a, b) => (String(a) < String(b) ? -1 : 1))) {
+    const field = Object.getOwnPropertyDescriptor(value, name);
+    if (typeof name !== 'string' || !field?.enumerable || !('value' in field)) return undefined;
+    const inner = stableKey(field.value, depth + 1);
+    if (inner === undefined) return undefined;
+    parts.push(`${JSON.stringify(name)}:${inner}`);
+  }
+  // The length tells apart lists that differ only in holes at the end.
+  return list ? `[${value.length}|${parts.join()}]` : `${proto === null ? '~' : ''}{${parts.join()}}`;
 }
 
 function wellAnchor(value: unknown): value is Anchor {
@@ -111,18 +142,49 @@ function needsRoles(state: State, subject: SubjectLike): boolean {
   return Boolean(state.hooks.subjectRoles) && typeof subject === 'object' && subject !== null && subject.roles === undefined;
 }
 
-/** What the batch of items needs from the application, once per distinct subject and resource. */
-function collect(state: State, items: Array<{ subject?: SubjectLike; resource?: ResourceLike }>): Map<string, Lookup> {
+interface Item {
+  subject?: SubjectLike;
+  resource?: ResourceLike;
+}
+
+/** The lookups that answer one item: keys into the outcomes. */
+interface ItemKeys {
+  subject?: string;
+  resource?: string;
+}
+
+interface Collected {
+  lookups: Map<string, Lookup>;
+  /** One entry per item, in the order of the items. */
+  keys: ItemKeys[];
+}
+
+/**
+ * What the batch of items needs from the application. Items share a lookup only when the resolver would receive the
+ * same data for them; data that cannot be compared gets a lookup of its own.
+ */
+function collect(state: State, items: Item[]): Collected {
   const lookups = new Map<string, Lookup>();
-  for (const { subject, resource } of items) {
+  const ask = (group: 's' | 'r', at: number, input: object, run: Lookup): string => {
+    const same = stableKey(input);
+    const key = same === undefined ? `${group}#${at}` : `${group}=${same}`;
+    if (!lookups.has(key)) lookups.set(key, run);
+    return key;
+  };
+  const keys = items.map(({ subject, resource }, at) => {
+    const out: ItemKeys = {};
     if (subject && needsRoles(state, subject)) {
       const who = { kind: subject.kind, ...(subject.id === undefined ? {} : { id: subject.id }), ...(subject.attrs === undefined ? {} : { attrs: subject.attrs }) };
-      lookups.set(`s${subjectKey(subject)}`, () => state.hooks.subjectRoles!(who));
+      out.subject = ask('s', at, who, () => state.hooks.subjectRoles!(who));
     }
     const anchor = resource && needsPath(state, resource);
-    if (anchor) lookups.set(`r${anchorKey(anchor)}`, () => state.hooks.resourcePath!({ ...anchor }));
-  }
-  return lookups;
+    if (anchor) {
+      const what = { ...anchor };
+      out.resource = ask('r', at, what, () => state.hooks.resourcePath!(what));
+    }
+    return out;
+  });
+  return { lookups, keys };
 }
 
 function runSync(lookups: Map<string, Lookup>): Map<string, Outcome> {
@@ -166,18 +228,18 @@ async function runAsync(state: State, lookups: Map<string, Lookup>): Promise<Map
 }
 
 /** The request with the data filled in, or `undefined` when something it needs could not be resolved. */
-function fill<T extends { subject?: SubjectLike; resource?: ResourceLike }>(state: State, item: T, outcomes: Map<string, Outcome>): T | undefined {
+function fill<T extends Item>(state: State, item: T, keys: ItemKeys | undefined, outcomes: Map<string, Outcome>): T | undefined {
   const out: T = { ...item };
   const { subject, resource } = item;
   if (subject && needsRoles(state, subject)) {
-    const got = outcomes.get(`s${subjectKey(subject)}`);
+    const got = outcomes.get(keys?.subject ?? '');
     const roles = got?.ok ? lookupRoles(got.value) : undefined;
     if (!roles) return undefined;
     out.subject = { ...subject, roles };
   }
   const anchor = resource && needsPath(state, resource);
   if (resource && anchor) {
-    const got = outcomes.get(`r${anchorKey(anchor)}`);
+    const got = outcomes.get(keys?.resource ?? '');
     const path = got?.ok ? lookupPath(anchor, got.value) : undefined;
     if (!path) return undefined;
     out.resource = { ...resource, path };
@@ -242,15 +304,15 @@ function define(proto: object, name: string, value: AnyFn): void {
 /** Rewrites the arguments of one call; `null` when the call must be refused as a whole. */
 type Prepared = { call: unknown[]; done: (result: unknown) => unknown } | { refuse: true };
 
-function prepare(state: State, shape: Shape, deny: Deny | undefined, args: unknown[]): { items: Array<{ subject?: SubjectLike; resource?: ResourceLike }>; finish: (outcomes: Map<string, Outcome>) => Prepared } {
+function prepare(state: State, shape: Shape, deny: Deny | undefined, args: unknown[]): { items: Item[]; finish: (outcomes: Map<string, Outcome>, keys: ItemKeys[]) => Prepared } {
   if (shape === 'single') {
     const request = args[1] as RequestLike;
     // Not a request: the engine refuses it with its own error.
     if (!request || typeof request !== 'object') return { items: [], finish: () => ({ call: args, done: (r) => r }) };
     return {
       items: [request],
-      finish(got) {
-        const filled = fill(state, request, got);
+      finish(got, keys) {
+        const filled = fill(state, request, keys[0], got);
         if (!filled) {
           if (deny) return { call: [], done: () => deny() };
           return { refuse: true };
@@ -262,12 +324,12 @@ function prepare(state: State, shape: Shape, deny: Deny | undefined, args: unkno
   }
   if (shape === 'many') {
     const requests = args[1] as RequestLike[];
-    const items = Array.isArray(requests) ? requests.filter((r) => r && typeof r === 'object') : [];
+    const items = Array.isArray(requests) ? requests.map((r): Item => (r && typeof r === 'object' ? r : {})) : [];
     return {
       items,
-      finish(got) {
+      finish(got, keys) {
         if (!Array.isArray(requests)) return { call: args, done: (r) => r };
-        const filled: Array<RequestLike | undefined> = requests.map((r) => (r && typeof r === 'object' ? fill(state, r, got) : r));
+        const filled: Array<RequestLike | undefined> = requests.map((r, at) => (r && typeof r === 'object' ? fill(state, r, keys[at], got) : r));
         if (!deny && filled.some((r) => r === undefined)) return { refuse: true };
         for (const r of filled) if (r) validate(state, r.permission, r.subject, r.resource);
         const keep = filled.filter((r): r is RequestLike => r !== undefined);
@@ -288,9 +350,9 @@ function prepare(state: State, shape: Shape, deny: Deny | undefined, args: unkno
   const resources = options && typeof options === 'object' && Array.isArray(options.resources) ? options.resources : [];
   return {
     items: [{ subject }, ...resources.map((resource) => ({ resource }))],
-    finish(got) {
-      const filled = subject && typeof subject === 'object' ? fill(state, { subject }, got) : { subject };
-      const rest = resources.map((resource) => (resource && typeof resource === 'object' ? fill(state, { resource }, got) : { resource }));
+    finish(got, keys) {
+      const filled = subject && typeof subject === 'object' ? fill(state, { subject }, keys[0], got) : { subject };
+      const rest = resources.map((resource, at) => (resource && typeof resource === 'object' ? fill(state, { resource }, keys[at + 1], got) : { resource }));
       if (!filled || rest.some((r) => r === undefined)) return { refuse: true };
       validate(state, args[2], filled.subject, undefined);
       for (const r of rest) validate(state, undefined, undefined, r!.resource);
@@ -313,7 +375,8 @@ function install(proto: Record<string, unknown>): void {
       const state = states.get(this as object);
       if (!state) return original.apply(this, args);
       const plan = prepare(state, shape, deny, args);
-      const prepared = plan.finish(runSync(collect(state, plan.items)));
+      const { lookups, keys } = collect(state, plan.items);
+      const prepared = plan.finish(runSync(lookups), keys);
       if ('refuse' in prepared) return failed();
       return prepared.done(callOrSkip(original, this, prepared, shape));
     });
@@ -323,7 +386,8 @@ function install(proto: Record<string, unknown>): void {
         const state = states.get(this as object);
         if (!state) return (this as Record<string, AnyFn>)[name]!.apply(this, args);
         const plan = prepare(state, shape, deny, args);
-        const prepared = plan.finish(await runAsync(state, collect(state, plan.items)));
+        const { lookups, keys } = collect(state, plan.items);
+        const prepared = plan.finish(await runAsync(state, lookups), keys);
         if ('refuse' in prepared) return failed();
         return prepared.done(callOrSkip(original, this, prepared, shape));
       });

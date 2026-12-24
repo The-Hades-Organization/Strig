@@ -4,6 +4,7 @@
 [server]
 listen = "0.0.0.0:8080"
 shutdown_grace_secs = 20
+# max_connections = 4096     # keep it below the file descriptor limit
 
 [policy]
 # required, unless [reload.git] or [reload.s3] supplies it: a .strig file, a JSON spec, or a directory
