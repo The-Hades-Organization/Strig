@@ -361,27 +361,74 @@ const NEXT_REQUEST: Duration = Duration::from_secs(75);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Drives `connection`; once `ending` completes it takes no further request and ends after the current
-/// one.
-async fn run_until<C: GracefulConnection>(connection: C, ending: impl Future<Output = ()>) -> Result<(), C::Error> {
-    tokio::pin!(connection, ending);
-    tokio::select! {
-        result = connection.as_mut() => return result,
-        () = &mut ending => connection.as_mut().graceful_shutdown(),
-    }
-    connection.await
+/// The requests of one connection.
+#[derive(Default)]
+struct Requests {
+    /// The first one has arrived.
+    started: bool,
+    running: usize,
 }
 
+/// Counts a request as running until it is dropped.
+struct Running(tokio::sync::watch::Sender<Requests>);
+
+impl Running {
+    fn start(requests: &tokio::sync::watch::Sender<Requests>) -> Self {
+        requests.send_modify(|r| {
+            r.started = true;
+            r.running += 1;
+        });
+        Self(requests.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.send_modify(|r| r.running -= 1);
+    }
+}
+
+/// Drives `connection`; once `ending` completes it takes no further request and ends after the current
+/// one. When `ending` gives the requests of the connection, its slot is wanted: a peer that does not
+/// close with nothing running is not waited for past [`LAST_WORDS`].
+async fn run_until<C: GracefulConnection>(
+    connection: C,
+    ending: impl Future<Output = Option<tokio::sync::watch::Receiver<Requests>>>,
+) -> Result<(), C::Error> {
+    tokio::pin!(connection, ending);
+    let wanted = tokio::select! {
+        result = connection.as_mut() => return result,
+        wanted = &mut ending => wanted,
+    };
+    connection.as_mut().graceful_shutdown();
+    let Some(mut requests) = wanted else {
+        return connection.await;
+    };
+    let idle = async {
+        let _ = requests.wait_for(|r| r.running == 0).await;
+        tokio::time::sleep(LAST_WORDS).await;
+    };
+    tokio::select! {
+        result = connection => result,
+        () = idle => Ok(()),
+    }
+}
+
+/// Time a new connection has to send its request before it can be asked to make room.
+const SETTLE_IN: Duration = Duration::from_secs(2);
+/// Time a connection asked to make room has to deliver its last answer and close.
+const LAST_WORDS: Duration = Duration::from_secs(5);
 /// Most connections `max_connections` can allow.
 const MAX_SLOTS: u32 = 1 << 20;
-/// How often the open connections are told again to make room, while a new one waits for a slot.
+/// How often one more open connection is asked to make room, while a new one waits for a slot.
 const MAKE_ROOM: Duration = Duration::from_millis(250);
 
 /// Serves `router` on `listener`, at most `max_connections` at a time, until `shutdown` completes, then
 /// waits up to `grace` for requests in flight.
 ///
-/// With every slot taken, the open connections end after the request they are on, and the ones that are
-/// idle end at once, so holding connections open is not enough to keep others out.
+/// When a connection arrives and every slot is taken, open ones are asked to make room, one at a time: an
+/// idle one ends at once and a busy one after its request, so holding connections open is not enough to
+/// keep others out.
 pub async fn serve(
     listener: TcpListener,
     router: Router,
@@ -396,17 +443,6 @@ pub async fn serve(
     let (closing, close) = tokio::sync::watch::channel(false);
     let make_room = Arc::new(Notify::new());
     'accepting: loop {
-        // Until a slot is free the next connections wait in the backlog of the socket.
-        let slot = loop {
-            if slots.available_permits() == 0 {
-                make_room.notify_waiters();
-            }
-            tokio::select! {
-                slot = Arc::clone(&slots).acquire_owned() => break slot,
-                () = tokio::time::sleep(MAKE_ROOM) => {}
-                () = &mut shutdown => break 'accepting,
-            }
-        };
         let (stream, peer): (_, SocketAddr) = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
@@ -416,13 +452,28 @@ pub async fn serve(
                     continue;
                 }
             },
-            () = &mut shutdown => break 'accepting,
+            () = &mut shutdown => break,
+        };
+        // This connection waits for its slot here, and the ones after it in the backlog of the socket.
+        let slot = loop {
+            if slots.available_permits() == 0 {
+                make_room.notify_one();
+            }
+            tokio::select! {
+                slot = Arc::clone(&slots).acquire_owned() => break slot,
+                () = tokio::time::sleep(MAKE_ROOM) => {}
+                () = &mut shutdown => break 'accepting,
+            }
         };
         let inner = TowerToHyperService::new(router.clone());
-        let (first_request, mut started) = tokio::sync::watch::channel(false);
+        let (requests, seen) = tokio::sync::watch::channel(Requests::default());
         let service = hyper::service::service_fn(move |request| {
-            first_request.send_replace(true);
-            inner.call(request)
+            let running = Running::start(&requests);
+            let answer = inner.call(request);
+            async move {
+                let _running = running;
+                answer.await
+            }
         });
         let tls = tls.clone();
         let (mut close, make_room) = (close.clone(), Arc::clone(&make_room));
@@ -438,10 +489,16 @@ pub async fn serve(
                 .timer(TokioTimer::new())
                 .keep_alive_interval(PING_EVERY)
                 .keep_alive_timeout(PING_TIMEOUT);
+            let mut ours = seen.clone();
             let ending = async {
+                let asked = async {
+                    // One that has just arrived gets a moment to send its request.
+                    let _ = tokio::time::timeout(SETTLE_IN, ours.wait_for(|r| r.started)).await;
+                    make_room.notified().await;
+                };
                 tokio::select! {
-                    _ = close.wait_for(|closing| *closing) => {}
-                    () = make_room.notified() => {}
+                    _ = close.wait_for(|closing| *closing) => None,
+                    () = asked => Some(seen.clone()),
                 }
             };
             let connection = async {
@@ -458,8 +515,9 @@ pub async fn serve(
             };
             // The timeouts of the builder start once it knows the protocol, so a peer that sends
             // nothing, or half a request, is timed here.
+            let mut started = seen.clone();
             let stalled = async {
-                if tokio::time::timeout(FIRST_REQUEST, started.wait_for(|s| *s))
+                if tokio::time::timeout(FIRST_REQUEST, started.wait_for(|r| r.started))
                     .await
                     .is_ok()
                 {

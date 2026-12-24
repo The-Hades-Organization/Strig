@@ -618,7 +618,7 @@ export declare class PermissionClient<P extends string = string> {
      */
     private retryLater;
     private cancelRetry;
-    /** Opens another SSE stream and only then lets go of the current one, so nothing is missed in between. */
+    /** Opens another SSE stream and lets go of the current one only when the new one has spoken, so nothing is missed in between. */
     private replaceSse;
     /** After a change of stream, a set the new one does not renew gets no more revocations: it is dropped after a while. */
     private expectRenewal;
@@ -4332,7 +4332,8 @@ export declare class JsonFileStore {
     readonly recertStore: RecertStore;
     /**
      * Approves a pending request over the grants the file holds right now. The grants (and, in a role change, the
-     * assignments) and the decision reach the file in one write, so a failed write leaves the request pending.
+     * assignments) and the decision reach the file in one write, so a failed write leaves the request pending. What an
+     * `onChange` listener writes meanwhile is a write of its own: it succeeds or fails by itself.
      */
     approvePending(approvals: Approvals, id: string, approver: Subject, options?: Omit<DecideOptions, 'persist'>): Promise<ResolveResult>;
     /** `subject` with the assignments the file holds for it, and no others. */
@@ -4341,9 +4342,13 @@ export declare class JsonFileStore {
     private step;
     /** Keeps what was read as the snapshot, unless it is a draft that has not reached the file. */
     private remember;
-    private draft;
-    /** One write of the draft. What a listener adds meanwhile stays in the draft, for the next one. */
+    private queued;
+    /** Writes the decision that waits, if there is one. */
     private flush;
+    /** Writes a change that is not part of the decision, and repeats it over the decision that waits. */
+    private writeThrough;
+    /** `commit` inside a step: the write is done, so a listener that throws does not turn it into a failure. */
+    private announce;
     /** Whether the grant existed. */
     removeGrant(id: string): Promise<boolean>;
     /** Adds the assignment to a user (a string is a user id) or to any subject (kind and id); the same one twice changes nothing. */
@@ -4361,6 +4366,11 @@ export declare class JsonFileStore {
     private withStoredRoles;
     private loaded;
     private serial;
+    /**
+     * One change over what the file holds, and whether there was anything to write. It resolves once the file has it. Only a
+     * change to the request under decision (`requestId`) waits, inside `approvePending`, to be written with the grants.
+     */
+    private edit;
     private mutate;
     private commit;
     private readFresh;

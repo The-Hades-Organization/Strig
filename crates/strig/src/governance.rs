@@ -1371,6 +1371,8 @@ struct Conferred<'a> {
     keys: Vec<String>,
     /// When what is handed out ends: the window of the grant and, for a role, of the assignment.
     until: Option<u64>,
+    /// When it starts, 0 for at once.
+    from: u64,
 }
 
 fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
@@ -1393,6 +1395,7 @@ fn conferred<'a>(engine: &Engine, proposal: &Proposal<'a>) -> Vec<Conferred<'a>>
             resource: grant_resource(grant, None),
             keys: conferred_keys(engine, &grant.permission),
             until: grant.valid_until,
+            from: grant.valid_from.unwrap_or(0),
         }],
         Mutation::AssignRole { role, .. } if !role.validity().has_ended(proposal.now) => {
             let roles = engine.roles().expand([role.role.as_str()]);
@@ -1406,6 +1409,7 @@ fn conferred<'a>(engine: &Engine, proposal: &Proposal<'a>) -> Vec<Conferred<'a>>
                     resource: grant_resource(grant, role.scope.as_ref()),
                     keys: conferred_keys(engine, &grant.permission),
                     until: earliest(grant.valid_until, role.valid_until),
+                    from: grant.valid_from.max(role.valid_from).unwrap_or(0),
                 })
                 .collect()
         }
@@ -1427,6 +1431,7 @@ fn unlocked<'a>(engine: &Engine, proposal: &Proposal<'a>) -> Vec<Conferred<'a>> 
                 resource: grant_resource(grant, None),
                 keys: conferred_keys(engine, &grant.permission),
                 until: grant.valid_until,
+                from: grant.valid_from.unwrap_or(0),
             })
             .into_iter()
             .collect(),
@@ -1442,6 +1447,7 @@ fn unlocked<'a>(engine: &Engine, proposal: &Proposal<'a>) -> Vec<Conferred<'a>> 
                     resource: grant_resource(grant, role.scope.as_ref()),
                     keys: conferred_keys(engine, &grant.permission),
                     until: earliest(grant.valid_until, role.valid_until),
+                    from: grant.valid_from.max(role.valid_from).unwrap_or(0),
                 })
                 .collect()
         }
@@ -1855,7 +1861,7 @@ impl NoEscalation {
                                 .all(|at| engine.selects_at(ctx, &request, &t.grant, anchor, *at))
                         })
                 };
-                if !holds_with(&|t| carries(t) && lasts(t)) || denied_later(engine, proposal, ctx, &request, c.until) {
+                if !holds_with(&|t| carries(t) && lasts(t)) || denied_later(engine, proposal, ctx, &request, c) {
                     return Err(Violation::new(
                         self.name_of(),
                         format!(
@@ -1915,21 +1921,23 @@ fn instants_until(actor: &Subject, now: Option<u64>, until: Option<u64>) -> Vec<
         .collect()
 }
 
-/// Whether a `deny` that has not started yet takes `request` from the actor before `until`: one whose
-/// window opens later, or one of a role that is assigned from later on.
+/// Whether a `deny` that has not started yet takes `request` from the actor while they would have
+/// handed it out: one whose window opens later, or one of a role that is assigned from later on.
 fn denied_later(
     engine: &Engine,
     proposal: &Proposal<'_>,
     ctx: &Context<'_>,
     request: &Request<'_>,
-    until: Option<u64>,
+    c: &Conferred<'_>,
 ) -> bool {
     let Some(now) = ctx.now else { return false };
     let denies = proposal.before.iter().filter(|g| g.effect == Effect::Deny);
     let starts: BTreeSet<u64> = denies
         .filter_map(|g| g.valid_from)
         .chain(proposal.actor.roles.iter().filter_map(|role| role.valid_from))
-        .filter(|at| *at > now && until.is_none_or(|until| *at < until))
+        .filter(|at| *at > now)
+        .map(|at| at.max(c.from))
+        .filter(|at| c.until.is_none_or(|until| *at < until))
         .collect();
     starts.into_iter().any(|at| {
         let explanation = engine.explain(&ctx.at(at), request);

@@ -45,5 +45,5 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{/* The port of `admin_listen` in the config, where /healthz, /readyz and /metrics answer when it is set. */}}
 {{- define "strig-server.adminPort" -}}
-{{- regexFind "(?m)^\\s*admin_listen\\s*=\\s*\"[^\"]*:[0-9]+\"" .Values.config | regexFind "[0-9]+\"$" | trimSuffix "\"" -}}
+{{- regexFind `(?m)^\s*admin_listen\s*=\s*["'][^"']*:[0-9]+["']` .Values.config | regexFind `[0-9]+["']$` | trimAll `"'` -}}
 {{- end }}

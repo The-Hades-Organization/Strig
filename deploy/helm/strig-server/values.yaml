@@ -70,6 +70,9 @@ service:
   port: 80
   # The Envoy ext_authz gRPC port, when `[envoy] enabled = true` in the config.
   envoyPort: 0
+  # Adds the port of `admin_listen` to the service, for a scraper that goes through it. `/metrics` answers
+  # there without credentials unless `auth.metrics` is set.
+  exposeAdmin: false
 
 resources:
   requests:

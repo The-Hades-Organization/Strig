@@ -35,10 +35,14 @@ pub struct Source {
     /// How often the store is polled, and when it last answered.
     poll: Option<Duration>,
     answered: RwLock<Instant>,
+    /// The store answered that there is something new, and it is being read.
+    loading: AtomicBool,
 }
 
 /// How late an answer of the store may be, past the poll, before the source is not ready.
 const LATE: Duration = Duration::from_secs(10);
+/// The same while the data is being read, which takes longer the more there is.
+const LATE_LOADING: Duration = Duration::from_secs(60);
 
 impl Source {
     /// `poll` is how often the store is read, when it is: a store that stops answering makes the source
@@ -52,6 +56,7 @@ impl Source {
             healthy: AtomicBool::new(false),
             poll,
             answered: RwLock::new(Instant::now()),
+            loading: AtomicBool::new(false),
         }
     }
 
@@ -71,7 +76,12 @@ impl Source {
     /// is not overdue.
     pub fn ready(&self) -> bool {
         let answered = *self.answered.read().unwrap_or_else(PoisonError::into_inner);
-        let overdue = self.poll.is_some_and(|every| answered.elapsed() > every + LATE);
+        let late = if self.loading.load(Ordering::Relaxed) {
+            LATE_LOADING
+        } else {
+            LATE
+        };
+        let overdue = self.poll.is_some_and(|every| answered.elapsed() > every + late);
         !overdue && self.healthy.load(Ordering::Relaxed) && self.policy.get().is_some() && self.cached().is_some()
     }
 
@@ -106,7 +116,12 @@ impl Source {
             revision,
             grants,
             tuples,
-        } = self.backend.load().await?;
+        } = {
+            self.loading.store(true, Ordering::Relaxed);
+            let data = self.backend.load().await;
+            self.loading.store(false, Ordering::Relaxed);
+            data?
+        };
         let snapshot = Snapshot::new(Arc::clone(&policy.engine), grants)
             .with_tuples(tuples.into_iter().collect::<InMemoryTuples>())
             .with_revision(Revision::new(REVISION_SCOPE, revision));

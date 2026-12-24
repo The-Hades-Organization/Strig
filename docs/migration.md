@@ -37,7 +37,8 @@ Code that persists `roleDelta` itself should pass `{ kind: delta.subjectKind, id
 - A write with an unknown field answers `400 unknown_field`. Correct the name.
 - A policy in JSON with an unknown field in a grant or a tuple is refused at load.
 - The default config of the Helm chart sets `admin_listen`, so `/healthz`, `/readyz` and `/metrics` move from the `http`
-  port to the `admin` one (`8081`). Point your scraper there, or remove the key. A `config` of your own does not change.
+  port to the `admin` one (`8081`). Point your scraper there (`service.exposeAdmin=true` if it goes
+  through the service), or remove the key. A `config` of your own does not change.
 - A token is refused before its `nbf`, and every token once the key set could not be read for `jwks_max_stale_secs`
   past `jwks_ttl_secs`.
 - The records in `audit.path` have the `forensic` level, with a hash chain. Start a new file to have it verify from

@@ -318,6 +318,16 @@ fn a_deny_that_starts_later_limits_the_actor() {
     ];
     assert_eq!(refused(hands_out(&lead(), &held, given())), "no_escalation");
     assert!(hands_out(&lead(), &held, given().valid_until(200)).is_ok());
+    // One that is over before the access starts does not.
+    let passing = [
+        held[0].clone(),
+        deny("d", "lead", "project.edit").valid_between(200, 300),
+    ];
+    assert!(hands_out(&lead(), &passing, given().valid_from(300)).is_ok());
+    assert_eq!(
+        refused(hands_out(&lead(), &passing, given().valid_from(299))),
+        "no_escalation"
+    );
     // One about something else does not.
     let other = [held[0].clone(), deny("d", "lead", "project.view").valid_from(200)];
     assert!(hands_out(&lead(), &other, given()).is_ok());

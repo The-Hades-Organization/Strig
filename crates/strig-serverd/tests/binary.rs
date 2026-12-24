@@ -859,6 +859,44 @@ async fn idle_connections_make_room_for_new_ones() {
 }
 
 #[tokio::test]
+async fn a_full_server_nobody_waits_for_closes_no_connection() {
+    let server = start_limited("full", 4);
+    wait_ready(&server).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        open.push(open_with(&server, PROBE).await);
+    }
+    let open: Vec<_> = open
+        .into_iter()
+        .map(|stream| tokio::spawn(closed_within(stream, Duration::from_secs(2))))
+        .collect();
+    let mut closed = 0;
+    for stream in open {
+        closed += usize::from(stream.await.unwrap());
+    }
+    assert!(closed <= 1, "{closed} of 4 connections were closed");
+}
+
+#[tokio::test]
+async fn a_connection_that_just_arrived_has_time_to_send_its_request() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = start_limited("settle", 4);
+    wait_ready(&server).await;
+    let mut open = Vec::new();
+    for _ in 0..6 {
+        open.push(tokio::net::TcpStream::connect(address(&server)).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for mut stream in open {
+        stream.write_all(PROBE.as_bytes()).await.unwrap();
+        let mut buffer = [0_u8; 1024];
+        let read = tokio::time::timeout(Duration::from_secs(8), stream.read(&mut buffer)).await;
+        assert!(read.is_ok_and(|r| r.is_ok_and(|n| buffer[..n].starts_with(b"HTTP/1.1 200"))));
+    }
+}
+
+#[tokio::test]
 async fn a_write_whose_body_does_not_arrive_ends() {
     let server = start("slow-body", "", &[]);
     wait_ready(&server).await;
@@ -893,6 +931,34 @@ async fn muting_proxy(target: String) -> (u16, tokio::sync::watch::Sender<bool>)
         }
     });
     (port, mute)
+}
+
+#[tokio::test]
+async fn a_write_given_up_does_not_stay_waiting_in_postgres() {
+    let Ok(admin) = std::env::var("STRIG_PG_URL") else {
+        return;
+    };
+    let url = fresh_database(&admin, "serverd_lock").await;
+    let store = format!("{PG_STORE}timeout_ms = 1000\n");
+    let server = start("pglock", &store, &[("STRIG_DATABASE_URL", url.clone())]);
+    wait_ready(&server).await;
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    client.batch_execute("BEGIN; LOCK TABLE strig_grants").await.unwrap();
+    for id in ["g1", "g2", "g3"] {
+        assert_eq!(write_grant(&server, WRITE_KEY, id).await, 503);
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let waiting = client
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0);
+    assert!(waiting <= 1, "{waiting} statements still wait");
+    client.batch_execute("ROLLBACK").await.unwrap();
 }
 
 async fn readiness(server: &Server) -> u16 {

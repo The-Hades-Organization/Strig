@@ -328,6 +328,13 @@ impl Link {
     ) -> Result<T, E> {
         result.unwrap_or_else(|_| {
             self.stuck = true;
+            // What the server is still running would hold its place there, waiting on a lock for one.
+            let running = self.client.cancel_token();
+            tokio::spawn(async move {
+                if let Ok(tls) = pg_tls() {
+                    let _ = tokio::time::timeout(PG_PATIENCE, running.cancel_query(tls)).await;
+                }
+            });
             Err(E::from("postgres: no answer in time".to_owned()))
         })
     }
@@ -345,8 +352,8 @@ async fn pg_connect(url: &str) -> Result<Client, String> {
         .map_err(|_| "postgres: no answer to the connection in time".to_owned())?
 }
 
-/// Opens a connection over TLS when the URL asks for it (`sslmode=require`), with the system roots.
-async fn pg_open(url: &str) -> Result<Client, String> {
+/// TLS with the system roots, for a URL that asks for it (`sslmode=require`).
+fn pg_tls() -> Result<tokio_postgres_rustls::MakeRustlsConnect, String> {
     let mut roots = rustls::RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
     for cert in native.certs {
@@ -358,6 +365,10 @@ async fn pg_open(url: &str) -> Result<Client, String> {
         .map_err(|e| e.to_string())?
         .with_root_certificates(roots)
         .with_no_client_auth();
+    Ok(tokio_postgres_rustls::MakeRustlsConnect::new(tls))
+}
+
+async fn pg_open(url: &str) -> Result<Client, String> {
     let mut config: tokio_postgres::Config = url.parse().map_err(|e| format!("postgres: {e}"))?;
     // A server that vanished without closing the connection has to be noticed, or every query would
     // wait on it. What the URL sets stays.
@@ -373,10 +384,7 @@ async fn pg_open(url: &str) -> Result<Client, String> {
     if config.get_tcp_user_timeout().is_none() {
         config.tcp_user_timeout(PG_PATIENCE * 3);
     }
-    let (client, connection) = config
-        .connect(tokio_postgres_rustls::MakeRustlsConnect::new(tls))
-        .await
-        .map_err(|e| format!("postgres: {e}"))?;
+    let (client, connection) = config.connect(pg_tls()?).await.map_err(|e| format!("postgres: {e}"))?;
     tokio::spawn(async move {
         if let Err(error) = connection.await {
             tracing::error!(error = %error, "the postgres connection ended");

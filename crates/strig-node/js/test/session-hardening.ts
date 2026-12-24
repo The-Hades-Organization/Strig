@@ -459,3 +459,41 @@ await test('sse: while a replacement stream cannot open, the current one still b
   await until(() => client.can('x', OK));
   client.close();
 });
+
+for (const [name, first] of [['stays silent', undefined], ['only pings', ': waiting\n\n'], ['ends', null]] as const) {
+  await test(`sse: a replacement stream that ${name} does not take the place of the current one`, async () => {
+    const hub = new Hub();
+    let up = true;
+    const { client } = connected('sse', [BAD, OK], { hub, provider: partial(() => up) });
+    const real = client.fetch;
+    let tried = 0;
+    let dropped = 0;
+    let disconnects = 0;
+    client.on('disconnect', () => (disconnects += 1));
+    client.connect();
+    await until(() => client.can('x', OK));
+    (client as { fetch: typeof fetch }).fetch = (async (_url: unknown, init?: RequestInit) => {
+      tried += 1;
+      const body = new ReadableStream<Uint8Array>({
+        start: (c) => {
+          init?.signal?.addEventListener('abort', () => { dropped += 1; if (first !== null) c.error(new DOMException('aborted', 'AbortError')); });
+          if (first) c.enqueue(new TextEncoder().encode(first));
+          if (first === null) c.close();
+        },
+      });
+      return new Response(body, { status: 200 });
+    }) as typeof fetch;
+    await until(() => tried >= 1);
+    await pause(20);
+    assert.equal(client.can('x', OK), true);
+    up = false;
+    await hub.publish(change('grants', { kind: 'project', id: 'ok' }));
+    await until(() => !client.can('x', OK));
+    assert.equal(disconnects, 0);
+    await until(() => dropped >= 1 && tried >= 2);
+    up = true;
+    (client as { fetch: typeof fetch }).fetch = real;
+    await until(() => client.can('x', OK));
+    client.close();
+  });
+}

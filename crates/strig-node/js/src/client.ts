@@ -4,6 +4,9 @@ import type { CapabilitySet, Context, Decision, Engine, FieldSet, PermissionArg,
 import { parseRevision, readSse, resourceWithin, revisionReached, scopeToString, sameAnchor } from './protocol.js';
 import type { Change, Resource, ServerMessage } from './protocol.js';
 
+/** Longest wait for a new SSE stream to speak before the current one is kept. */
+const REPLACE_TIMEOUT_MS = 5000;
+
 const sameScope = (a: Resource, b: Resource): boolean =>
   a.path.length === b.path.length && a.path.every((x, i) => sameAnchor(x, b.path[i]!));
 
@@ -128,7 +131,7 @@ export class PermissionClient<P extends string = string> {
   private retryDelay: number;
   /** The SSE stream being opened to take the place of the current one, and the one ready to. */
   private opening?: AbortController;
-  private replacement?: { abort: AbortController; response: Response };
+  private replacement?: { abort: AbortController; read: () => Promise<void> };
   private stream = 0;
   private renewTimer?: ReturnType<typeof setTimeout>;
   /** Set when this client ends the connection itself (to watch another scope), so the entries stay. */
@@ -187,20 +190,48 @@ export class PermissionClient<P extends string = string> {
     this.opening = undefined;
   }
 
-  /** Opens another SSE stream and only then lets go of the current one, so nothing is missed in between. */
+  /** Opens another SSE stream and lets go of the current one only when the new one has spoken, so nothing is missed in between. */
   private async replaceSse(): Promise<void> {
     const abort = new AbortController();
     this.opening = abort;
-    const timer = setTimeout(() => abort.abort(), Math.max(this.maxDelay, 1000));
+    const timer = setTimeout(() => abort.abort(), Math.min(Math.max(this.maxDelay, 1000), REPLACE_TIMEOUT_MS));
     (timer as { unref?: () => void }).unref?.();
+    const given = new Promise<never>((_, reject) => abort.signal.addEventListener('abort', () => reject(new Error('no answer')), { once: true }));
+    given.catch(() => undefined);
     try {
-      const response = await this.openSse(abort);
+      const response = await Promise.race([this.openSse(abort), given]);
+      // What arrives before the exchange is kept, in order, for after it.
+      const early: ServerMessage[] = [];
+      let deliver = (message: ServerMessage): void => void early.push(message);
+      let ended!: Promise<void>;
+      const greeted = new Promise<void>((resolve) => {
+        ended = readSse(response.body!, (message) => {
+          deliver(message);
+          resolve();
+        });
+      });
+      ended.catch(() => undefined);
+      await Promise.race([
+        greeted,
+        given,
+        ended.then(() => {
+          throw new Error('the stream ended');
+        }),
+      ]);
       if (this.opening !== abort) return abort.abort();
       this.opening = undefined;
-      this.replacement = { abort, response };
+      this.replacement = {
+        abort,
+        read: () => {
+          deliver = (message) => this.handle(message);
+          for (const message of early) this.handle(message);
+          return ended;
+        },
+      };
       this.abort?.abort();
     } catch {
       // The current stream goes on; ask again later.
+      abort.abort();
       if (this.opening !== abort) return;
       this.opening = undefined;
       this.retryLater();
@@ -447,7 +478,8 @@ export class PermissionClient<P extends string = string> {
     this.replacement = undefined;
     this.abort = ready?.abort ?? new AbortController();
     this.touch();
-    const response = ready?.response ?? (await this.openSse(this.abort));
+    if (ready) return ready.read();
+    const response = await this.openSse(this.abort);
     await readSse(response.body!, (message) => this.handle(message));
   }
 

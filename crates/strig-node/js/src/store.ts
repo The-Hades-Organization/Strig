@@ -210,12 +210,49 @@ const sameAssignment = (a: RoleAssignment, b: RoleAssignment): boolean =>
   (a.validFrom ?? null) === (b.validFrom ?? null) &&
   (a.validUntil ?? null) === (b.validUntil ?? null);
 
-/** One read-decide-write step: its writes go to `data` and reach the file together. */
+/**
+ * One approval under the lock. The decision and its grants wait in `data` and reach the file together. Any other change
+ * made meanwhile (a listener, the application's own store wrapper) is written at once, without the undecided part.
+ */
 interface Step {
+  /** The request being decided. */
+  id: string;
+  /** What the file holds. */
+  file: StoreData;
+  /** The file plus the decision that waits. */
   data: StoreData;
+  /** `data` holds a decision that has not reached the file. */
   dirty: boolean;
+  /** The decision was written, or given up: nothing waits any more. */
+  decided: boolean;
+  /** The writes of the step, one after the other. */
+  writes: Promise<unknown>;
   /** Off once the lock is released: work that outlives the step takes the lock like any other. */
   open: boolean;
+}
+
+/** A text equal for equal data: the engine gives grants back with their keys in another order and without the empty ones. */
+const sameText = (value: unknown): string =>
+  JSON.stringify(value, (_key, v: unknown) =>
+    isObject(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null).sort(([a], [b]) => (a < b ? -1 : 1))) : v,
+  );
+
+/** Applies to `data` what changed from `before` to `after`, leaving alone what was written to the other grants meanwhile. */
+function applyGrantChange(data: StoreData, before: Grant[], after: Grant[]): void {
+  const old = new Map(before.map((g) => [g.id, sameText(g)]));
+  const next = new Map(after.map((g) => [g.id, g]));
+  const held = new Set(data.grants.map((g) => g.id));
+  data.grants = data.grants
+    .filter((g) => !old.has(g.id) || next.has(g.id))
+    .map((g) => {
+      const given = next.get(g.id);
+      return given && old.get(g.id) !== sameText(given) ? structuredClone(given) : g;
+    });
+  for (const g of after) {
+    if (old.has(g.id)) continue;
+    if (held.has(g.id)) throw new JsonStoreError('STORE_INVALID', `grant "${g.id}" was written meanwhile`);
+    data.grants.push(structuredClone(g));
+  }
 }
 
 function mutationSubjects(mutation: ApplyInput['mutation']): Subject[] {
@@ -268,7 +305,7 @@ export class JsonFileStore {
   private data: StoreData | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   // Set while a call holds the lock for a whole read-decide-write step (`approvePending`): what it runs
-  // re-enters `serial`, `lock` and `mutate` without waiting on itself, and works on the draft of the step.
+  // re-enters `serial`, `lock` and `mutate` without waiting on itself (see `Step`).
   private readonly steps = new AsyncLocalStorage<Step>();
   private readonly listeners = new Set<(data: StoreData) => void>();
   private readonly errorListeners = new Set<(error: unknown) => void>();
@@ -399,7 +436,7 @@ export class JsonFileStore {
         if (!stored) throw new PendingStoreError('PENDING_UNKNOWN', `request "${request.id}" does not exist`);
         if (stored.status.state !== 'pending') throw new PendingStoreError('PENDING_NOT_PENDING', `request "${request.id}" is no longer pending`);
         (data.pending as PendingRequest[])[at] = structuredClone(request);
-      }),
+      }, request.id),
     annotate: (request) =>
       this.mutate((data) => {
         const at = (data.pending ?? []).findIndex((r) => r.id === request.id);
@@ -407,13 +444,13 @@ export class JsonFileStore {
         if (!stored) throw new PendingStoreError('PENDING_UNKNOWN', `request "${request.id}" does not exist`);
         if (stored.status.state !== request.status.state) throw new PendingStoreError('PENDING_NOT_PENDING', `request "${request.id}" was decided differently`);
         (data.pending as PendingRequest[])[at] = structuredClone(request);
-      }),
+      }, request.id),
     reopen: (decided, pending) =>
       this.mutate((data) => {
         const at = (data.pending ?? []).findIndex((r) => r.id === decided.id);
         checkReopen(data.pending?.[at], decided);
         (data.pending as PendingRequest[])[at] = structuredClone(pending);
-      }),
+      }, decided.id),
     retract: (request) =>
       this.mutate((data) => {
         checkReopen(data.pending?.find((r) => r.id === request.id), request);
@@ -444,7 +481,8 @@ export class JsonFileStore {
 
   /**
    * Approves a pending request over the grants the file holds right now. The grants (and, in a role change, the
-   * assignments) and the decision reach the file in one write, so a failed write leaves the request pending.
+   * assignments) and the decision reach the file in one write, so a failed write leaves the request pending. What an
+   * `onChange` listener writes meanwhile is a write of its own: it succeeds or fails by itself.
    */
   async approvePending(approvals: Approvals, id: string, approver: Subject, options: Omit<DecideOptions, 'persist'> = {}): Promise<ResolveResult> {
     // The whole step runs under the lock: the grants and the roles the decision judges are the ones the write changes.
@@ -453,7 +491,7 @@ export class JsonFileStore {
       try {
         const data = await this.readFresh(true);
         this.data = data;
-        const step: Step = { data, dirty: false, open: true };
+        const step: Step = { id, file: data, data, dirty: false, decided: false, writes: Promise.resolve(), open: true };
         try {
           return await this.steps.run(step, async () => {
             const request = await approvals.store.get(id);
@@ -465,20 +503,25 @@ export class JsonFileStore {
               ...options,
               subjects: [...targets, ...others],
               persist: async (accepted) => {
-                await this.mutate((fresh) => {
-                  if (accepted.grants) fresh.grants = accepted.grants;
-                  if (accepted.roleDelta) applyRoleDelta(fresh, accepted.roleDelta);
-                });
+                const draft = structuredClone(step.data);
+                if (accepted.grants) applyGrantChange(draft, data.grants, accepted.grants);
+                if (accepted.roleDelta) applyRoleDelta(draft, accepted.roleDelta);
+                step.data = draft;
+                step.dirty = true;
                 // Here and not at the end: `approvals` puts the request back to pending when this write fails.
                 await this.flush(step);
               },
             });
-            while (step.dirty) await this.flush(step);
-            step.open = false;
+            await this.flush(step);
             return result;
           });
         } finally {
-          // After a failure the draft is dropped whole: it can hold a change whose decision was undone.
+          // After a failure the decision that waited is dropped. Writes already under way finish under the lock.
+          step.decided = true;
+          for (let last; last !== step.writes; ) {
+            last = step.writes;
+            await last;
+          }
           step.open = false;
         }
       } finally {
@@ -508,30 +551,57 @@ export class JsonFileStore {
     if (!this.step()) this.data = data;
   }
 
-  private draft(step: Step, data: StoreData): void {
-    step.data = data;
-    step.dirty = true;
+  private queued<T>(step: Step, task: () => Promise<T>): Promise<T> {
+    const run = step.writes.then(task);
+    step.writes = run.catch(() => undefined);
+    return run;
   }
 
-  /** One write of the draft. What a listener adds meanwhile stays in the draft, for the next one. */
-  private async flush(step: Step): Promise<void> {
-    if (!step.dirty) return;
-    const { data } = step;
-    step.dirty = false;
-    await this.write(data);
-    this.commit(data);
+  /** Writes the decision that waits, if there is one. */
+  private flush(step: Step): Promise<void> {
+    return this.queued(step, async () => {
+      if (!step.dirty) return;
+      const next = step.data;
+      await this.write(next);
+      step.file = next;
+      step.dirty = false;
+      step.decided = true;
+      this.announce(next);
+    });
+  }
+
+  /** Writes a change that is not part of the decision, and repeats it over the decision that waits. */
+  private async writeThrough(step: Step, next: StoreData, repeat: (draft: StoreData) => unknown): Promise<void> {
+    await this.write(next);
+    step.file = next;
+    const draft = structuredClone(step.dirty ? step.data : next);
+    if (step.dirty) {
+      try {
+        repeat(draft);
+      } catch {
+        // The decision already did it, or undid what it needs.
+      }
+    }
+    step.data = draft;
+    this.announce(next);
+  }
+
+  /** `commit` inside a step: the write is done, so a listener that throws does not turn it into a failure. */
+  private announce(data: StoreData): void {
+    try {
+      this.commit(data);
+    } catch (error) {
+      for (const listener of [...this.errorListeners]) listener(error);
+    }
   }
 
   /** Whether the grant existed. */
   async removeGrant(id: string): Promise<boolean> {
-    let removed = false;
-    await this.mutate((data) => {
+    return this.edit((data) => {
       const before = data.grants.length;
       data.grants = data.grants.filter((g) => g.id !== id);
-      removed = data.grants.length < before;
-      return removed;
+      return data.grants.length < before;
     });
-    return removed;
   }
 
   /** Adds the assignment to a user (a string is a user id) or to any subject (kind and id); the same one twice changes nothing. */
@@ -545,15 +615,13 @@ export class JsonFileStore {
 
   /** Whether the assignment existed; a string is a user id. A subject left with no assignment is dropped from the file. */
   async revokeRole(subject: string | Pick<Subject, 'kind' | 'id'>, assignment: RoleAssignment): Promise<boolean> {
-    let removed = false;
-    await this.mutate((data) => {
+    return this.edit((data) => {
       const list = assignmentsOf(data, subject) ?? [];
       const kept = list.filter((a) => !sameAssignment(a, assignment));
-      removed = kept.length < list.length;
-      if (removed) putAssignments(data, subject, kept);
-      return removed;
+      if (kept.length === list.length) return false;
+      putAssignments(data, subject, kept);
+      return true;
     });
-    return removed;
   }
 
   /** Replaces every assignment of the subject (a string is a user id); an empty list drops it. */
@@ -578,10 +646,18 @@ export class JsonFileStore {
     };
     const step = this.step();
     if (step) {
-      const draft = structuredClone(step.data);
-      const result = judge(draft);
-      if (result.ok) this.draft(step, draft);
-      return result;
+      return this.queued(step, async () => {
+        const next = structuredClone(step.file);
+        const result = judge(next);
+        if (!result.ok) return result;
+        const before = step.file.grants;
+        await this.writeThrough(step, next, (draft) => {
+          applyGrantChange(draft, before, next.grants);
+          const delta = roleDeltaOf(input.mutation);
+          if (delta) applyRoleDelta(draft, delta);
+        });
+        return result;
+      });
     }
     return this.serial(async () => {
       const release = await this.lock();
@@ -622,28 +698,46 @@ export class JsonFileStore {
     return run;
   }
 
-  private async mutate(change: (data: StoreData) => boolean | void): Promise<void> {
+  /**
+   * One change over what the file holds, and whether there was anything to write. It resolves once the file has it. Only a
+   * change to the request under decision (`requestId`) waits, inside `approvePending`, to be written with the grants.
+   */
+  private async edit(change: (data: StoreData) => boolean | void, requestId?: string): Promise<boolean> {
     const step = this.step();
-    if (step) {
-      // Read, change and keep with nothing in between, so two changes of one step never work on the same draft.
+    if (step && requestId === step.id && !step.decided) {
       const draft = structuredClone(step.data);
-      if (change(draft) !== false) this.draft(step, draft);
-      return;
+      if (change(draft) === false) return false;
+      step.data = draft;
+      step.dirty = true;
+      return true;
     }
-    await this.serial(async () => {
+    if (step) {
+      return this.queued(step, async () => {
+        const next = structuredClone(step.file);
+        if (change(next) === false) return false;
+        await this.writeThrough(step, next, change);
+        return true;
+      });
+    }
+    return this.serial(async () => {
       const release = await this.lock();
       try {
         const data = await this.readFresh(true);
         if (change(data) === false) {
           this.data = data;
-          return;
+          return false;
         }
         await this.write(data);
         this.commit(data);
+        return true;
       } finally {
         await release();
       }
     });
+  }
+
+  private async mutate(change: (data: StoreData) => boolean | void, requestId?: string): Promise<void> {
+    await this.edit(change, requestId);
   }
 
   private commit(data: StoreData): void {

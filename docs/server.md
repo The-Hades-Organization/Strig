@@ -77,7 +77,7 @@ environment variable or a file.
 | `admin_listen` | none | a second listener for `/healthz`, `/readyz` and `/metrics`; without it they share `listen` |
 | `tls.cert`, `tls.key` | none | PEM certificate chain and private key; HTTP/1.1 and h2 |
 | `shutdown_grace_secs` | `30` | seconds to wait for requests in flight after SIGTERM |
-| `max_connections` | `4096` | connections open at a time on each HTTP listener; the next ones wait while the open ones finish their request and close, the idle ones at once. Keep it below the file descriptor limit of the process |
+| `max_connections` | `4096` | connections open at a time on each HTTP listener; when a new one arrives over it, an idle one is closed, or one that finishes its request. Keep it below the file descriptor limit of the process |
 
 A new connection has 10 seconds to finish the TLS handshake and send its first request, and is closed after them. An
 idle HTTP/1.1 connection is closed after 75 seconds. The body of a write has 10
@@ -103,7 +103,7 @@ on a public address, put a proxy that has one in front. Point the probes at `adm
 | `postgres.poll_ms` | `1000` | how often to look for changes made by other instances |
 | `postgres.revision_sequence` | `strig_revision` | sequence that numbers writes |
 | `postgres.channel` | `strig_changes` | `LISTEN`/`NOTIFY` channel |
-| `postgres.timeout_ms` | `30000` | time one operation may take before the connection is given up and opened again |
+| `postgres.timeout_ms` | `30000` | time one operation may take before the connection is given up and opened again. Reading all the grants and tuples is one operation: raise it for a large base |
 | `redis.url` | none | prefer `STRIG_REDIS_URL` |
 | `redis.prefix` | `strig` | key prefix; every instance sharing the data uses the same one |
 | `redis.poll_ms` | `1000` | how often to check the revision counter |
@@ -357,7 +357,7 @@ helm install strig deploy/helm/strig-server \
 | `workdir.enabled`, `workdir.mountPath` | on, `/var/lib/strig` | writable directory for git and S3 sources |
 
 The probes use `/healthz` (liveness) and `/readyz` (readiness), on the port of `admin_listen` when the config has it, as
-the default one does (`8081`); `/metrics` is there too, and the service exposes that port as `admin`. The pod runs non-root with a read-only root
+the default one does (`8081`); `/metrics` is there too. `service.exposeAdmin=true` adds that port to the service, for a scraper that goes through it. The pod runs non-root with a read-only root
 filesystem and no added capabilities. With `memory` and more than one replica each pod has its own writes: use
 Postgres or Redis when `write.enabled` is on.
 

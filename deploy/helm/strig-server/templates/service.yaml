@@ -12,10 +12,12 @@ spec:
     - name: http
       port: {{ .Values.service.port }}
       targetPort: http
+    {{- if .Values.service.exposeAdmin }}
     {{- with include "strig-server.adminPort" . }}
     - name: admin
       port: {{ . }}
       targetPort: admin
+    {{- end }}
     {{- end }}
     {{- if .Values.service.envoyPort }}
     - name: envoy
