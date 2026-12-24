@@ -56,8 +56,8 @@ with the key it is about. A refused configuration or policy exits non-zero (2 wh
 | `--policy-file` | `STRIG_POLICY_FILE` | `policy.file` |
 | `--policy-dir` | `STRIG_POLICY_DIR` | `policy.dir` |
 | `--store` | `STRIG_STORE` | `store.kind` |
-| (none) | `STRIG_DATABASE_URL` | `store.postgres.url` |
-| (none) | `STRIG_REDIS_URL` | `store.redis.url` |
+| `--database-url` | `STRIG_DATABASE_URL` | `store.postgres.url` |
+| `--redis-url` | `STRIG_REDIS_URL` | `store.redis.url` |
 | `--auth-decide` | `STRIG_AUTH_DECIDE` | `auth.decide` |
 | `--allow-unauthenticated` | `STRIG_ALLOW_UNAUTHENTICATED` | `auth.allow_unauthenticated` |
 | `--log-level` | `STRIG_LOG_LEVEL` | `log.level` |
@@ -172,12 +172,13 @@ fetched and an unreachable issuer all answer `401` or `403` and never allow.
 
 | Store | Holds | Notes |
 |---|---|---|
-| `memory` | grants and tuples in the process | writes live until the process ends; one instance only |
+| `memory` | grants, tuples and roles in the process | writes live until the process ends, and a policy reload replaces grants and tuples with those of the files; one instance only |
 | `postgres` | grants, tuples, roles | the tables of `strig-postgres`; several instances share them |
 | `redis` | grants, tuples, roles | `RedisStore` of `strig-redis`; the key schema is in its documentation |
 
-Several instances behind one load balancer share a Postgres or Redis store. An instance notices a change made by
-another through `LISTEN`/`NOTIFY` or pub/sub at once, and through polling (`poll_ms`) when that message is lost.
+Several instances behind one load balancer share a Postgres or Redis store. An instance sees a change made by
+another at its next poll (`poll_ms`). Writes also publish a notice on the channel, for other consumers; the server does
+not listen to it.
 `x-strig-min-revision` on a decision request waits for the instance to reach a revision, so a client can read its own
 write.
 
@@ -198,19 +199,21 @@ Off by default. Turn it on with `write.enabled = true` and an `auth.write` mode.
 | `DELETE /admin/v1/roles` | `{ "subject": ..., "role": ... }` | revoke a role; governance judges it against the roles listed in the `subject` of the body |
 | `GET /admin/v1/roles/{kind}/{id}` | | the roles stored for a subject |
 
-Every change is judged by the governance rules of the loaded policy, over the data as it is when the write lands,
+Grant and role changes are judged by the governance rules of the loaded policy, over the data as it is when the write lands,
 inside the store's own lock, so two writers cannot each pass on stale data. The actor is the key `id` or the token
-`sub`. Answers:
+`sub`. Tuple writes are neither judged nor audited: whoever holds the `write` scope can add or remove any tuple. Answers:
 
 - `200 { "applied": true|false, "revision": "strig@N" }`; `applied: false` means nothing changed (for example, a tuple
   delete that matched no stored tuple).
 - `422` with `error.violations` (`invariant`, `message`) when governance refuses.
-- `503` when the store cannot complete the write; nothing is applied.
+- `503` when the store cannot complete the write, or when the server cannot read the store back after it. In the second
+  case the change was applied, so read before you retry.
 
 Audit records go to `audit.path` or standard output.
 
 Limits: the governance judge sees grants and tuples, not the roles stored in the store, so an invariant over stored
-roles is not enforced by this API. The policy itself is not written through the API; change it through a
+roles is not enforced by this API. The decision routes do not read the stored roles either: read them with
+`GET /admin/v1/roles/{kind}/{id}` and send them in `subject.roles`. The policy itself is not written through the API; change it through a
 [reload source](#policy-reload).
 
 ## Contextual tuples
@@ -242,10 +245,14 @@ The loaded policy is replaced atomically. A new policy is parsed and built **bef
 previous one stays, the error is logged, and `strig_policy_last_reload_ok` goes to `0` until a valid one loads.
 Decisions in flight finish on the policy they started with.
 
+Grants and tuples written in the policy files are the initial data of the store. With `postgres` and `redis` they are
+written only when the store is empty, so a later edit to them in the files does not take effect: change them through the
+store or the write API. With `memory` each reload replaces the stored grants and tuples with them.
+
 | Source | Config | How it notices |
 |---|---|---|
-| directory or file | `policy.dir` / `policy.file`, `reload.watch_secs` (default 5, `0` turns it off) | modification times |
-| git | `reload.git`: `url`, `reference` (default `main`), `path`, `workdir`, `poll_secs` (default 30) | the commit at the reference |
+| directory or file | `policy.dir` / `policy.file`, `reload.watch_secs` (default 5, `0` turns it off) | the contents of the files |
+| git | `reload.git`: `url`, `reference` (default `main`), `path`, `workdir`, `poll_secs` (default 30) | the contents of the files at the reference |
 | S3 | `reload.s3`: `bucket`, `key`, `region`, `endpoint`, `workdir`, `poll_secs` (default 30) | the ETag (`If-None-Match`) |
 
 `policy.file`/`policy.dir` and a remote source are exclusive.
@@ -338,9 +345,9 @@ Postgres or Redis when `write.enabled` is on.
 
 | Symptom | Cause and fix |
 |---|---|
-| Non-zero exit at start, a list of lines | the configuration or the policy was refused; each line names the key. Run `--check` |
+| Non-zero exit at start | the configuration or the policy was refused (run `--check`), or the store could not be reached (`--check` does not contact it) |
 | `auth.decide: not set` | no authentication was chosen; set a mode, or `--allow-unauthenticated` on purpose |
-| `/readyz` stays `503` | the policy failed to load or the store is unreachable; read the log line before it |
+| `/readyz` turns `503` | the last read of the store failed; decisions continue on the last data read |
 | `401` on every call | wrong secret, or the key lacks the scope of the route group |
 | `403` with a valid token | the token has no `strig:decide` / `strig:write` scope, or the scope claim is named differently: set `jwt.scope_claim` |
 | tokens refused after an IdP key rotation | the JWKS cache holds the old set for up to `jwks_ttl_secs`; an unknown `kid` forces one refetch |
