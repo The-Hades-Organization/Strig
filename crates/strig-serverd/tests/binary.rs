@@ -67,10 +67,18 @@ fn launch(tag: &str, policy: &str, sections: &str, extra: &str, envs: &[(&str, S
     );
     let file = dir.join("strig.toml");
     std::fs::write(&file, config).unwrap();
+    Server {
+        child: spawn(&file, envs),
+        base: format!("http://127.0.0.1:{port}"),
+        dir,
+    }
+}
+
+fn spawn(config: &std::path::Path, envs: &[(&str, String)]) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_strig-server"));
     command
         .arg("--config")
-        .arg(&file)
+        .arg(config)
         .env("TEST_DECIDE_KEY", DECIDE_KEY)
         .env("TEST_WRITE_KEY", WRITE_KEY)
         .env("STRIG_LOG_LEVEL", "warn")
@@ -79,11 +87,7 @@ fn launch(tag: &str, policy: &str, sections: &str, extra: &str, envs: &[(&str, S
     for (k, v) in envs {
         command.env(k, v);
     }
-    Server {
-        child: command.spawn().unwrap(),
-        base: format!("http://127.0.0.1:{port}"),
-        dir,
-    }
+    command.spawn().unwrap()
 }
 
 async fn wait_ready(server: &Server) {
@@ -675,4 +679,328 @@ async fn contextual_tuples_do_not_stay_in_redis() {
         &[("STRIG_REDIS_URL", url)],
     );
     contextual_tuples_do_not_stay(&server).await;
+}
+
+async fn send(server: &Server, method: reqwest::Method, path: &str, body: &Value) -> (u16, Value) {
+    let response = reqwest::Client::new()
+        .request(method, format!("{}/admin/v1/{path}", server.base))
+        .bearer_auth(WRITE_KEY)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn a_write_with_a_field_nothing_reads_is_refused() {
+    let server = start("unknown-field", "", &[]);
+    wait_ready(&server).await;
+    let mut misspelled = ana_grant("g", "project.view");
+    misspelled["valid_until"] = json!(5);
+    let (status, body) = send(&server, reqwest::Method::POST, "grants", &misspelled).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (400, Some("unknown_field")));
+    assert_eq!(
+        check(&server, Some(DECIDE_KEY), "project.view").await.1["decision"]["effect"],
+        "deny"
+    );
+
+    let mut expired = ana_grant("g", "project.view");
+    expired["validUntil"] = json!(5);
+    assert_eq!(send(&server, reqwest::Method::POST, "grants", &expired).await.0, 200);
+    assert_eq!(
+        check(&server, Some(DECIDE_KEY), "project.view").await.1["decision"]["effect"],
+        "deny"
+    );
+}
+
+/// Whether the server closes `stream` by itself before `limit`.
+async fn closed_within(mut stream: tokio::net::TcpStream, limit: Duration) -> bool {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(limit, async {
+        let mut buffer = [0_u8; 1024];
+        while stream.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn a_connection_that_never_sends_a_request_is_closed() {
+    use tokio::io::AsyncWriteExt;
+    let server = start("idle", "", &[]);
+    wait_ready(&server).await;
+    let address = server.base.trim_start_matches("http://").to_owned();
+    let mut waiting = Vec::new();
+    for sent in ["", "PRI * HT", "GET /healthz HTTP/1.1\r\nhost: x\r\n"] {
+        let mut stream = tokio::net::TcpStream::connect(&address).await.unwrap();
+        stream.write_all(sent.as_bytes()).await.unwrap();
+        waiting.push((sent, tokio::spawn(closed_within(stream, Duration::from_secs(15)))));
+    }
+    // One that did send a request stays open past that time.
+    let mut used = tokio::net::TcpStream::connect(&address).await.unwrap();
+    used.write_all(b"GET /healthz HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(!closed_within(used, Duration::from_secs(12)).await);
+    for (sent, closed) in waiting {
+        assert!(closed.await.unwrap(), "still open after sending {sent:?}");
+    }
+}
+
+fn audit_records(server: &Server) -> Vec<strig::audit::AuditRecord> {
+    std::fs::read_to_string(server.dir.join("audit.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_audit_file_is_one_chain_across_restarts() {
+    let mut server = start("audit-chain", "", &[]);
+    wait_ready(&server).await;
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
+    assert_eq!(write_grant(&server, WRITE_KEY, "g2").await, 200);
+    server.child.kill().unwrap();
+    server.child.wait().unwrap();
+    server.child = spawn(&server.dir.join("strig.toml"), &[]);
+    wait_ready(&server).await;
+    assert_eq!(write_grant(&server, WRITE_KEY, "g3").await, 200);
+
+    let mut records = audit_records(&server);
+    assert!(records.len() >= 3);
+    assert!(records.iter().all(|r| r.hash.is_some()));
+    strig::audit::verify_chain(&records).unwrap();
+    records.remove(1);
+    assert!(strig::audit::verify_chain(&records).is_err());
+}
+
+#[tokio::test]
+async fn it_comes_back_after_postgres_drops_the_connection() {
+    let Ok(admin) = std::env::var("STRIG_PG_URL") else {
+        return;
+    };
+    let url = fresh_database(&admin, "serverd_drop").await;
+    let server = start("pgdrop", PG_STORE, &[("STRIG_DATABASE_URL", url.clone())]);
+    wait_ready(&server).await;
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
+
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    let ended = client
+        .execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(ended > 0);
+    // What another replica writes now has to reach this one.
+    let mut wrote = 0;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        wrote = write_grant(&server, WRITE_KEY, "g2").await;
+        if wrote == 200 {
+            break;
+        }
+    }
+    assert_eq!(wrote, 200);
+    wait_ready(&server).await;
+}
+
+fn address(server: &Server) -> String {
+    server.base.trim_start_matches("http://").to_owned()
+}
+
+/// A server that takes `max` connections at a time.
+fn start_limited(tag: &str, max: usize) -> Server {
+    launch(
+        tag,
+        POLICY,
+        &format!("max_connections = {max}\n[policy]\nfile = \"{{dir}}/policy.strig\"\n[reload]\nwatch_secs = 1\n"),
+        "",
+        &[],
+    )
+}
+
+/// Sends `head` on a new connection and reads what comes back at first.
+async fn open_with(server: &Server, head: &str) -> tokio::net::TcpStream {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(address(server)).await.unwrap();
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut buffer = [0_u8; 1024];
+    let _ = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut buffer)).await;
+    stream
+}
+
+const PROBE: &str = "GET /healthz HTTP/1.1\r\nhost: x\r\n\r\n";
+
+#[tokio::test]
+async fn idle_connections_make_room_for_new_ones() {
+    let server = start_limited("make-room", 8);
+    wait_ready(&server).await;
+    let mut idle = Vec::new();
+    for _ in 0..8 {
+        idle.push(open_with(&server, PROBE).await);
+    }
+    for _ in 0..3 {
+        let probe = reqwest::Client::new()
+            .get(format!("{}/healthz", server.base))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await;
+        assert!(
+            probe.is_ok_and(|r| r.status() == 200),
+            "idle connections kept a new one out"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_full_server_nobody_waits_for_closes_no_connection() {
+    let server = start_limited("full", 4);
+    wait_ready(&server).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        open.push(open_with(&server, PROBE).await);
+    }
+    let open: Vec<_> = open
+        .into_iter()
+        .map(|stream| tokio::spawn(closed_within(stream, Duration::from_secs(2))))
+        .collect();
+    let mut closed = 0;
+    for stream in open {
+        closed += usize::from(stream.await.unwrap());
+    }
+    assert!(closed <= 1, "{closed} of 4 connections were closed");
+}
+
+#[tokio::test]
+async fn a_connection_that_just_arrived_has_time_to_send_its_request() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = start_limited("settle", 4);
+    wait_ready(&server).await;
+    let mut open = Vec::new();
+    for _ in 0..6 {
+        open.push(tokio::net::TcpStream::connect(address(&server)).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for mut stream in open {
+        stream.write_all(PROBE.as_bytes()).await.unwrap();
+        let mut buffer = [0_u8; 1024];
+        let read = tokio::time::timeout(Duration::from_secs(8), stream.read(&mut buffer)).await;
+        assert!(read.is_ok_and(|r| r.is_ok_and(|n| buffer[..n].starts_with(b"HTTP/1.1 200"))));
+    }
+}
+
+#[tokio::test]
+async fn a_write_whose_body_does_not_arrive_ends() {
+    let server = start("slow-body", "", &[]);
+    wait_ready(&server).await;
+    let head = format!(
+        "POST /admin/v1/grants HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {WRITE_KEY}\r\n\
+         content-type: application/json\r\ncontent-length: 500\r\n\r\n{{"
+    );
+    let stream = open_with(&server, &head).await;
+    assert!(closed_within(stream, Duration::from_secs(14)).await);
+}
+
+/// A TCP proxy to `target` that, once muted, accepts and answers nothing.
+async fn muting_proxy(target: String) -> (u16, tokio::sync::watch::Sender<bool>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (mute, muted) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = listener.accept().await {
+            let (target, mut muted) = (target.clone(), muted.clone());
+            tokio::spawn(async move {
+                let silent = *muted.borrow_and_update();
+                if !silent {
+                    let mut to = tokio::net::TcpStream::connect(target).await.unwrap();
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut from, &mut to) => return,
+                        _ = muted.wait_for(|m| *m) => {}
+                    }
+                }
+                // Holds the connection without a word for longer than the test.
+                tokio::time::sleep(Duration::from_secs(120)).await;
+            });
+        }
+    });
+    (port, mute)
+}
+
+#[tokio::test]
+async fn a_write_given_up_does_not_stay_waiting_in_postgres() {
+    let Ok(admin) = std::env::var("STRIG_PG_URL") else {
+        return;
+    };
+    let url = fresh_database(&admin, "serverd_lock").await;
+    let store = format!("{PG_STORE}timeout_ms = 1000\n");
+    let server = start("pglock", &store, &[("STRIG_DATABASE_URL", url.clone())]);
+    wait_ready(&server).await;
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    client.batch_execute("BEGIN; LOCK TABLE strig_grants").await.unwrap();
+    for id in ["g1", "g2", "g3"] {
+        assert_eq!(write_grant(&server, WRITE_KEY, id).await, 503);
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let waiting = client
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0);
+    assert!(waiting <= 1, "{waiting} statements still wait");
+    client.batch_execute("ROLLBACK").await.unwrap();
+}
+
+async fn readiness(server: &Server) -> u16 {
+    reqwest::get(format!("{}/readyz", server.base))
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[tokio::test]
+async fn it_is_not_ready_while_postgres_is_silent_and_comes_back() {
+    let Ok(admin) = std::env::var("STRIG_PG_URL") else {
+        return;
+    };
+    let url = fresh_database(&admin, "serverd_mute").await;
+    let (before, rest) = url.split_once('@').unwrap();
+    let (target, database) = rest.split_once('/').unwrap();
+    let (port, mute) = muting_proxy(target.to_owned()).await;
+    let store = format!("{PG_STORE}timeout_ms = 1000\n");
+    let through = format!("{before}@127.0.0.1:{port}/{database}");
+    let server = start("pgmute", &store, &[("STRIG_DATABASE_URL", through)]);
+    wait_ready(&server).await;
+
+    mute.send_replace(true);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(readiness(&server).await, 503);
+    assert_eq!(
+        check(&server, Some(DECIDE_KEY), "project.view").await.0,
+        200,
+        "it still decides"
+    );
+    mute.send_replace(false);
+    // The attempt under way has 10 s to give up, and the next one waits a little.
+    let mut ready = 0;
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        ready = readiness(&server).await;
+        if ready == 200 {
+            break;
+        }
+    }
+    assert_eq!(ready, 200);
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
 }

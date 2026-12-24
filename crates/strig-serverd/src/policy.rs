@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use crate::strict::ignored_field;
 use sha2::{Digest, Sha256};
 use strig::dsl::{Policy, fs as dsl_fs};
 use strig::{Auditor, Engine, Governance, Grant, Tuple};
@@ -40,18 +41,46 @@ pub enum Origin {
 /// A readable description of what is wrong: the file and position of a syntax error, or the
 /// validation problem. Nothing is half loaded.
 pub fn load(origin: &Origin, version: Option<&str>, auditor: Option<&Arc<Auditor>>) -> Result<LoadedPolicy, String> {
-    let (policy, fingerprint) = match origin {
-        Origin::File(path) => (read_file(path)?, fingerprint_of(std::slice::from_ref(path))?),
-        Origin::Dir(dir) => {
-            let project = dsl_fs::read_dir(dir).map_err(|e| e.to_string())?;
-            if project.is_empty() {
-                return Err(format!("{}: no .strig files", dir.display()));
-            }
-            let built = project.build().map_err(|e| e.to_string())?;
-            (built.policy, fingerprint_of(&strig_files(dir)?)?)
-        }
-    };
+    let (policy, fingerprint) = read_settled(origin, || read_policy(origin))?;
     build(policy, fingerprint, version, auditor)
+}
+
+/// How many times a policy that changes while it is read is read again.
+const READ_ATTEMPTS: usize = 5;
+
+/// Runs `read` and fingerprints the sources before and after it: only equal fingerprints say that the
+/// policy came from the sources the fingerprint names. Taking it once would let an edit that lands in
+/// between go unnoticed by every later reload.
+fn read_settled<T>(origin: &Origin, mut read: impl FnMut() -> Result<T, String>) -> Result<(T, String), String> {
+    let mut before = fingerprint(origin)?;
+    for _ in 0..READ_ATTEMPTS {
+        let result = read();
+        let after = fingerprint(origin)?;
+        if before == after {
+            return result.map(|value| (value, after));
+        }
+        before = after;
+    }
+    Err("the policy files kept changing while they were read".into())
+}
+
+fn fingerprint(origin: &Origin) -> Result<String, String> {
+    match origin {
+        Origin::File(path) => fingerprint_of(std::slice::from_ref(path)),
+        Origin::Dir(dir) => fingerprint_of(&strig_files(dir)?),
+    }
+}
+
+fn read_policy(origin: &Origin) -> Result<Policy, String> {
+    let dir = match origin {
+        Origin::File(path) => return read_file(path),
+        Origin::Dir(dir) => dir,
+    };
+    let project = dsl_fs::read_dir(dir).map_err(|e| e.to_string())?;
+    if project.is_empty() {
+        return Err(format!("{}: no .strig files", dir.display()));
+    }
+    Ok(project.build().map_err(|e| e.to_string())?.policy)
 }
 
 fn read_file(path: &Path) -> Result<Policy, String> {
@@ -60,9 +89,24 @@ fn read_file(path: &Path) -> Result<Policy, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let policy = Policy::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         policy.validate().map_err(|e| e.to_string())?;
+        if let Some(field) = ignored_access_field(&text, &policy).map_err(|e| format!("{}: {e}", path.display()))? {
+            return Err(format!("{}: unknown field `{field}`", path.display()));
+        }
         return Ok(policy);
     }
     Ok(dsl_fs::read_file(path).map_err(|e| e.to_string())?.policy)
+}
+
+/// The first field of a grant or a tuple of the document that `policy`, read from it, does not have.
+fn ignored_access_field(text: &str, policy: &Policy) -> Result<Option<String>, serde_json::Error> {
+    let given: serde_json::Value = serde_json::from_str(text)?;
+    let kept = [
+        ("grants", serde_json::to_value(&policy.grants)?),
+        ("tuples", serde_json::to_value(&policy.tuples)?),
+    ];
+    Ok(kept
+        .iter()
+        .find_map(|(name, kept)| ignored_field(given.get(name)?, kept, (*name).to_owned())))
 }
 
 fn strig_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -145,6 +189,58 @@ mod tests {
 
     pub const POLICY: &str =
         "language blocks\n\ntarget_kinds = [project]\n\npermission project.view {\n  targets = [project]\n}\n";
+
+    #[test]
+    fn an_edit_during_the_read_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("strig-settled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.strig");
+        std::fs::write(&file, "one").unwrap();
+        for origin in [Origin::File(file.clone()), Origin::Dir(dir.clone())] {
+            std::fs::write(&file, "one").unwrap();
+            let mut reads = 0;
+            let (text, fingerprint) = read_settled(&origin, || {
+                let text = std::fs::read_to_string(&file).unwrap();
+                reads += 1;
+                if reads == 1 {
+                    std::fs::write(&file, "two").unwrap();
+                }
+                Ok(text)
+            })
+            .unwrap();
+            assert_eq!((text.as_str(), reads), ("two", 2));
+            assert_eq!(fingerprint, super::fingerprint(&origin).unwrap());
+
+            let endless = read_settled(&origin, || {
+                reads += 1;
+                std::fs::write(&file, reads.to_string()).map_err(|e| e.to_string())
+            });
+            assert!(endless.is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_json_policy_with_a_field_nothing_reads_is_refused() {
+        let file = std::env::temp_dir().join(format!("strig-strict-{}.json", std::process::id()));
+        let load = |extra: &str| {
+            let text = format!(
+                r#"{{"catalog": {{"targetKinds": ["doc"], "permissions": [{{"key": "doc.read", "targets": ["doc"]}}]}},
+                "grants": [{{"id": "g", "subject": {{"kind": "any"}}, "permission": "doc.read",
+                "target": {{"kind": "doc"}}, "effect": "allow"{extra}}}]}}"#
+            );
+            std::fs::write(&file, text).unwrap();
+            read_file(&file).map(|policy| policy.grants[0].valid_until)
+        };
+        assert_eq!(load(""), Ok(None));
+        assert_eq!(load(r#", "validUntil": 5"#), Ok(Some(5)));
+        assert!(
+            load(r#", "valid_until": 5"#)
+                .unwrap_err()
+                .contains("grants[0].valid_until")
+        );
+        std::fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn a_policy_file_loads() {

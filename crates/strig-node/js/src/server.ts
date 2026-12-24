@@ -51,6 +51,8 @@ export interface SessionOptions {
 /** Default of `SessionOptions.maxScopes`. */
 export const DEFAULT_MAX_SCOPES = 256;
 
+const UNAVAILABLE = 'source_unavailable';
+
 const isAnchor = (value: unknown): boolean =>
   typeof value === 'object' && value !== null && typeof (value as { kind?: unknown }).kind === 'string';
 
@@ -185,31 +187,47 @@ export function openSession({
     return run;
   };
 
-  const push = async (scope: Resource): Promise<void> => {
-    if (!provider || closed) return;
+  const compute = async (scope: Resource, load: Provider): Promise<ServerMessage> => {
     try {
       const have = await revision?.(scope);
       if (required !== undefined) {
         const reached = revisionReached(required, have);
         if (reached !== 'yes') {
-          send({ type: 'error', message: reached === 'behind' ? 'revision_not_reached' : reached === 'other_scope' ? 'revision_scope_mismatch' : 'revision_untracked' });
-          return;
+          return { type: 'error', message: reached === 'behind' ? 'revision_not_reached' : reached === 'other_scope' ? 'revision_scope_mismatch' : 'revision_untracked' };
         }
       }
-      const set = await provider(subject, scope);
-      send(have === undefined ? { type: 'capabilities', scope, set } : { type: 'capabilities', scope, set, revision: have });
+      const set = await load(subject, scope);
+      return have === undefined ? { type: 'capabilities', scope, set } : { type: 'capabilities', scope, set, revision: have };
     } catch (error) {
       try {
         onError?.(error);
       } catch {
         // the hook must not break the session
       }
-      send({ type: 'error', message: 'source_unavailable' });
+      return { type: 'error', message: UNAVAILABLE };
     }
   };
-  const pushAll = async (): Promise<void> => {
-    for (const scope of watched) await push(scope);
+
+  /**
+   * One pass over `scopes`. Each answer goes out as soon as it is ready, so a revocation never waits for the scopes after
+   * it. `source_unavailable` names no scope and makes the client drop every set, so the sets this pass had sent before the
+   * last one go out again, once, at the end. Sets of earlier passes never do.
+   */
+  const push = async (scopes: Resource[]): Promise<void> => {
+    if (!provider) return;
+    const sent: ServerMessage[] = [];
+    let dropped = 0;
+    for (const scope of scopes) {
+      if (closed) return;
+      const message = await compute(scope, provider);
+      send(message);
+      if (message.type === 'capabilities') sent.push(message);
+      else if (message.type === 'error' && message.message === UNAVAILABLE) dropped = sent.length;
+    }
+    if (closed) return;
+    for (const message of sent.slice(0, dropped)) send(message);
   };
+  const pushAll = (): Promise<void> => push([...watched]);
 
   const flushNow = async (): Promise<void> => {
     const batch = pending;
@@ -225,7 +243,7 @@ export function openSession({
       hits.forEach((scope) => affected.add(scope));
       send({ type: 'change', change: item });
     }
-    for (const scope of affected) await push(scope);
+    await push([...affected]);
   };
   const flush = (): Promise<void> => {
     scheduled = false;
@@ -254,16 +272,21 @@ export function openSession({
           send({ type: 'error', message: 'invalid_message' });
         } else if (message.type === 'watch') {
           if (!isScopeList(message.scopes)) return send({ type: 'error', message: 'invalid_message' });
+          const fresh: Resource[] = [];
+          let full = false;
           for (const scope of message.scopes) {
             if (watched.some((s) => sameScope(s, scope))) continue;
-            if (watched.length >= maxScopes) return send({ type: 'error', message: 'too_many_scopes' });
+            full = watched.length >= maxScopes;
+            if (full) break;
             if (scopeFilter && !scopeFilter(subject, scope)) {
               send({ type: 'error', message: 'scope_not_allowed' });
               continue;
             }
             watched.push(scope);
-            await push(scope);
+            fresh.push(scope);
           }
+          await push(fresh);
+          if (full) send({ type: 'error', message: 'too_many_scopes' });
         } else if (message.type === 'unwatch') {
           if (!isScopeList(message.scopes)) return send({ type: 'error', message: 'invalid_message' });
           for (const scope of message.scopes) {

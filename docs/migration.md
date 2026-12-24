@@ -4,6 +4,46 @@ What to change in your code when you upgrade, release by release. The newest rel
 [changelog](../CHANGELOG.md) lists every change; this page shows the before, the after and the step for the ones that
 need action. The rules for what counts as breaking are in [versioning.md](versioning.md).
 
+## 1.0.2 → next
+
+### An access with an end is handed out with an end
+
+`NoEscalation` refuses a grant or a role assignment that would outlast the actor's own hold on the permission. What to
+do: give it a `valid_until` (`validUntil`) no later than the actor's, or have it granted by someone who holds the
+permission without an end. Lifting a `deny` follows the same rule, for its window and its condition: whoever holds the
+blocked permission for a time, or under a condition, cannot lift one that would outlast it or that lacks the condition.
+A `deny` on the actor that starts later counts as the end of what they hold.
+
+### A `deny` through a relation applies when its tuple cannot be told
+
+A tuple whose condition misses an attribute, or that has an expiry in a context without an instant, now counts for a
+`deny` grant. What to do: send the attributes the conditions read, and the instant (`Context::at`).
+
+### Roles in the JSON store belong to a kind
+
+Roles stored by id alone now hold for subjects of kind `user` only. No data is moved or lost. If an id belonged to
+another kind:
+
+```js
+await store.setRoles({ kind: 'service', id: 'ci' }, store.rolesOf('ci'));
+await store.setRoles('ci', []); // unless a user has that id too
+```
+
+The file becomes version 2, which earlier releases refuse (`STORE_VERSION`): update every process that opens it first.
+Code that persists `roleDelta` itself should pass `{ kind: delta.subjectKind, id: delta.subjectId }`.
+
+### `strig-server`
+
+- A write with an unknown field answers `400 unknown_field`. Correct the name.
+- A policy in JSON with an unknown field in a grant or a tuple is refused at load.
+- The default config of the Helm chart sets `admin_listen`, so `/healthz`, `/readyz` and `/metrics` move from the `http`
+  port to the `admin` one (`8081`). Point your scraper there (`service.exposeAdmin=true` if it goes
+  through the service), or remove the key. A `config` of your own does not change.
+- A token is refused before its `nbf`, and every token once the key set could not be read for `jwks_max_stale_secs`
+  past `jwks_ttl_secs`.
+- The records in `audit.path` have the `forensic` level, with a hash chain. Start a new file to have it verify from
+  the first line: the records of earlier versions have no hash.
+
 ## 0.10 → 1.0
 
 The public API is frozen from `1.0.0` (see the promise in [versioning.md](versioning.md)). This is the last
@@ -112,7 +152,7 @@ These checks fail closed. No API changes; an input that used to pass can now be 
 | AuthZEN (`strig-server`) | Attribute names, their number and their nesting depth are bounded (256 bytes, 1024, 16) | A request over a bound is refused; raise it with `AuthzenConfig::with_max_attribute_key_bytes`, `with_max_attributes`, `with_max_attribute_depth` |
 | ReBAC | Relation checks stop at a node budget (default 10000, `RebacError::BudgetExceeded`); the grant through the relation does not apply past it | Raise it with `EngineBuilder::max_relation_nodes` if a legitimate graph is cut |
 | RFC 3161 | Timestamp tokens are verified strictly (strict DER, signer certificate, key usage, `pathLenConstraint`; `nameConstraints` is refused) | Re-issue a token that fails from an authority that satisfies the checks |
-| Real-time sessions | A `watch` past the scope cap, a refused scope or a malformed message gets an `error` (`too_many_scopes`, `scope_not_allowed`, `invalid_message`); a failing loader answers `source_unavailable` | Handle these `errorCode` values as a deny; raise the cap with `SessionOptions::with_max_scopes` |
+| Real-time sessions | A `watch` past the scope cap, a refused scope or a malformed message gets an `error` (`too_many_scopes`, `scope_not_allowed`, `invalid_message`); a failing loader answers `source_unavailable` | Handle these `errorCode` values as a deny (`PermissionClient` does this for `source_unavailable`); raise the cap with `SessionOptions::with_max_scopes` |
 | Envoy | A path with a `;` segment matches no route | Set `PathParams::Strip` to match as before |
 | Revisions | A request waiting for a `min_revision` past the waiter cap gets `503 overloaded`; `check_at_least` and `check_batch_at_least` deny an answer that does not prove the revision | Retry with backoff; no code change |
 | `PermissionClient` | Drops a connection silent for 60 s and forgets its capabilities when a connection ends | None; it reconnects and reloads |

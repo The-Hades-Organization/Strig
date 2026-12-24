@@ -282,12 +282,12 @@ const flow = new Approvals(engine, new MemoryPendingStore(), {
   invariants,
 });
 const proposed = await flow.propose(ana, { add: grant }, grants, { id: 'req-1', expiresAt: Date.now() + 3_600_000 });
-const done = await flow.approve('req-1', caio, grants, { persist: (r) => saveGrants(r.grants) }); // `persist` roda antes de o pedido ser marcado como aprovado
+const done = await flow.approve('req-1', caio, grants, { persist: (r) => saveGrants(r.grants) }); // a decisão é registrada e então `persist` roda; se falhar, o pedido volta a pendente
 await flow.reject('req-2', caio, 'fora da janela de mudança', grants);
 await flow.expire();
 ```
 
-O `JsonFileStore` guarda os pedidos no mesmo arquivo (`new Approvals(engine, store.pendingStore, options)`, e `store.approvePending(flow, id, approver)` grava as grants antes de marcar o pedido como aprovado). Sem regra para o tipo, `propose` aplica a mudança na hora (`applied: true`).
+O `JsonFileStore` guarda os pedidos no mesmo arquivo (`new Approvals(engine, store.pendingStore, options)`, e `store.approvePending(flow, id, approver)` grava as grants e a decisão numa única escrita). Sem regra para o tipo, `propose` aplica a mudança na hora (`applied: true`). Num store seu, implemente `reopen(decided, pending)` e, para o break-glass, `retract(request)`: sem eles, um pedido cujo `persist` falhou fica registrado, sem nada aplicado, e precisa ser feito de novo.
 
 ### Ver o impacto de uma mudança antes de aplicar
 
@@ -408,7 +408,7 @@ Algumas regras pertencem a uma permissão, então são declaradas no `Permission
 | `management_only` | Só pode ser concedida a papéis de gestão. |
 | `override_only` | Só vale por um override; um grant comum dela não conta. |
 
-`NoEscalation` impede alguém de conceder o que não tem: grants `allow` e atribuições de papel são recusados a menos que o autor tenha cada permissão que eles conferem, e cada permissão que essas implicam, onde quer que eles valham. Ter `org.roles.edit`, portanto, não serve para dar a alguém um papel mais forte que o seu.
+`NoEscalation` impede alguém de conceder o que não tem: grants `allow` e atribuições de papel são recusados a menos que o autor tenha cada permissão que eles conferem, e cada permissão que essas implicam, onde quer que eles valham. Ter `org.roles.edit`, portanto, não serve para dar a alguém um papel mais forte que o seu. Nem um acesso mais longo: quem tem uma permissão só até certa data (a janela do grant ou do papel, ou a validade de uma tupla) só pode concedê-la com um fim que não passe dessa data.
 
 ```rust
 let catalog = Catalog::builder()
@@ -773,7 +773,7 @@ Uma instância atrás recarrega (ou espera o `Change`) até o timeout e, sem che
 
 Quem consegue abrir o endpoint de tempo real pode mandar `watch`. A sessão guarda no máximo `SessionOptions::with_max_scopes` escopos (padrão 256, contando os da abertura); um `watch` além disso recebe um `error` com `too_many_scopes` e o resto do lote é ignorado. `with_scope_filter(|subject, scope| ...)` é o gancho em que a aplicação autoriza os escopos que o cliente pede para vigiar (os recusados na abertura são descartados, um `watch` recusado recebe `scope_not_allowed`): sem ele todo escopo é aceito, então confira ali o inquilino do escopo. `with_min_revision` (e `Realtime::sse_at_least`) faz o endpoint SSE honrar `?min_revision=`. Um `error` nunca leva o texto do loader: é o código fixo `source_unavailable`, e o detalhe vai para o log. Reduza também `WebSocketUpgrade::max_message_size`, já que um `watch` é pequeno. O `CapabilityCache` conta as mudanças que vê, e o `EngineProvider` só grava um conjunto se nenhuma chegou enquanto ele carregava, então um grant revogado não volta por uma carga lenta.
 
-Em JavaScript, `openSession` aceita `maxScopes` (padrão 256), `scopeFilter` e `onError`, responde mensagem de forma errada com `invalid_message` e trata uma mensagem por vez em cada sessão, então o dado mais novo é o último que o cliente recebe. O `PermissionClient` aceita `idleTimeoutMs` (padrão 60000, `0` desliga): a conexão calada por esse tempo é derrubada e reaberta, as capacidades que ela trazia são esquecidas e `can()` nega até a nova conexão mandar as novas. Ponha acima do heartbeat do seu servidor.
+Em JavaScript, `openSession` aceita `maxScopes` (padrão 256), `scopeFilter` e `onError`, responde mensagem de forma errada com `invalid_message` e trata uma mensagem por vez em cada sessão, então o dado mais novo é o último que o cliente recebe. O `PermissionClient` aceita `idleTimeoutMs` (padrão 60000, `0` desliga): a conexão calada por esse tempo é derrubada e reaberta, as capacidades que ela trazia são esquecidas e `can()` nega até a nova conexão mandar as novas. Ponha acima do heartbeat do seu servidor. Com `source_unavailable` ele também esquece as capacidades de todos os escopos, nega e pede de novo, com espera crescente, até a fonte responder. A sessão reenvia os conjuntos dos escopos que responderam na mesma passada, então um que falha sempre não nega os outros para sempre.
 
 ## Armazenamento em Postgres
 
@@ -1066,7 +1066,7 @@ await engine.checkAsync(context, {
 
 - Pedido que traz o dado vale como antes: um `resource.path` com mais de um passo, ou um array `subject.roles` (mesmo vazio), nunca é substituído.
 - Resolver que lança, responde no formato errado, devolve um caminho que não começa no recurso ou, numa chamada `*Async`, não responde em `timeoutMs`, nega. `check` e `checkMany` dão `false`, `decide` dá `deny` com o aviso `resolver_failed`, e as chamadas que não têm como dizer não (`explain`, `list`, `whyNot`, ...) lançam `RESOLVER_FAILED`. Uma chamada síncrona não espera uma Promise: use os métodos `*Async` com resolvers async.
-- Cada resolver roda uma vez por sujeito e recurso distintos num `checkMany`.
+- Cada resolver roda uma vez por entrada distinta num `checkMany`: sujeitos só dividem a chamada quando `kind`, `id` e `attrs` são iguais. Dado que não dá para comparar (instância de classe, função) não é compartilhado.
 - Tipo de recurso, papel ou permissão que o catálogo não declara é avisado uma vez em `onWarning` (ou `console.warn`); com `unknown: 'error'` a chamada lança `UNKNOWN_CATALOG_ENTRY`. Os papéis só são comparados quando o spec declara algum.
 - `Exclusive` e `apply` chamam o motor direto e não usam o resolver.
 
@@ -1089,8 +1089,8 @@ const result = await store.apply(engine, { actor, mutation: { assign_role: { sub
 // aceita: os novos grants e papéis são gravados; recusada: nada é gravado
 ```
 
-- **Arquivo:** `{ "version": 1, "grants": [...], "roles": { "<id do sujeito>": [<atribuição>, ...] } }`. Os papéis em si (a hierarquia) ficam na spec do motor; o arquivo guarda quem tem qual.
-- **Falha fechado.** Arquivo ausente, JSON inválido, id de grant repetido ou `version` diferente de 1 lança `JsonStoreError` (`STORE_NOT_FOUND`, `STORE_CORRUPT`, `STORE_VERSION`) na carga. O store nunca começa vazio sozinho; `createIfMissing` é o jeito explícito de começar um.
+- **Arquivo:** `{ "version": 1, "grants": [...], "roles": { "<id do sujeito>": [<atribuição>, ...] } }`. Os papéis em si (a hierarquia) ficam na spec do motor; o arquivo guarda quem tem qual. `roles` guarda os sujeitos de tipo `user`; os outros tipos ficam em `"rolesByKind": { "<tipo>": { "<id>": [...] } }`, e o arquivo passa a `version` 2. `assignRole('ana', ...)` é o usuário; passe `{ kind: 'service', id: 'ci' }` para outro sujeito.
+- **Falha fechado.** Arquivo ausente, JSON inválido, id de grant repetido ou `version` diferente de 1 ou 2 lança `JsonStoreError` (`STORE_NOT_FOUND`, `STORE_CORRUPT`, `STORE_VERSION`) na carga. O store nunca começa vazio sozinho; `createIfMissing` é o jeito explícito de começar um.
 - **Escrita atômica e serializada.** Arquivo temporário no mesmo diretório, `fsync`, `rename` e `fsync` do diretório. Chamadas no mesmo processo entram numa fila; entre processos vale um `<arquivo>.lock` (criado com `O_EXCL`), e o lock cujo dono morreu neste host, ou mais velho que `lockStaleMs` (30 s), é tomado. Cada mudança relê o arquivo sob o lock, então processos não se sobrescrevem. `STORE_LOCK_TIMEOUT` depois de `lockTimeoutMs` (5 s).
 - **Mudanças:** `addGrant`, `updateGrant`, `removeGrant`, `assignRole`, `revokeRole`, `setRoles`, ou `apply(engine, input)`, que roda a governança sobre os grants que o arquivo tem agora e grava o que ela aceita.
 - **Recarga:** `reload()` depois de uma edição de fora, ou `watch()` para recarregar sozinho (observa o diretório, porque o rename troca o arquivo). Arquivo ruim na recarga mantém o último snapshot bom, lança em `reload()` e vai para `onError` no `watch()`. `onChange` dispara a cada recarga e gravação.

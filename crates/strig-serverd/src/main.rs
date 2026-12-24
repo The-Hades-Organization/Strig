@@ -4,6 +4,7 @@
 //! `docs/server.md` for every key.
 
 mod app;
+mod audit_tail;
 mod auth;
 mod config;
 mod otel;
@@ -12,6 +13,7 @@ mod reload;
 mod remote;
 mod source;
 mod store;
+mod strict;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -173,9 +175,14 @@ fn server_config(config: &Config) -> ServerConfig {
     out
 }
 
-fn auditor(config: &Config) -> Result<Arc<Auditor>, String> {
+/// The auditor of governed writes, at the level that chains records by hash. With a file, the chain
+/// goes on from the last record in it.
+fn auditor(config: &Config, check_only: bool) -> Result<Arc<Auditor>, String> {
+    let mut last = None;
     let sink: Arc<dyn strig::AuditSink> = match &config.audit.path {
         Some(path) => {
+            last =
+                audit_tail::last_hash(path, !check_only).map_err(|e| format!("audit.path {}: {e}", path.display()))?;
             let file = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -185,7 +192,14 @@ fn auditor(config: &Config) -> Result<Arc<Auditor>, String> {
         }
         None => Arc::new(JsonLinesAudit::new(std::io::stdout())),
     };
-    Ok(Arc::new(Auditor::new(AuditLevel::Standard, sink)))
+    let auditor = Auditor::new(AuditLevel::Forensic, sink);
+    Ok(Arc::new(match last {
+        Some(hash) => {
+            tracing::info!(chain_head = %hash, "the audit chain goes on from the last record");
+            auditor.resume_chain(hash)
+        }
+        None => auditor,
+    }))
 }
 
 async fn shutdown_signal() {
@@ -246,7 +260,7 @@ async fn run(config: Config, check_only: bool) -> Result<(), String> {
         _ => return Err("no policy".into()),
     };
     let authenticator = Arc::new(Authenticator::from_config(&config)?);
-    let audit = auditor(&config)?;
+    let audit = auditor(&config, check_only)?;
     let handle = Arc::new(PolicyHandle::empty());
     let loaded = reload::initial(&origin, config.policy.version.as_deref(), Some(&audit), &handle).await?;
     if check_only {
@@ -264,18 +278,22 @@ async fn run(config: Config, check_only: bool) -> Result<(), String> {
     let backend = store::open(&config).await?;
     tracing::info!(store = backend.name(), "store opened");
     backend.seed(&loaded.grants, &loaded.tuples).await?;
-    let source = Arc::new(Source::new(Arc::clone(&handle), backend));
+    let poll = match config.store.kind {
+        StoreKind::Memory => None,
+        StoreKind::Postgres => Some(config.store.postgres.poll_ms),
+        StoreKind::Redis => Some(config.store.redis.poll_ms),
+    };
+    let source = Arc::new(Source::new(
+        Arc::clone(&handle),
+        backend,
+        poll.map(Duration::from_millis),
+    ));
     source
         .refresh(true)
         .await
         .map_err(|e| format!("the store could not be read: {e}"))?;
 
     let (stop_tx, stop_rx) = watch::channel(false);
-    let poll = match config.store.kind {
-        StoreKind::Memory => None,
-        StoreKind::Postgres => Some(config.store.postgres.poll_ms),
-        StoreKind::Redis => Some(config.store.redis.poll_ms),
-    };
     let mut tasks = Vec::new();
     if let Some(ms) = poll {
         tasks.push(tokio::spawn(reload::poll_store(
@@ -363,6 +381,7 @@ async fn run(config: Config, check_only: bool) -> Result<(), String> {
         listener,
         api,
         tls.clone(),
+        config.server.max_connections,
         wait(done_rx.clone()),
         grace,
     ))];
@@ -371,6 +390,7 @@ async fn run(config: Config, check_only: bool) -> Result<(), String> {
             listener,
             router,
             tls,
+            config.server.max_connections,
             wait(done_rx.clone()),
             grace,
         )));

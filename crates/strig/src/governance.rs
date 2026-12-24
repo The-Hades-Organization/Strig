@@ -11,6 +11,7 @@
 //! Without a clock the crate judges at no instant; [`Governance::at`] fixes one.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -22,12 +23,13 @@ use crate::audit::{AuditStatus, Auditor, FailMode};
 use crate::condition::Condition;
 use crate::decision::Request;
 use crate::engine::{Context, Engine};
-use crate::explain::Explanation;
+use crate::explain::GrantTrace;
 use crate::grant::{Effect, Grant, SubjectMatcher};
 use crate::impact::{Impact, ImpactOptions};
 use crate::rebac::TupleStore;
 use crate::resource::{Anchor, Resource};
 use crate::revision::{Revised, Revision, RevisionSource};
+use crate::strategy::Candidate;
 use crate::subject::{RoleAssignment, Subject};
 
 /// Proposed change to the grant set or to a subject's roles.
@@ -1367,6 +1369,14 @@ struct Conferred<'a> {
     resource: Resource,
     /// The grant's permission and every permission it grants by implication.
     keys: Vec<String>,
+    /// When what is handed out ends: the window of the grant and, for a role, of the assignment.
+    until: Option<u64>,
+    /// When it starts, 0 for at once.
+    from: u64,
+}
+
+fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    a.into_iter().chain(b).min()
 }
 
 fn conferred_keys(engine: &Engine, permission: &str) -> Vec<String> {
@@ -1384,6 +1394,8 @@ fn conferred<'a>(engine: &Engine, proposal: &Proposal<'a>) -> Vec<Conferred<'a>>
             grant,
             resource: grant_resource(grant, None),
             keys: conferred_keys(engine, &grant.permission),
+            until: grant.valid_until,
+            from: grant.valid_from.unwrap_or(0),
         }],
         Mutation::AssignRole { role, .. } if !role.validity().has_ended(proposal.now) => {
             let roles = engine.roles().expand([role.role.as_str()]);
@@ -1396,6 +1408,8 @@ fn conferred<'a>(engine: &Engine, proposal: &Proposal<'a>) -> Vec<Conferred<'a>>
                     grant,
                     resource: grant_resource(grant, role.scope.as_ref()),
                     keys: conferred_keys(engine, &grant.permission),
+                    until: earliest(grant.valid_until, role.valid_until),
+                    from: grant.valid_from.max(role.valid_from).unwrap_or(0),
                 })
                 .collect()
         }
@@ -1416,6 +1430,8 @@ fn unlocked<'a>(engine: &Engine, proposal: &Proposal<'a>) -> Vec<Conferred<'a>> 
                 grant,
                 resource: grant_resource(grant, None),
                 keys: conferred_keys(engine, &grant.permission),
+                until: grant.valid_until,
+                from: grant.valid_from.unwrap_or(0),
             })
             .into_iter()
             .collect(),
@@ -1430,6 +1446,8 @@ fn unlocked<'a>(engine: &Engine, proposal: &Proposal<'a>) -> Vec<Conferred<'a>> 
                     grant,
                     resource: grant_resource(grant, role.scope.as_ref()),
                     keys: conferred_keys(engine, &grant.permission),
+                    until: earliest(grant.valid_until, role.valid_until),
+                    from: grant.valid_from.max(role.valid_from).unwrap_or(0),
                 })
                 .collect()
         }
@@ -1724,7 +1742,10 @@ impl Bypass {
 ///   valid. It is the same rule as for an `allow`, applied to what the change lets through;
 /// - a condition does not widen: when the actor holds a permission only through grants with a
 ///   condition, the new grant must carry that condition, the same or inside an `all`. Anything else is
-///   refused (fail closed), since the check cannot compare conditions by meaning.
+///   refused (fail closed), since the check cannot compare conditions by meaning;
+/// - a time limit does not widen either: when the actor holds a permission only until some instant (the
+///   window of the grant or of the role assignment, or the expiry of a relation tuple), what they hand
+///   out must end no later than that. A temporary access cannot be turned into a permanent one.
 ///
 /// The actor is evaluated against a synthetic resource built from the grant (target, scope and the
 /// scope of the assignment), with no attributes: a condition on resource attributes does not hold
@@ -1759,11 +1780,11 @@ impl NoEscalation {
     fn require_held(
         &self,
         engine: &Engine,
+        proposal: &Proposal<'_>,
         ctx: &Context<'_>,
-        actor: &Subject,
         c: &Conferred<'_>,
-        carried: Option<&Grant>,
     ) -> Result<(), Violation> {
+        let actor = proposal.actor;
         for key in &c.keys {
             for question in held_questions(engine, key, &c.grant.fields) {
                 let explanation = engine.explain(ctx, &question.request(actor, key, &c.resource));
@@ -1797,15 +1818,54 @@ impl NoEscalation {
                         ),
                     ));
                 }
-                let Some(grant) = carried else { continue };
-                let Some(required) = conditions_behind(&explanation) else {
+                // No grant decided (an override did): nothing limits the actor.
+                if !explanation.candidates().any(|t| t.grant.effect == Effect::Allow) {
                     continue;
+                }
+                let request = question.request(actor, key, &c.resource);
+                // Whether the actor would still hold it with only the allow grants that `keep` keeps.
+                // Every deny stays: one that a dropped grant outranks counts again.
+                let holds_with = |keep: &dyn Fn(&GrantTrace) -> bool| {
+                    let left: Vec<Candidate> = explanation
+                        .candidates()
+                        .filter(|t| t.grant.effect == Effect::Deny || keep(t))
+                        .filter_map(|t| {
+                            Some(Candidate {
+                                grant: t.grant.clone(),
+                                rank: t.rank?,
+                            })
+                        })
+                        .collect();
+                    engine
+                        .pick(&left, request.field.is_some())
+                        .is_some_and(|i| left[i].grant.effect == Effect::Allow)
                 };
-                if !required.iter().any(|r| covers(grant.condition.as_ref(), r)) {
+                let carries = |t: &GrantTrace| {
+                    let required = t.grant.condition.as_ref();
+                    required.is_none_or(|required| covers(c.grant.condition.as_ref(), required))
+                };
+                if !holds_with(&carries) {
                     return Err(Violation::new(
                         self.name_of(),
                         format!(
                             "the actor holds {key} only under a condition: the grant must carry the same condition"
+                        ),
+                    ));
+                }
+                let instants = instants_until(actor, ctx.now, c.until);
+                let lasts = |t: &GrantTrace| {
+                    (c.grant.target.id.is_some() || t.grant.target.id.is_none())
+                        && t.anchor.as_ref().is_some_and(|anchor| {
+                            instants
+                                .iter()
+                                .all(|at| engine.selects_at(ctx, &request, &t.grant, anchor, *at))
+                        })
+                };
+                if !holds_with(&|t| carries(t) && lasts(t)) || denied_later(engine, proposal, ctx, &request, c) {
+                    return Err(Violation::new(
+                        self.name_of(),
+                        format!(
+                            "the actor holds {key} only for a time: the access the change gives must end no later than that"
                         ),
                     ));
                 }
@@ -1850,14 +1910,39 @@ fn held_questions<'f>(engine: &Engine, key: &str, fields: &'f [String]) -> Vec<H
         .collect()
 }
 
-/// Conditions of the `allow` grants the decision stands on. `None` when some of them is
-/// unconditional, or no grant decided (an override), so nothing limits the actor.
-fn conditions_behind(explanation: &Explanation) -> Option<Vec<&Condition>> {
-    let mut conditions = Vec::new();
-    for trace in explanation.candidates().filter(|t| t.grant.effect == Effect::Allow) {
-        conditions.push(trace.grant.condition.as_ref()?);
-    }
-    (!conditions.is_empty()).then_some(conditions)
+/// The instants at which the actor must still hold what a change hands out until `until`: the last
+/// one, and the end of each of the actor's role assignments on the way, where a gap could open. A
+/// grant that holds now and at the last instant holds in between.
+fn instants_until(actor: &Subject, now: Option<u64>, until: Option<u64>) -> Vec<u64> {
+    let last = until.map_or(u64::MAX, |until| until.saturating_sub(1));
+    let ends = actor.roles.iter().filter_map(|role| role.valid_until);
+    ends.filter(|at| now.is_none_or(|now| *at > now) && *at < last)
+        .chain([last])
+        .collect()
+}
+
+/// Whether a `deny` that has not started yet takes `request` from the actor while they would have
+/// handed it out: one whose window opens later, or one of a role that is assigned from later on.
+fn denied_later(
+    engine: &Engine,
+    proposal: &Proposal<'_>,
+    ctx: &Context<'_>,
+    request: &Request<'_>,
+    c: &Conferred<'_>,
+) -> bool {
+    let Some(now) = ctx.now else { return false };
+    let denies = proposal.before.iter().filter(|g| g.effect == Effect::Deny);
+    let starts: BTreeSet<u64> = denies
+        .filter_map(|g| g.valid_from)
+        .chain(proposal.actor.roles.iter().filter_map(|role| role.valid_from))
+        .filter(|at| *at > now)
+        .map(|at| at.max(c.from))
+        .filter(|at| c.until.is_none_or(|until| *at < until))
+        .collect();
+    starts.into_iter().any(|at| {
+        let explanation = engine.explain(&ctx.at(at), request);
+        !explanation.decision.is_allowed() && explanation.candidates().any(|t| t.grant.effect == Effect::Deny)
+    })
 }
 
 /// `candidate` is `required` itself, or an `all` that has it among its terms (at any depth).
@@ -1886,10 +1971,10 @@ impl Invariant for NoEscalation {
             return Ok(());
         }
         for c in conferred(engine, proposal) {
-            self.require_held(engine, &ctx, proposal.actor, &c, Some(c.grant))?;
+            self.require_held(engine, proposal, &ctx, &c)?;
         }
         for c in unlocked(engine, proposal) {
-            self.require_held(engine, &ctx, proposal.actor, &c, None)?;
+            self.require_held(engine, proposal, &ctx, &c)?;
         }
         Ok(())
     }

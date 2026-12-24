@@ -144,17 +144,19 @@ for (const backend of ['native', 'wasm'] as const) {
     const engine = new Engine(SPEC);
     const ana = user('ana');
     const mine = allow('a', { kind: 'user', id: 'ana' }, 'project.edit', undefined, { validUntil: NOW });
-    const input = (now: number): ApplyInput => ({
+    const input = (now: number, validUntil?: number): ApplyInput => ({
       actor: ana,
       current: [mine],
-      mutation: { add: allow('b', { kind: 'user', id: 'bob' }, 'project.edit') },
+      mutation: { add: allow('b', { kind: 'user', id: 'bob' }, 'project.edit', undefined, { validUntil }) },
       invariants: [{ kind: 'no_escalation' }],
       audit: { level: 'standard' },
       now,
     });
-    const before = engine.apply(input(NOW - 1));
+    const before = engine.apply(input(NOW - 1, NOW));
     assert.equal(before.ok, true, 'the actor grant still holds');
     assert.equal(before.audit?.at, NOW - 1, 'the audit uses the same instant');
+    const longer = engine.apply(input(NOW - 1));
+    assert.equal(longer.ok, false, 'what is passed on ends no later than the actor grant');
     const after = engine.apply(input(NOW));
     assert.equal(after.ok, false, 'the actor grant expired: cannot pass it on');
     assert.equal(after.violations?.[0]?.invariant, 'no_escalation');

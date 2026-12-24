@@ -621,3 +621,50 @@ fn a_break_glass_is_not_renewed_while_the_previous_one_waits_for_its_review() {
     flow.request(&scene.review(T0 + 2 * HOUR + 1), &ask("e2", HOUR).break_glass(), None)
         .unwrap();
 }
+
+/// A store that counts the writes over a request already filed.
+#[derive(Default)]
+struct CountedStore {
+    inner: MemoryPendingStore,
+    updates: std::sync::atomic::AtomicUsize,
+}
+
+impl PendingStore for CountedStore {
+    fn insert(&self, request: strig::PendingRequest) -> Result<(), strig::PendingError> {
+        self.inner.insert(request)
+    }
+
+    fn get(&self, id: &str) -> Result<Option<strig::PendingRequest>, strig::PendingError> {
+        self.inner.get(id)
+    }
+
+    fn update(&self, request: strig::PendingRequest) -> Result<(), strig::PendingError> {
+        self.updates.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.update(request)
+    }
+
+    fn list(&self) -> Result<Vec<strig::PendingRequest>, strig::PendingError> {
+        self.inner.list()
+    }
+}
+
+#[test]
+fn only_a_decision_writes_over_a_filed_request() {
+    let scene = Scene::new();
+    let gov = governance();
+    let (policy, store) = (policy(), CountedStore::default());
+    let flow = Elevations::new(&gov, &policy, &store);
+    let writes = || store.updates.load(std::sync::atomic::Ordering::SeqCst);
+    pending(flow.request(&scene.review(T0), &ask("e1", HOUR), None).unwrap());
+
+    let stranger = Subject::user("caio").with_role_in("member", org());
+    flow.approve(&scene.review(T0 + 500), &stranger, "e1").unwrap_err();
+    assert_eq!(
+        writes(),
+        0,
+        "a refused approver must not touch the request, not even for a moment"
+    );
+
+    flow.approve(&scene.review(T0 + 500), &admin("bia"), "e1").unwrap();
+    assert_eq!(writes(), 1);
+}

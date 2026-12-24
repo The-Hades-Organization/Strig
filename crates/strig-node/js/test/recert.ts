@@ -153,6 +153,25 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.ok(!again.ok && again.code === 'CLOSED');
   });
 
+  await test(`${backend}: a revocation is applied before it is recorded, and a failure records nothing`, async () => {
+    const { flow, store } = await setup();
+    await flow.open(spec('c1'), admin('bia'), [], current, { now: T0 });
+    const seen: unknown[] = [];
+    const persist = async () => {
+      const stored = await store.get('c1');
+      seen.push(stored?.status.state, stored?.items.find((i) => i.id === 'grant:caio-edit')?.state.state);
+    };
+    const fail = async () => { throw new Error('disk full'); };
+    const revoke = (run: () => Promise<void>) => flow.decide('c1', 'grant:caio-edit', { action: 'revoke' }, admin('bia'), current, { now: T0 + 1, reason: 'left', persist: run });
+    const close = (run: () => Promise<void>) => flow.close('c1', admin('bia'), current, { now: DUE, persist: run });
+    await assert.rejects(revoke(fail), /disk full/);
+    assert.equal((await store.get('c1'))?.revision, 0);
+    assert.ok((await revoke(persist)).ok);
+    await assert.rejects(close(fail), /disk full/);
+    assert.ok((await close(persist)).ok);
+    assert.deepEqual(seen, ['open', 'open', 'open', 'revoked']);
+  });
+
   await test(`${backend}: each step is audited in a chain`, async () => {
     const { flow } = await setup();
     const opened = await flow.open(spec('c1'), admin('bia'), [], current, { now: T0 });

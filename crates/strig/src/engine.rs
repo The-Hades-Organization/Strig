@@ -716,7 +716,7 @@ impl Engine {
     /// The strategy's pick among candidates already filtered to the requested field (or, without a
     /// field, among all of them). Policies without field-restricted grants go straight to the
     /// strategy.
-    fn pick(&self, candidates: &[Candidate], field_filtered: bool) -> Option<usize> {
+    pub(crate) fn pick(&self, candidates: &[Candidate], field_filtered: bool) -> Option<usize> {
         if field_filtered || !candidates.iter().any(|c| c.grant.is_field_restricted()) {
             return self.strategy.combine(candidates);
         }
@@ -999,7 +999,7 @@ impl Engine {
         let fail_safe = grant.effect == Effect::Deny;
         let mut problem = None;
         let lapsed = RefCell::new(Vec::new());
-        match self.subject_matches(ctx, request, roles, &grant.subject, anchor, &lapsed) {
+        match self.subject_matches(ctx, request, roles, &grant.subject, anchor, &lapsed, fail_safe) {
             Ok(true) => {}
             Ok(false) => {
                 // A tuple that was in the way and was not in force is part of the answer.
@@ -1049,6 +1049,9 @@ impl Engine {
         judged
     }
 
+    /// Whether `matcher` selects the subject. With `denying`, a relation that cannot be told is an error
+    /// instead of a "no".
+    #[allow(clippy::too_many_arguments)]
     fn subject_matches(
         &self,
         ctx: &Context<'_>,
@@ -1057,6 +1060,7 @@ impl Engine {
         matcher: &SubjectMatcher,
         anchor: &Anchor,
         lapsed: &RefCell<Vec<String>>,
+        denying: bool,
     ) -> Result<bool, String> {
         let subject = request.subject;
         match matcher {
@@ -1077,19 +1081,41 @@ impl Engine {
                     .with_env(ctx.env)
                     .with_notes(lapsed)
                     .at(ctx.now);
-                schema
-                    .check_with(
-                        store,
-                        &object,
-                        relation,
-                        &who,
-                        self.max_relation_depth,
-                        self.max_relation_nodes,
-                        &caveats,
-                    )
-                    .map_err(|e| e.to_string())
+                let (depth, nodes) = (self.max_relation_depth, self.max_relation_nodes);
+                if denying {
+                    schema.check_for_denial(store, &object, relation, &who, depth, nodes, &caveats)
+                } else {
+                    schema.check_with(store, &object, relation, &who, depth, nodes, &caveats)
+                }
+                .map_err(|e| e.to_string())
             }
         }
+    }
+
+    /// Whether `grant`, anchored at `anchor` of the request, is in force and still selects the subject at
+    /// `at`. Its condition is not read.
+    pub(crate) fn selects_at(
+        &self,
+        ctx: &Context<'_>,
+        request: &Request<'_>,
+        grant: &Grant,
+        anchor: &Anchor,
+        at: u64,
+    ) -> bool {
+        let ctx = ctx.at(at);
+        let roles = self.roles.expand(request.subject.roles_at(request.resource, ctx.now));
+        grant.in_force(ctx.now)
+            && self
+                .subject_matches(
+                    &ctx,
+                    request,
+                    &roles,
+                    &grant.subject,
+                    anchor,
+                    &RefCell::default(),
+                    false,
+                )
+                .unwrap_or(false)
     }
 
     /// Checks a grant against the catalog and the engine configuration before writing it.

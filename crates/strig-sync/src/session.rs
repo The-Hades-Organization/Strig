@@ -299,15 +299,26 @@ impl Worker {
         self.out.send(message).await.is_ok()
     }
 
-    async fn push(&mut self, scope: &Resource) -> bool {
+    async fn push(&mut self, scope: &Resource, pass: &mut Pass) -> bool {
         let required = self.min_revision.clone();
-        self.push_at_least(scope, required.as_ref()).await
+        self.push_at_least(scope, required.as_ref(), pass).await
+    }
+
+    /// Ends a pass over several scopes. A client forgets every set it holds when a source fails, since
+    /// the error does not name the scope, so the sets sent before the failure go out once more.
+    async fn finish(&self, pass: Pass) -> bool {
+        for message in pass.sent.into_iter().take(pass.lost) {
+            if !self.send(message).await {
+                return false;
+            }
+        }
+        true
     }
 
     /// Sends the capabilities of `scope`. With `required`, they are computed from data at that
     /// revision or later; when the provider cannot bring them there the client gets an `error` with
     /// the reason code and no set.
-    async fn push_at_least(&mut self, scope: &Resource, required: Option<&Revision>) -> bool {
+    async fn push_at_least(&mut self, scope: &Resource, required: Option<&Revision>, pass: &mut Pass) -> bool {
         let Some(provider) = &self.provider else {
             return true;
         };
@@ -327,12 +338,16 @@ impl Worker {
                         // The loader's text can name drivers, hosts or tables: the client gets a fixed code.
                         #[cfg(feature = "tracing")]
                         tracing::warn!(error = %_source, "capability source failed");
+                        pass.lost = pass.sent.len();
                         "source_unavailable".to_owned()
                     }
                     other => other.code().to_owned(),
                 },
             },
         };
+        if matches!(message, ServerMessage::Capabilities { .. }) {
+            pass.sent.push(message.clone());
+        }
         self.send(message).await
     }
 
@@ -372,12 +387,13 @@ impl Worker {
 
     async fn push_all(&mut self) -> bool {
         self.deadline = None;
+        let mut pass = Pass::default();
         for scope in self.scopes.clone() {
-            if !self.push(&scope).await {
+            if !self.push(&scope, &mut pass).await {
                 return false;
             }
         }
-        true
+        self.finish(pass).await
     }
 
     /// Gathers the changes already queued and recomputes each affected scope only once.
@@ -410,27 +426,28 @@ impl Worker {
                 return false;
             }
         }
+        let mut pass = Pass::default();
         for (i, scope) in self.scopes.clone().iter().enumerate() {
-            if affected[i] && !self.push(scope).await {
+            if affected[i] && !self.push(scope, &mut pass).await {
                 return false;
             }
         }
-        true
+        self.finish(pass).await
     }
 
     async fn on_client(&mut self, message: ClientMessage) -> bool {
         match message {
             ClientMessage::Watch { scopes } => {
+                let mut pass = Pass::default();
                 for scope in scopes {
                     if self.scopes.contains(&scope) {
                         continue;
                     }
                     if self.scopes.len() >= self.max_scopes {
-                        return self
-                            .send(ServerMessage::Error {
-                                message: "too_many_scopes".to_owned(),
-                            })
-                            .await;
+                        let refused = ServerMessage::Error {
+                            message: "too_many_scopes".to_owned(),
+                        };
+                        return self.send(refused).await && self.finish(pass).await;
                     }
                     if self
                         .scope_filter
@@ -448,11 +465,11 @@ impl Worker {
                         continue;
                     }
                     self.scopes.push(scope.clone());
-                    if !self.push(&scope).await {
+                    if !self.push(&scope, &mut pass).await {
                         return false;
                     }
                 }
-                true
+                self.finish(pass).await
             }
             ClientMessage::Unwatch { scopes } => {
                 self.scopes.retain(|s| !scopes.contains(s));
@@ -460,15 +477,24 @@ impl Worker {
             }
             ClientMessage::Refresh => self.push_all().await,
             ClientMessage::RefreshAtLeast { revision } => {
+                let mut pass = Pass::default();
                 for scope in self.scopes.clone() {
-                    if !self.push_at_least(&scope, Some(&revision)).await {
+                    if !self.push_at_least(&scope, Some(&revision), &mut pass).await {
                         return false;
                     }
                 }
-                true
+                self.finish(pass).await
             }
         }
     }
+}
+
+/// The sets sent while going through several scopes, and how many of them came before the last failure
+/// of a source.
+#[derive(Default)]
+struct Pass {
+    sent: Vec<ServerMessage>,
+    lost: usize,
 }
 
 #[cfg(test)]
@@ -862,6 +888,46 @@ mod tests {
         match next(&mut stream).await {
             ServerMessage::Error { message } => assert_eq!(message, "revision_untracked"),
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// Fails for the projects whose id starts with `down` and answers for any other.
+    struct PartlyFailing;
+
+    #[async_trait::async_trait]
+    impl crate::provider::GrantLoader for PartlyFailing {
+        async fn load(&self, _: &Subject, scope: &Resource) -> Result<Vec<Grant>, crate::provider::BoxError> {
+            let id = scope.primary().and_then(|a| a.id.as_deref()).unwrap_or_default();
+            if id.starts_with("down") {
+                return Err("no answer".into());
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scope_whose_source_fails_leaves_the_client_with_the_others() {
+        let hub = Hub::new();
+        let engine = Arc::new(Engine::builder(view_catalog()).build().unwrap());
+        let partly: Arc<dyn CapabilityProvider> = Arc::new(EngineProvider::new(engine, PartlyFailing));
+        let named = |ids: &[&str]| ids.iter().map(|id| Resource::new("project", *id)).collect::<Vec<_>>();
+        for (scopes, expected) in [
+            (named(&["p1", "down", "down2"]), vec!["p1", "error", "error", "p1"]),
+            (named(&["down", "p1"]), vec!["error", "p1"]),
+            (named(&["p1", "p2"]), vec!["p1", "p2"]),
+        ] {
+            let (_control, mut stream) =
+                Session::open(&hub, Subject::user("alice"), scopes, Some(Arc::clone(&partly)), quiet());
+            drain_hello(&mut stream).await;
+            let mut seen = Vec::new();
+            while let Ok(Some(message)) = tokio::time::timeout(Duration::from_millis(100), stream.next()).await {
+                seen.push(match message {
+                    ServerMessage::Capabilities { scope, .. } => scope.primary().unwrap().id.clone().unwrap(),
+                    ServerMessage::Error { .. } => "error".to_owned(),
+                    other => panic!("{other:?}"),
+                });
+            }
+            assert_eq!(seen, expected);
         }
     }
 }

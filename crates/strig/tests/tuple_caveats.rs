@@ -393,3 +393,98 @@ fn the_json_spec_path_reads_a_tuple_with_a_caveat_the_way_the_bindings_send_it()
     assert!(check(999));
     assert!(!check(1000));
 }
+
+/// Everyone reads `d1` but whoever the relation `relation` selects.
+fn open_but_for(tuples: &[Tuple], relation: &str, who: &str, now: Option<u64>) -> strig::Decision {
+    let store: InMemoryTuples = tuples.iter().cloned().collect();
+    let grants = vec![
+        Grant::allow("all", SubjectMatcher::Any, "doc.view", TargetSelector::kind("doc")),
+        Grant::deny(
+            "but",
+            SubjectMatcher::relation(relation),
+            "doc.view",
+            TargetSelector::kind("doc"),
+        ),
+    ];
+    let (who, doc) = (Subject::user(who), Resource::new("doc", "d1"));
+    let mut ctx = Context::new(&grants).with_tuples(&store);
+    if let Some(now) = now {
+        ctx = ctx.at(now);
+    }
+    let engine = engine();
+    let decision = engine.decide(&ctx, &Request::new(&who, "doc.view", &doc));
+
+    // A listing never offers what the decision denies.
+    let mut listing = strig::QueryContext::new(&grants).with_tuples(&store);
+    if let Some(now) = now {
+        listing = listing.at(now);
+    }
+    let listed = engine.list(&listing, &who, "doc.view", "doc").allows(&doc);
+    assert_eq!(
+        listed == strig::FilterOutcome::Allowed,
+        decision.is_allowed(),
+        "{listed:?}"
+    );
+    decision
+}
+
+#[test]
+fn a_deny_by_relation_holds_when_its_tuple_cannot_be_told() {
+    let unclear = || banned().when(clearance_covers_level());
+    for (tuple, now) in [(unclear(), Some(5)), (banned().expires_at(100), None)] {
+        let decision = open_but_for(&[tuple], "banned", "ana", now);
+        assert!(!decision.is_allowed());
+        assert!(!decision.warnings.is_empty(), "the reason must be reported");
+    }
+    // Told to be out of force, it does not hold.
+    assert!(open_but_for(&[banned().expires_at(100)], "banned", "ana", Some(100)).is_allowed());
+}
+
+#[test]
+fn an_unclear_tuple_about_someone_else_denies_nobody_else() {
+    let tuples = [banned().when(clearance_covers_level())];
+    let decision = open_but_for(&tuples, "banned", "bia", Some(5));
+    assert!(decision.is_allowed(), "{decision:?}");
+}
+
+#[test]
+fn an_unclear_tuple_reached_through_a_group_still_denies() {
+    let group = o("group", "g");
+    let through = Tuple::userset(o("doc", "d1"), "banned", group.clone(), "member");
+    let member = Tuple::new(group, "member", o("user", "ana"));
+    let link_unclear = [through.clone().when(clearance_covers_level()), member.clone()];
+    let member_unclear = [through, member.when(clearance_covers_level())];
+    for tuples in [link_unclear, member_unclear] {
+        assert!(!open_but_for(&tuples, "banned", "ana", Some(5)).is_allowed());
+        assert!(open_but_for(&tuples, "banned", "bia", Some(5)).is_allowed());
+    }
+}
+
+#[test]
+fn a_deny_on_an_exclusion_holds_when_the_exception_cannot_be_told() {
+    // `reader` is `viewer but not banned`: with the exception unclear, the reader may still be one.
+    let tuples = [viewer(), banned().when(clearance_covers_level())];
+    assert!(!open_but_for(&tuples, "reader", "ana", Some(5)).is_allowed());
+    assert!(open_but_for(&[viewer(), banned()], "reader", "ana", Some(5)).is_allowed());
+}
+
+#[test]
+fn an_unclear_tuple_deep_in_a_shared_graph_stays_within_the_budget() {
+    // Seven layers of four groups, each a member of the four of the layer below.
+    let group = |layer: usize, n: usize| o("group", &format!("g{layer}-{n}"));
+    let mut tuples = vec![Tuple::userset(o("doc", "d1"), "banned", group(0, 0), "member")];
+    for layer in 0..6 {
+        for (from, to) in (0..16).map(|i| (i / 4, i % 4)) {
+            tuples.push(Tuple::userset(
+                group(layer, from),
+                "member",
+                group(layer + 1, to),
+                "member",
+            ));
+        }
+    }
+    tuples.push(Tuple::new(group(6, 0), "member", o("user", "ana")).when(clearance_covers_level()));
+    assert!(!open_but_for(&tuples, "banned", "ana", Some(5)).is_allowed());
+    let decision = open_but_for(&tuples, "banned", "bia", Some(5));
+    assert!(decision.is_allowed(), "{decision:?}");
+}

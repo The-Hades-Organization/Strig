@@ -40,6 +40,8 @@ pub struct ServerSection {
     pub tls: Option<TlsSection>,
     /// Seconds the server waits for requests in flight after SIGTERM before it stops. Default 30.
     pub shutdown_grace_secs: u64,
+    /// Connections open at a time on each listener; the next ones wait. Default 4096.
+    pub max_connections: usize,
 }
 
 impl Default for ServerSection {
@@ -49,6 +51,7 @@ impl Default for ServerSection {
             admin_listen: None,
             tls: None,
             shutdown_grace_secs: 30,
+            max_connections: 4096,
         }
     }
 }
@@ -129,6 +132,8 @@ pub struct PostgresSection {
     /// migration when `migrate` is on.
     pub revision_sequence: String,
     pub channel: String,
+    /// Milliseconds one operation may take before the connection is replaced. Default 30000.
+    pub timeout_ms: u64,
 }
 
 impl Default for PostgresSection {
@@ -141,6 +146,7 @@ impl Default for PostgresSection {
             poll_ms: 1000,
             revision_sequence: "strig_revision".into(),
             channel: "strig_changes".into(),
+            timeout_ms: 30_000,
         }
     }
 }
@@ -201,6 +207,10 @@ pub struct JwtSection {
     /// Seconds a fetched key set is trusted. Default 300.
     #[serde(default = "default_jwks_ttl")]
     pub jwks_ttl_secs: u64,
+    /// Seconds a key set past its time still counts while the issuer cannot be reached. After that
+    /// every token is refused. Default 3600.
+    #[serde(default = "default_jwks_max_stale")]
+    pub jwks_max_stale_secs: u64,
     /// Default `["RS256"]`.
     #[serde(default = "default_algorithms")]
     pub algorithms: Vec<String>,
@@ -219,6 +229,9 @@ pub struct JwtSection {
 
 fn default_jwks_ttl() -> u64 {
     300
+}
+fn default_jwks_max_stale() -> u64 {
+    3600
 }
 fn default_algorithms() -> Vec<String> {
     vec!["RS256".into()]
@@ -428,6 +441,9 @@ impl Config {
         let mut problems = Vec::new();
         let mut add = |message: String| problems.push(message);
 
+        if self.server.max_connections == 0 {
+            add("server.max_connections: must be greater than 0".into());
+        }
         let remote = self.reload.git.is_some() || self.reload.s3.is_some();
         match (&self.policy.file, &self.policy.dir) {
             (None, None) if !remote => add("policy: set `file` or `dir` (or `reload.git` / `reload.s3`)".into()),
@@ -462,6 +478,9 @@ impl Config {
         }
         if self.store.postgres.poll_ms == 0 {
             add("store.postgres.poll_ms: must be greater than 0".into());
+        }
+        if self.store.postgres.timeout_ms == 0 {
+            add("store.postgres.timeout_ms: must be greater than 0".into());
         }
 
         self.validate_auth(&mut add);

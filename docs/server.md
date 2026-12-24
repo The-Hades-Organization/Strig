@@ -77,12 +77,18 @@ environment variable or a file.
 | `admin_listen` | none | a second listener for `/healthz`, `/readyz` and `/metrics`; without it they share `listen` |
 | `tls.cert`, `tls.key` | none | PEM certificate chain and private key; HTTP/1.1 and h2 |
 | `shutdown_grace_secs` | `30` | seconds to wait for requests in flight after SIGTERM |
+| `max_connections` | `4096` | connections open at a time on each HTTP listener; when a new one arrives over it, an idle one is closed, or one that finishes its request. Keep it below the file descriptor limit of the process |
+
+A new connection has 10 seconds to finish the TLS handshake and send its first request, and is closed after them. An
+idle HTTP/1.1 connection is closed after 75 seconds. The body of a write has 10
+seconds to arrive. The Envoy listener has none of these limits: only Envoy should reach it. There is no limit per client:
+on a public address, put a proxy that has one in front. Point the probes at `admin_listen`, which has slots of its own.
 
 `policy` (one of `file`, `dir`, or a remote source under `reload`)
 
 | Key | Meaning |
 |---|---|
-| `file` | a `.strig` file or a JSON spec |
+| `file` | a `.strig` file or a JSON spec; a grant or tuple of the JSON with an unknown field is refused |
 | `dir` | a directory of policy files |
 | `version` | a label stamped on every decision next to the policy hash |
 
@@ -97,6 +103,7 @@ environment variable or a file.
 | `postgres.poll_ms` | `1000` | how often to look for changes made by other instances |
 | `postgres.revision_sequence` | `strig_revision` | sequence that numbers writes |
 | `postgres.channel` | `strig_changes` | `LISTEN`/`NOTIFY` channel |
+| `postgres.timeout_ms` | `30000` | time one operation may take before the connection is given up and opened again. Reading all the grants and tuples is one operation: raise it for a large base |
 | `redis.url` | none | prefer `STRIG_REDIS_URL` |
 | `redis.prefix` | `strig` | key prefix; every instance sharing the data uses the same one |
 | `redis.poll_ms` | `1000` | how often to check the revision counter |
@@ -120,7 +127,10 @@ library default.
 `log`: `format` (`json` or `text`, default `json`), `level` (an `EnvFilter` directive, default `info`).
 
 `audit.path`: file that receives the audit records of governed writes, JSON lines with a hash chain (see
-[audit-format.md](audit-format.md)). Without it they go to standard output.
+[audit-format.md](audit-format.md)), at the `forensic` level. After a restart the chain goes on from the last record of
+the file; if that record cannot be read, the server does not start. A last line
+cut short by a crash is moved to `<path>.partial`. One file belongs to one instance. Without `path`
+the records go to standard output, where each start of the server begins a new chain.
 
 `otel`: `endpoint` (OTLP/HTTP collector) and `service_name`. Traces only; metrics stay on Prometheus. The `otel` build
 feature is on in the image and the release binary. A binary built without it that is given an endpoint exits with
@@ -153,7 +163,9 @@ scopes = ["decide"]
 ```
 
 **OIDC / JWT** (`jwt`): the bearer token is verified against the keys at `jwks_url` (cached for `jwks_ttl_secs`, and
-refetched once when an unknown `kid` shows up, at most once in a short interval), the `iss` and `aud` claims must match, and the scopes come from the
+refetched once when an unknown `kid` shows up, at most once in a short interval). While the issuer cannot be reached the
+last key set counts for `jwks_max_stale_secs` more (default `3600`; `0` for none), and then every token is refused. The
+`iss` and `aud` claims must match, `exp` and `nbf` are checked with `leeway_secs`, and the scopes come from the
 `scope_claim` (default `scope`; a space separated string or an array). The token needs `strig:decide`, `strig:write`
 or `strig:metrics` (configurable). The actor of a governed write is the `sub` claim. Only the algorithms you list are
 accepted (default `RS256`); the `alg` of the token header must be in that list, and `none` is not an algorithm the
@@ -165,8 +177,8 @@ server knows.
 warning at start. The write API never accepts `none`. The metrics group, when unset, is open on `admin_listen` (keep
 that listener inside the cluster) and follows `decide` otherwise.
 
-Failure is closed: a malformed header, an unknown key, an expired token, a missing scope, a JWKS that cannot be
-fetched and an unreachable issuer all answer `401` or `403` and never allow.
+Failure is closed: a malformed header, an unknown key, an expired token, a missing scope and a JWKS that
+was never fetched, or not for longer than the tolerance above, all answer `401` or `403` and never allow.
 
 ## Stores
 
@@ -184,6 +196,10 @@ write.
 
 The server is not ready (`/readyz` answers `503`) until the policy and the store are both loaded.
 
+When the store goes away, or does not answer for 10 seconds past a poll, the server keeps deciding over the last data it read, `/readyz` answers `503`, and it
+reconnects by itself. Until then a change made elsewhere, a revocation included, does not reach it, so route by
+readiness.
+
 ## Write API
 
 Off by default. Turn it on with `write.enabled = true` and an `auth.write` mode. It sits on a separate permission
@@ -193,8 +209,8 @@ Off by default. Turn it on with `write.enabled = true` and an `auth.write` mode.
 |---|---|---|
 | `POST /admin/v1/grants` | a grant | add a grant; an `id` that already exists is refused with `422` |
 | `DELETE /admin/v1/grants/{id}` | | remove a grant; an `id` that does not exist is refused with `422` |
-| `POST /admin/v1/tuples` | a tuple | add a relation tuple |
-| `DELETE /admin/v1/tuples` | a tuple | remove a tuple |
+| `POST /admin/v1/tuples` | a tuple | add a relation tuple, or replace the condition and expiry of the one with the same object, relation and subject |
+| `DELETE /admin/v1/tuples` | a tuple | remove the tuple with that object, relation and subject, whatever its condition and expiry |
 | `POST /admin/v1/roles` | `{ "subject": ..., "role": ... }` | assign a role; `role` is a role assignment (`{ "role": "editor" }`, with optional `scope`, `validFrom` and `validUntil`) |
 | `DELETE /admin/v1/roles` | `{ "subject": ..., "role": ... }` | revoke a role; governance judges it against the roles listed in the `subject` of the body |
 | `GET /admin/v1/roles/{kind}/{id}` | | the roles stored for a subject |
@@ -205,9 +221,12 @@ inside the store's own lock, so two writers cannot each pass on stale data. The 
 
 - `200 { "applied": true|false, "revision": "strig@N" }`; `applied: false` means nothing changed (for example, a tuple
   delete that matched no stored tuple).
+- `408` with `error.code` `body_timeout` when the body does not arrive in time.
+- `400` with `error.code` `unknown_field` when the body has a field that is not part of the grant, tuple or role: a
+  misspelled `validUntil` is an error, not an access without an end.
 - `422` with `error.violations` (`invariant`, `message`) when governance refuses.
 - `503` when the store cannot complete the write, or when the server cannot read the store back after it. In the second
-  case the change was applied, so read before you retry.
+  case, and when the store stopped answering, the change may have been applied: read before you retry.
 
 Audit records go to `audit.path` or standard output.
 
@@ -337,7 +356,8 @@ helm install strig deploy/helm/strig-server \
 | `podDisruptionBudget.*` | on, `minAvailable: 1` | |
 | `workdir.enabled`, `workdir.mountPath` | on, `/var/lib/strig` | writable directory for git and S3 sources |
 
-The probes use `/healthz` (liveness) and `/readyz` (readiness). The pod runs non-root with a read-only root
+The probes use `/healthz` (liveness) and `/readyz` (readiness), on the port of `admin_listen` when the config has it, as
+the default one does (`8081`); `/metrics` is there too. `service.exposeAdmin=true` adds that port to the service, for a scraper that goes through it. The pod runs non-root with a read-only root
 filesystem and no added capabilities. With `memory` and more than one replica each pod has its own writes: use
 Postgres or Redis when `write.enabled` is on.
 

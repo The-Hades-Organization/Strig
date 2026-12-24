@@ -67,6 +67,49 @@ export interface PendingStore {
    * review this way. Needed by `Elevations`, not by `Approvals`.
    */
   annotate?(request: PendingRequest): Promise<void> | void;
+  /**
+   * Undoes a decision whose `persist` failed: puts `pending` back only while the stored request is still exactly `decided`,
+   * in one atomic step, and throws `PENDING_NOT_PENDING` otherwise. Optional. Without it a failed `persist` cannot be
+   * undone: the request stays decided with nothing applied, so no access is given and the change has to be proposed again.
+   */
+  reopen?(decided: PendingRequest, pending: PendingRequest): Promise<void> | void;
+  /**
+   * Takes back a break-glass elevation whose `persist` failed: removes the stored request only while it is still exactly
+   * `request`, in one atomic step, and throws `PENDING_NOT_PENDING` otherwise. Optional. Without it the request stays
+   * recorded with nothing applied, so no access is given, and another try needs a new id.
+   */
+  retract?(request: PendingRequest): Promise<void> | void;
+}
+
+/** Checks the rules of `PendingStore.reopen` and `PendingStore.retract` against the stored request; the stores share it. */
+export function checkReopen(stored: PendingRequest | undefined, decided: PendingRequest): void {
+  if (!stored) throw new PendingStoreError('PENDING_UNKNOWN', `request "${decided.id}" does not exist`);
+  if (JSON.stringify(stored) !== JSON.stringify(decided)) throw new PendingStoreError('PENDING_NOT_PENDING', `request "${decided.id}" changed after the decision`);
+}
+
+/**
+ * Records a step and then applies it. The store accepts one of the steps that compete, so only the one that got there
+ * first runs its `persist`. When `persist` throws, `undo` takes the record back.
+ */
+async function recordThenPersist(record: () => Promise<void> | void, persist: (() => Promise<void> | void) | undefined, undo: () => Promise<void> | void): Promise<void> {
+  await record();
+  if (!persist) return;
+  try {
+    await persist();
+  } catch (error) {
+    try {
+      await undo();
+    } catch {
+      // The record stays. The failure of `persist` is the one to report.
+    }
+    throw error;
+  }
+}
+
+/** A decision over a pending request: `update` accepts one per request, and a `persist` that throws puts it back to pending. */
+function decideThenPersist(store: PendingStore, pending: PendingRequest, decided: PendingRequest, persist?: () => Promise<void> | void): Promise<void> {
+  const kept = structuredClone(decided);
+  return recordThenPersist(() => store.update(decided), persist, () => store.reopen?.(kept, pending));
 }
 
 /** The three calls of the engine the flow needs. `Engine` has them. */
@@ -111,6 +154,18 @@ export class MemoryPendingStore implements PendingStore {
     if (!stored) throw new PendingStoreError('PENDING_UNKNOWN', `request "${request.id}" does not exist`);
     if (stored.status.state !== request.status.state) throw new PendingStoreError('PENDING_NOT_PENDING', `request "${request.id}" was decided differently`);
     this.requests.set(request.id, structuredClone(request));
+  }
+
+  /** Puts `pending` back while the stored request is still exactly `decided`; otherwise `PENDING_NOT_PENDING`. */
+  reopen(decided: PendingRequest, pending: PendingRequest): void {
+    checkReopen(this.requests.get(decided.id), decided);
+    this.requests.set(decided.id, structuredClone(pending));
+  }
+
+  /** Removes the request while the stored one is still exactly `request`; otherwise `PENDING_NOT_PENDING`. */
+  retract(request: PendingRequest): void {
+    checkReopen(this.requests.get(request.id), request);
+    this.requests.delete(request.id);
   }
 
   /** Copies of every request, oldest `requestedAt` first and by id on a tie. */
@@ -160,7 +215,10 @@ export interface ProposeOptions extends CallOptions {
 
 /** Options of {@link Approvals.approve} and {@link Approvals.reject}. */
 export interface DecideOptions extends CallOptions {
-  /** Runs after the engine accepts an approval and before the request is marked approved: persist the grants (and the roles) here. A throw leaves the request pending. */
+  /**
+   * Runs after the engine accepts the decision and the store takes it: persist the grants (and the roles) here. Only the
+   * decision that won runs it. A throw puts the request back to pending, when the store has `reopen`.
+   */
   persist?: (result: Extract<ResolveResult, { ok: true }>) => Promise<void> | void;
 }
 
@@ -270,8 +328,8 @@ export class Approvals {
     });
     this.follow(result.audits);
     if (result.ok) {
-      if (options.persist) await options.persist(result);
-      await this.close(result.request);
+      const { persist } = options;
+      await decideThenPersist(this.store, request, result.request, persist && (() => persist(result)));
     } else if (result.code === 'EXPIRED') {
       await this.close(result.request);
     }
@@ -308,6 +366,24 @@ export class Approvals {
   }
 }
 
+/** The elevations whose `persist` is running in this process, by store and request id. */
+const applying = new WeakMap<PendingStore, Map<string, Promise<void>>>();
+
+async function whileApplying(store: PendingStore, id: string, work: Promise<void>): Promise<void> {
+  const running = applying.get(store) ?? new Map<string, Promise<void>>();
+  applying.set(store, running);
+  // Two steps can overlap; only one gets past the store, and the entry stands until both are done.
+  const mine = Promise.allSettled([running.get(id), work]).then(() => undefined);
+  running.set(id, mine);
+  try {
+    await work;
+  } finally {
+    void mine.then(() => {
+      if (running.get(id) === mine) running.delete(id);
+    });
+  }
+}
+
 /** The one call of the engine the elevation flow needs. `Engine` has it. */
 export interface ElevationEngine {
   /** Runs one step of the elevation flow (`request`, `approve`, `reject`, `revoke`, `close_review`). */
@@ -330,7 +406,11 @@ export interface ElevationsOptions {
 
 /** Options of the {@link Elevations} calls that can change grants or roles. */
 export interface ElevationPersistOptions extends CallOptions {
-  /** Runs after the engine accepts the step and before the store keeps it: persist the grants (and the roles) here. A throw leaves the store as it was. */
+  /**
+   * Persist the grants (and the roles) here, after the engine accepts the step. In `approve` and in a break-glass `request` it
+   * runs once the store took the step, so only the one that won is applied; a throw undoes the record when the store has
+   * `reopen` and `retract`. In `revoke` it runs before the store keeps the revocation, and a throw leaves the store as it was.
+   */
   persist?: (result: Extract<ElevateResult, { ok: true }>) => Promise<void> | void;
 }
 
@@ -356,8 +436,10 @@ export class Elevations {
     if (await this.store.get(request.id)) throw new PendingStoreError('PENDING_DUPLICATE', `request "${request.id}" already exists`);
     const result = this.step({ op: 'request', elevationRequest: request, ...(options.expiresAt === undefined ? {} : { expiresAt: options.expiresAt }) }, current, options);
     if (result.ok) {
-      if (result.applied === true && options.persist) await options.persist(result);
-      await this.store.put(result.request);
+      const { persist } = options;
+      const stored = structuredClone(result.request);
+      const apply = result.applied === true && persist ? () => persist(result) : undefined;
+      await whileApplying(this.store, request.id, recordThenPersist(() => this.store.put(result.request), apply, () => this.store.retract?.(stored)));
     }
     return result;
   }
@@ -367,8 +449,8 @@ export class Elevations {
     const request = await this.load(id);
     const result = this.step({ op: 'approve', request, by: approver }, current, options);
     if (result.ok) {
-      if (options.persist) await options.persist(result);
-      await this.store.update(result.request);
+      const { persist } = options;
+      await whileApplying(this.store, id, decideThenPersist(this.store, request, result.request, persist && (() => persist(result))));
     } else if (result.code === 'EXPIRED') {
       await this.store.update(result.request);
     }
@@ -385,7 +467,13 @@ export class Elevations {
 
   /** Takes an approved elevation back before its time: by the actor or by someone who holds the approver permission. `persist` removes the grant or the role. */
   async revoke(id: string, by: Subject, current: Grant[], options: ElevationPersistOptions & { reason?: string } = {}): Promise<ElevateResult> {
-    const request = await this.load(id);
+    let request = await this.load(id);
+    // A grant still being written cannot be taken back: wait for the step that gives it to finish applying.
+    const busy = applying.get(this.store)?.get(id);
+    if (busy) {
+      await busy;
+      request = await this.load(id);
+    }
     const result = this.step({ op: 'revoke', request, by, ...(options.reason === undefined ? {} : { reason: options.reason }) }, current, options);
     if (result.ok) {
       if (options.persist) await options.persist(result);
@@ -596,6 +684,8 @@ export class Recertifications {
       options,
     );
     if (result.ok && result.campaign) {
+      // The inverse of `Approvals`: here `persist` takes access away. If the process stops in between, the access is gone
+      // and the item still open, never recorded as revoked with the access in force.
       if (options.persist) await options.persist(result);
       await this.store.update(result.campaign);
     }
@@ -607,6 +697,7 @@ export class Recertifications {
     const campaign = await this.load(id);
     const result = this.step({ op: 'close', campaign, by: closer }, current, options);
     if (result.ok && result.campaign) {
+      // `persist` first, as in `decide`.
       if (options.persist) await options.persist(result);
       await this.store.update(result.campaign);
     }

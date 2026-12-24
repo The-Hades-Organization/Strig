@@ -234,6 +234,90 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.equal(after?.elevation?.revoked?.at, T0 + 2);
     assert.equal((await grants()).some((g) => g.id === 'elevation:e1'), false);
   });
+
+  await test(`${backend}: of an approval and a refusal at the same time one holds, and only it is applied`, async () => {
+    for (const first of ['approve', 'reject'] as const) {
+      const { flow, store } = await setup();
+      let live = false;
+      await flow.request(ask('e1', HOUR), current, { now: T0 });
+      const approve = () => flow.approve('e1', admin('bia'), current, { now: T0 + 1, persist: async () => { await new Promise((r) => setTimeout(r, 15)); live = true; } });
+      const reject = () => flow.reject('e1', admin('caio'), 'no', current, { now: T0 + 1 });
+      const out = await Promise.allSettled(first === 'approve' ? [approve(), reject()] : [reject(), approve()]);
+      assert.deepEqual(out.map((o) => o.status), ['fulfilled', 'rejected'], first);
+      assert.equal(store.get('e1')?.status.state, first === 'approve' ? 'approved' : 'rejected');
+      assert.equal(live, first === 'approve');
+    }
+  });
+
+  await test(`${backend}: an approval whose persist fails leaves the elevation pending`, async () => {
+    const { flow, store } = await setup();
+    await flow.request(ask('e1', HOUR), current, { now: T0 });
+    const before = store.get('e1');
+    await assert.rejects(flow.approve('e1', admin('bia'), current, { now: T0 + 1, persist: async () => { throw new Error('disk full'); } }), /disk full/);
+    assert.deepEqual(store.get('e1'), before);
+    assert.deepEqual(await flow.active(T0 + 1), []);
+    assert.ok((await flow.approve('e1', admin('bia'), current, { now: T0 + 2 })).ok);
+  });
+
+  await test(`${backend}: a revocation waits for the approval that is still being written`, async () => {
+    const { flow } = await setup({ rule: rule({ key: { role: 'admin' } }) });
+    const held = new Set<string>();
+    await flow.request(ask('e1', HOUR, { target: { kind: 'role', role: 'admin' } }), current, { now: T0 });
+    let started!: () => void;
+    const writing = new Promise<void>((done) => (started = done));
+    const approved = flow.approve('e1', admin('bia'), current, {
+      now: T0 + 1,
+      subjects: [ana, admin('bia')],
+      persist: async () => { started(); await new Promise((done) => setTimeout(done, 15)); held.add('ana'); },
+    });
+    await writing;
+    const revoked = await flow.revoke('e1', ana, current, { now: T0 + 2, persist: () => void held.delete('ana') });
+    assert.ok((await approved).ok);
+    assert.ok(revoked.ok, JSON.stringify(revoked));
+    assert.deepEqual([...held], []);
+    assert.deepEqual(await flow.active(T0 + 2), []);
+  });
+
+  const glass = rule({ breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' } } });
+  const pause = () => new Promise((done) => setTimeout(done, 15));
+
+  await test(`${backend}: of two break-glass requests with one id only the recorded one is applied`, async () => {
+    const { flow, store } = await setup({ rule: glass });
+    const applied: string[] = [];
+    const open = (id: string) =>
+      flow.request(ask('e1', HOUR, { breakGlass: true, actor: { kind: 'user', id } }), current, { now: T0, persist: async () => { await pause(); applied.push(id); } });
+    const out = await Promise.allSettled([open('ana'), open('caio')]);
+    assert.deepEqual(out.map((o) => o.status), ['fulfilled', 'rejected']);
+    assert.deepEqual(applied, ['ana']);
+    assert.equal(store.get('e1')?.actor.id, 'ana');
+  });
+
+  await test(`${backend}: a break-glass whose persist fails is taken back, and the id can be used again`, async (dir) => {
+    const { Engine } = await load({ backend });
+    const file = await openJsonStore({ path: join(dir, 'strig.json'), createIfMissing: true });
+    for (const store of [new MemoryPendingStore(), file.pendingStore]) {
+      const flow = new Elevations(new Engine(SPEC), store, { elevation: [glass], invariants, audit: { level: 'forensic' } });
+      const request = ask('e1', HOUR, { breakGlass: true });
+      await assert.rejects(flow.request(request, current, { now: T0, persist: async () => { throw new Error('disk full'); } }), /disk full/);
+      assert.deepEqual(await store.list(), []);
+      const done = await flow.request(request, current, { now: T0 + 1, persist: () => undefined });
+      assert.ok(done.ok);
+      await assert.rejects(async () => store.retract?.({ ...done.request, requestedAt: 0 }), /changed/, 'only the very request it is given');
+      assert.equal((await store.list()).length, 1);
+    }
+  });
+
+  await test(`${backend}: without retract a break-glass whose persist fails stays recorded and gives nothing`, async () => {
+    const { Engine } = await load({ backend });
+    const inner = new MemoryPendingStore();
+    const store = { get: (id: string) => inner.get(id), put: inner.put.bind(inner), update: inner.update.bind(inner), list: () => inner.list() };
+    const flow = new Elevations(new Engine(SPEC), store, { elevation: [glass], invariants, audit: { level: 'forensic' } });
+    let live = false;
+    await assert.rejects(flow.request(ask('e1', HOUR, { breakGlass: true }), current, { now: T0, persist: async () => { await pause(); throw new Error('disk full'); } }), /disk full/);
+    await assert.rejects(flow.request(ask('e1', HOUR, { breakGlass: true }), current, { now: T0, persist: () => void (live = true) }), /already exists/);
+    assert.equal((await flow.pendingReviews()).length, 1);
+    assert.equal(live, false);
+  });
 }
 
 if (failures > 0) process.exitCode = 1;

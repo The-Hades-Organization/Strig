@@ -14,6 +14,8 @@ imagePullSecrets: []
 config: |
   [server]
   listen = "0.0.0.0:8080"
+  # The probes and /metrics, apart from the API: clients that fill `listen` do not fail the probes.
+  admin_listen = "0.0.0.0:8081"
   shutdown_grace_secs = 20
 
   [policy]
@@ -68,6 +70,9 @@ service:
   port: 80
   # The Envoy ext_authz gRPC port, when `[envoy] enabled = true` in the config.
   envoyPort: 0
+  # Adds the port of `admin_listen` to the service, for a scraper that goes through it. `/metrics` answers
+  # there without credentials unless `auth.metrics` is set.
+  exposeAdmin: false
 
 resources:
   requests:

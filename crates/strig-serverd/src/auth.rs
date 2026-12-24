@@ -2,7 +2,7 @@
 //!
 //! A request is let through only when its credential is proven: a pre-shared key whose SHA-256
 //! matches one of the configured keys with the group's scope, or a JWT that verifies against the
-//! issuer's key set (signature, `exp`, `iss`, `aud`) and carries the group's scope. Anything else,
+//! issuer's key set (signature, `exp`, `nbf`, `iss`, `aud`) and carries the group's scope. Anything else,
 //! including an unreachable key set, is a 401 or 403 with the stable error body.
 
 use std::collections::HashMap;
@@ -264,7 +264,16 @@ impl Jwt {
         {
             return Some(Arc::clone(set));
         }
-        let stale = self.cache.read().await.as_ref().map(|(_, set)| Arc::clone(set));
+        // A key set past its time is still the issuer's last word while the issuer is down, but not for
+        // ever: a key it withdrew would never stop counting.
+        let limit = ttl.saturating_add(Duration::from_secs(self.config.jwks_max_stale_secs));
+        let stale = self
+            .cache
+            .read()
+            .await
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < limit)
+            .map(|(_, set)| Arc::clone(set));
         {
             let mut last = self.last_fetch.write().await;
             if last.is_some_and(|at| at.elapsed() < MIN_REFETCH) {
@@ -285,7 +294,6 @@ impl Jwt {
             }
             Err(error) => {
                 tracing::warn!(error = %error, "the key set could not be fetched");
-                // A key set that is past its time is still the issuer's last word; no set at all is a refusal.
                 stale
             }
         }
@@ -311,6 +319,7 @@ impl Jwt {
         validation.set_audience(&[&self.config.audience]);
         validation.set_required_spec_claims(&["exp", "iss", "aud"]);
         validation.leeway = self.config.leeway_secs;
+        validation.validate_nbf = true;
         let claims = decode::<serde_json::Value>(token, &key, &validation)
             .map_err(|error| {
                 tracing::debug!(error = %error, "a token was refused");
@@ -477,5 +486,62 @@ mod tests {
         // SAFETY: a variable no other test reads.
         unsafe { std::env::set_var("STRIG_TEST_SHORT", "short") };
         assert!(Authenticator::from_config(&config).is_err());
+    }
+
+    const JWT: &str = "[auth]\ndecide=\"jwt\"\n[auth.jwt]\nissuer=\"https://issuer.test\"\naudience=\"strig\"\n\
+                       jwks_url=\"http://127.0.0.1:9/keys\"\nalgorithms=[\"EdDSA\"]\nscope_decide=\"decide\"\n\
+                       leeway_secs=60\njwks_ttl_secs=10\njwks_max_stale_secs=20\n";
+
+    /// A key pair made for these tests and used nowhere else.
+    const PRIVATE: [u8; 48] = [
+        48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32, 109, 130, 47, 162, 213, 119, 51, 90, 70, 83, 159,
+        158, 55, 50, 187, 150, 148, 227, 144, 177, 132, 136, 246, 124, 183, 74, 28, 6, 179, 53, 179, 32,
+    ];
+    const PUBLIC: &str = "Axv9QPTM8pPkt1ChrRrtAoET3_KHP9gigBhqgfWvmoo";
+
+    /// A verifier whose issuer is unreachable and whose key set was read `age` seconds ago.
+    fn verifier(age: u64) -> Jwt {
+        let jwt = Jwt::new(Config::from_toml(JWT).unwrap().auth.jwt.unwrap()).unwrap();
+        let set =
+            serde_json::json!({"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "k", "alg": "EdDSA", "x": PUBLIC}]});
+        let read_at = Instant::now().checked_sub(Duration::from_secs(age)).unwrap();
+        *jwt.cache.try_write().unwrap() = Some((read_at, Arc::new(serde_json::from_value(set).unwrap())));
+        jwt
+    }
+
+    /// A token whose `nbf` is `starts_in` seconds from now.
+    fn token(starts_in: i64) -> String {
+        let now = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs()).unwrap();
+        let mut header = jsonwebtoken::Header::new(Algorithm::EdDSA);
+        header.kid = Some("k".into());
+        let claims = serde_json::json!({"iss": "https://issuer.test", "aud": "strig", "sub": "svc", "scope": "decide",
+            "exp": now + 7200, "nbf": now + starts_in});
+        jsonwebtoken::encode(&header, &claims, &jsonwebtoken::EncodingKey::from_ed_der(&PRIVATE)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_token_counts_only_from_its_nbf() {
+        assert!(verifier(0).check(Scope::Decide, &token(-5)).await.is_ok());
+        assert!(
+            verifier(0).check(Scope::Decide, &token(30)).await.is_ok(),
+            "inside the leeway"
+        );
+        let early = verifier(0).check(Scope::Decide, &token(3600)).await;
+        assert!(matches!(early, Err(Refusal::Unauthenticated)));
+    }
+
+    #[tokio::test]
+    async fn an_old_key_set_stops_counting_when_the_issuer_stays_away() {
+        assert!(
+            verifier(15).check(Scope::Decide, &token(0)).await.is_ok(),
+            "within the tolerance"
+        );
+        let jwt = verifier(31);
+        for _ in 0..2 {
+            assert!(matches!(
+                jwt.check(Scope::Decide, &token(0)).await,
+                Err(Refusal::Unauthenticated)
+            ));
+        }
     }
 }
