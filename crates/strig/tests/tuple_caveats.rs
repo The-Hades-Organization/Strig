@@ -467,3 +467,24 @@ fn a_deny_on_an_exclusion_holds_when_the_exception_cannot_be_told() {
     assert!(!open_but_for(&tuples, "reader", "ana", Some(5)).is_allowed());
     assert!(open_but_for(&[viewer(), banned()], "reader", "ana", Some(5)).is_allowed());
 }
+
+#[test]
+fn an_unclear_tuple_deep_in_a_shared_graph_stays_within_the_budget() {
+    // Seven layers of four groups, each a member of the four of the layer below.
+    let group = |layer: usize, n: usize| o("group", &format!("g{layer}-{n}"));
+    let mut tuples = vec![Tuple::userset(o("doc", "d1"), "banned", group(0, 0), "member")];
+    for layer in 0..6 {
+        for (from, to) in (0..16).map(|i| (i / 4, i % 4)) {
+            tuples.push(Tuple::userset(
+                group(layer, from),
+                "member",
+                group(layer + 1, to),
+                "member",
+            ));
+        }
+    }
+    tuples.push(Tuple::new(group(6, 0), "member", o("user", "ana")).when(clearance_covers_level()));
+    assert!(!open_but_for(&tuples, "banned", "ana", Some(5)).is_allowed());
+    let decision = open_but_for(&tuples, "banned", "bia", Some(5));
+    assert!(decision.is_allowed(), "{decision:?}");
+}

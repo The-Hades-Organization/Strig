@@ -77,16 +77,18 @@ environment variable or a file.
 | `admin_listen` | none | a second listener for `/healthz`, `/readyz` and `/metrics`; without it they share `listen` |
 | `tls.cert`, `tls.key` | none | PEM certificate chain and private key; HTTP/1.1 and h2 |
 | `shutdown_grace_secs` | `30` | seconds to wait for requests in flight after SIGTERM |
-| `max_connections` | `4096` | connections open at a time on each HTTP listener; the next ones wait. Keep it below the file descriptor limit of the process |
+| `max_connections` | `4096` | connections open at a time on each HTTP listener; the next ones wait while the open ones finish their request and close, the idle ones at once. Keep it below the file descriptor limit of the process |
 
 A new connection has 10 seconds to finish the TLS handshake and send its first request, and is closed after them. An
-idle HTTP/1.1 connection is closed after 75 seconds. The Envoy listener has none of these limits: only Envoy should reach it.
+idle HTTP/1.1 connection is closed after 75 seconds. The body of a write has 10
+seconds to arrive. The Envoy listener has none of these limits: only Envoy should reach it. There is no limit per client:
+on a public address, put a proxy that has one in front. Point the probes at `admin_listen`, which has slots of its own.
 
 `policy` (one of `file`, `dir`, or a remote source under `reload`)
 
 | Key | Meaning |
 |---|---|
-| `file` | a `.strig` file or a JSON spec |
+| `file` | a `.strig` file or a JSON spec; a grant or tuple of the JSON with an unknown field is refused |
 | `dir` | a directory of policy files |
 | `version` | a label stamped on every decision next to the policy hash |
 
@@ -101,6 +103,7 @@ idle HTTP/1.1 connection is closed after 75 seconds. The Envoy listener has none
 | `postgres.poll_ms` | `1000` | how often to look for changes made by other instances |
 | `postgres.revision_sequence` | `strig_revision` | sequence that numbers writes |
 | `postgres.channel` | `strig_changes` | `LISTEN`/`NOTIFY` channel |
+| `postgres.timeout_ms` | `30000` | time one operation may take before the connection is given up and opened again |
 | `redis.url` | none | prefer `STRIG_REDIS_URL` |
 | `redis.prefix` | `strig` | key prefix; every instance sharing the data uses the same one |
 | `redis.poll_ms` | `1000` | how often to check the revision counter |
@@ -125,7 +128,8 @@ library default.
 
 `audit.path`: file that receives the audit records of governed writes, JSON lines with a hash chain (see
 [audit-format.md](audit-format.md)), at the `forensic` level. After a restart the chain goes on from the last record of
-the file; if that record cannot be read, the server does not start. One file belongs to one instance. Without `path`
+the file; if that record cannot be read, the server does not start. A last line
+cut short by a crash is moved to `<path>.partial`. One file belongs to one instance. Without `path`
 the records go to standard output, where each start of the server begins a new chain.
 
 `otel`: `endpoint` (OTLP/HTTP collector) and `service_name`. Traces only; metrics stay on Prometheus. The `otel` build
@@ -192,7 +196,7 @@ write.
 
 The server is not ready (`/readyz` answers `503`) until the policy and the store are both loaded.
 
-When the store goes away the server keeps deciding over the last data it read, `/readyz` answers `503`, and it
+When the store goes away, or does not answer for 10 seconds past a poll, the server keeps deciding over the last data it read, `/readyz` answers `503`, and it
 reconnects by itself. Until then a change made elsewhere, a revocation included, does not reach it, so route by
 readiness.
 
@@ -217,11 +221,12 @@ inside the store's own lock, so two writers cannot each pass on stale data. The 
 
 - `200 { "applied": true|false, "revision": "strig@N" }`; `applied: false` means nothing changed (for example, a tuple
   delete that matched no stored tuple).
+- `408` with `error.code` `body_timeout` when the body does not arrive in time.
 - `400` with `error.code` `unknown_field` when the body has a field that is not part of the grant, tuple or role: a
   misspelled `validUntil` is an error, not an access without an end.
 - `422` with `error.violations` (`invariant`, `message`) when governance refuses.
 - `503` when the store cannot complete the write, or when the server cannot read the store back after it. In the second
-  case the change was applied, so read before you retry.
+  case, and when the store stopped answering, the change may have been applied: read before you retry.
 
 Audit records go to `audit.path` or standard output.
 
@@ -351,7 +356,8 @@ helm install strig deploy/helm/strig-server \
 | `podDisruptionBudget.*` | on, `minAvailable: 1` | |
 | `workdir.enabled`, `workdir.mountPath` | on, `/var/lib/strig` | writable directory for git and S3 sources |
 
-The probes use `/healthz` (liveness) and `/readyz` (readiness). The pod runs non-root with a read-only root
+The probes use `/healthz` (liveness) and `/readyz` (readiness), on the port of `admin_listen` when the config has it, as
+the default one does (`8081`); `/metrics` is there too, and the service exposes that port as `admin`. The pod runs non-root with a read-only root
 filesystem and no added capabilities. With `memory` and more than one replica each pod has its own writes: use
 Postgres or Redis when `write.enabled` is on.
 

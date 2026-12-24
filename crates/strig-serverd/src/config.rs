@@ -132,6 +132,8 @@ pub struct PostgresSection {
     /// migration when `migrate` is on.
     pub revision_sequence: String,
     pub channel: String,
+    /// Milliseconds one operation may take before the connection is replaced. Default 30000.
+    pub timeout_ms: u64,
 }
 
 impl Default for PostgresSection {
@@ -144,6 +146,7 @@ impl Default for PostgresSection {
             poll_ms: 1000,
             revision_sequence: "strig_revision".into(),
             channel: "strig_changes".into(),
+            timeout_ms: 30_000,
         }
     }
 }
@@ -475,6 +478,9 @@ impl Config {
         }
         if self.store.postgres.poll_ms == 0 {
             add("store.postgres.poll_ms: must be greater than 0".into());
+        }
+        if self.store.postgres.timeout_ms == 0 {
+            add("store.postgres.timeout_ms: must be greater than 0".into());
         }
 
         self.validate_auth(&mut add);

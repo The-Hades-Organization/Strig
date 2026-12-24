@@ -368,6 +368,46 @@ for (const backend of ['native', 'wasm'] as const) {
     await Promise.all(extra);
     assert.deepEqual((await openJsonStore({ path: store.path })).grants().map((g) => g.id).sort(), ['adm', 'g1', 'later', 'now']);
   });
+
+  await test(`${backend}: after one failed write the file holds the request pending and nothing of the change`, async (dir) => {
+    const { Engine } = await load({ backend });
+    for (const kind of ['grant', 'role'] as const) {
+      const path = join(dir, `${kind}.json`);
+      const service = { kind: 'service', id: 'ci' };
+      await writeFile(path, JSON.stringify({ version: 1, grants: [adminGrant], roles: { bob: [{ role: 'viewer' }] } }));
+      let failures = 0;
+      const store = await openJsonStore({ path, beforeRename: () => { if (failures > 0) { failures -= 1; throw new Error('disk full'); } } });
+      const rules: ApprovalRule[] = (['add', 'assign_role'] as const).map((k) => ({ kind: k, permission: 'grants.manage', resource: project }));
+      const flow = new Approvals(new Engine(SPEC), store.pendingStore, { approval: rules });
+      const change: ApplyInput['mutation'] = kind === 'grant' ? add('g1') : { assign_role: { subject: service, role: { role: 'admin' } } };
+      await flow.propose(admin('ana'), change, store.grants(), { id: 'r1', now: T0 });
+      const before = await readFile(path, 'utf8');
+      failures = 1;
+      await assert.rejects(store.approvePending(flow, 'r1', admin('caio'), { now: T0 + 1 }), /disk full/);
+      assert.equal(await readFile(path, 'utf8'), before, kind);
+      assert.ok((await flow.reject('r1', admin('bia'), 'no', store.grants(), { now: T0 + 2 })).ok);
+      const saved = JSON.parse(await readFile(path, 'utf8'));
+      const { pending, ...rest } = saved;
+      assert.equal(pending[0].status.state, 'rejected');
+      assert.deepEqual(rest, { version: 1, grants: [adminGrant], roles: { bob: [{ role: 'viewer' }] } });
+      assert.deepEqual([store.grants(), store.rolesOf(service)], [[adminGrant], []]);
+    }
+  });
+
+  await test(`${backend}: writes made together inside an approval are all kept`, async (dir) => {
+    const { Engine } = await load({ backend });
+    const store = await openJsonStore({ path: join(dir, 'grants.json'), createIfMissing: true });
+    await store.addGrant(adminGrant);
+    const inner = store.pendingStore;
+    const wrapped = { ...inner, update: async (r: Parameters<typeof inner.update>[0]) => {
+      await Promise.all([inner.update(r), store.assignRole('x', { role: 'viewer' }), store.assignRole('y', { role: 'viewer' })]);
+    } };
+    const flow = new Approvals(new Engine(SPEC), wrapped, { approval, invariants });
+    await flow.propose(admin('ana'), add('g1'), store.grants(), { id: 'r1', now: T0 });
+    assert.ok((await store.approvePending(flow, 'r1', admin('caio'), { now: T0 + 1 })).ok);
+    const saved = (await openJsonStore({ path: store.path })).snapshot();
+    assert.deepEqual([saved.grants.length, Object.keys(saved.roles), saved.pending?.[0]?.status.state], [2, ['x', 'y'], 'approved']);
+  });
 }
 
 if (failures > 0) process.exitCode = 1;

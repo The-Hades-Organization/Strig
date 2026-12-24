@@ -10,8 +10,9 @@ const CHUNK: u64 = 64 * 1024;
 /// The hash of the last record of the file, to resume the chain from; `None` when there is no file, no
 /// record, or the last one has no hash (written before the server chained them).
 ///
-/// A last line cut short, by a crash in the middle of a write, is passed over. With `repair` it also
-/// gets its line break, so the next record starts on a line of its own.
+/// A last line cut short, by a crash in the middle of a write, is passed over. With `repair` it is also
+/// moved to a file next to this one, with `.partial` added to the name, so this one holds only whole
+/// records.
 ///
 /// # Errors
 ///
@@ -42,7 +43,14 @@ pub fn last_hash(path: &Path, repair: bool) -> io::Result<Option<String>> {
     if complete < tail.len() {
         tracing::warn!(path = %path.display(), "the last audit record was cut short");
         if repair {
-            OpenOptions::new().append(true).open(path)?.write_all(b"\n")?;
+            let mut aside = path.as_os_str().to_owned();
+            aside.push(".partial");
+            let mut aside = OpenOptions::new().create(true).append(true).open(aside)?;
+            aside.write_all(&tail[complete..])?;
+            aside.write_all(b"\n")?;
+            aside.sync_all()?;
+            let whole = start + u64::try_from(complete).map_err(io::Error::other)?;
+            OpenOptions::new().write(true).open(path)?.set_len(whole)?;
         }
     }
     let Some(line) = tail[..complete].split(|b| *b == b'\n').rfind(|line| !line.is_empty()) else {
@@ -63,7 +71,7 @@ mod tests {
 
     #[test]
     fn the_chain_ends_at_the_last_complete_record() {
-        let path = std::env::temp_dir().join(format!("strig-tail-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("strig-tail-{}.jsonl", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let hash = |repair| last_hash(&path, repair).unwrap();
         assert_eq!(hash(true), None);
@@ -84,8 +92,14 @@ mod tests {
             .unwrap();
         assert_eq!(hash(false).as_deref(), Some("b"));
         assert!(!std::fs::read(&path).unwrap().ends_with(b"\n"));
-        assert_eq!(hash(true).as_deref(), Some("b"));
-        assert!(std::fs::read(&path).unwrap().ends_with(b"\n"));
+        let whole = std::fs::metadata(&path).unwrap().len() - 10;
+        for _ in 0..2 {
+            assert_eq!(hash(true).as_deref(), Some("b"));
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), whole);
+        }
+        let aside = path.with_extension("jsonl.partial");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{\"hash\":\"c\n");
+        std::fs::remove_file(aside).unwrap();
 
         std::fs::write(&path, "{\"at\":1}\n").unwrap();
         assert_eq!(hash(true), None);

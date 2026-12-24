@@ -236,6 +236,8 @@ pub struct PostgresBackend {
     tables: PgTables,
     sequence: String,
     channel: String,
+    /// Time one operation may take before the connection is given up.
+    patience: Duration,
 }
 
 impl PostgresBackend {
@@ -265,20 +267,24 @@ impl PostgresBackend {
             url: url.to_owned(),
             link: AsyncMutex::new(Link {
                 client,
+                stuck: false,
                 failures: 0,
                 retry_at: None,
             }),
             tables,
             sequence: section.revision_sequence.clone(),
             channel: section.channel.clone(),
+            patience: Duration::from_millis(section.timeout_ms),
         })
     }
 
     /// The connection, opened again if it ended. While the database stays away the attempts are spaced
     /// out, and the calls in between fail at once instead of queueing behind a connect.
     async fn link(&self) -> Result<MutexGuard<'_, Link>, String> {
-        let mut link = self.link.lock().await;
-        if !link.client.is_closed() {
+        let mut link = tokio::time::timeout(self.patience, self.link.lock())
+            .await
+            .map_err(|_| "postgres: busy with another operation".to_owned())?;
+        if !link.stuck && !link.client.is_closed() {
             return Ok(link);
         }
         if link.retry_at.is_some_and(|at| Instant::now() < at) {
@@ -289,6 +295,7 @@ impl PostgresBackend {
                 tracing::info!("the postgres connection is back");
                 *link = Link {
                     client,
+                    stuck: false,
                     failures: 0,
                     retry_at: None,
                 };
@@ -305,9 +312,25 @@ impl PostgresBackend {
 
 struct Link {
     client: Client,
+    /// An operation did not end in time: whatever the connection is doing, it is not used again.
+    stuck: bool,
     /// Attempts to reconnect that failed in a row, and when the next one may run.
     failures: u32,
     retry_at: Option<Instant>,
+}
+
+impl Link {
+    /// The result of an operation that ran under the deadline. Past it the outcome is unknown, and the
+    /// connection is replaced by the next call.
+    fn settle<T, E: From<String>>(
+        &mut self,
+        result: Result<Result<T, E>, tokio::time::error::Elapsed>,
+    ) -> Result<T, E> {
+        result.unwrap_or_else(|_| {
+            self.stuck = true;
+            Err(E::from("postgres: no answer in time".to_owned()))
+        })
+    }
 }
 
 /// 0.5 s, doubled on every failure up to 15 s.
@@ -315,8 +338,15 @@ fn retry_delay(failures: u32) -> Duration {
     Duration::from_millis(500 << failures.min(5)).min(Duration::from_secs(15))
 }
 
-/// Opens a connection over TLS when the URL asks for it (`sslmode=require`), with the system roots.
+/// [`pg_open`], which has to end in time: the timeout of the driver covers only the TCP connection.
 async fn pg_connect(url: &str) -> Result<Client, String> {
+    tokio::time::timeout(PG_PATIENCE * 2, pg_open(url))
+        .await
+        .map_err(|_| "postgres: no answer to the connection in time".to_owned())?
+}
+
+/// Opens a connection over TLS when the URL asks for it (`sslmode=require`), with the system roots.
+async fn pg_open(url: &str) -> Result<Client, String> {
     let mut roots = rustls::RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
     for cert in native.certs {
@@ -355,15 +385,8 @@ async fn pg_connect(url: &str) -> Result<Client, String> {
     Ok(client)
 }
 
-#[async_trait]
-impl Backend for PostgresBackend {
-    fn name(&self) -> &'static str {
-        "postgres"
-    }
-
-    async fn load(&self) -> Result<Data, String> {
-        let link = self.link().await?;
-        let client = &link.client;
+impl PostgresBackend {
+    async fn load_on(&self, client: &Client) -> Result<Data, String> {
         let revision = strig_postgres::current_revision(client, &self.sequence, "strig")
             .await
             .map_err(|e| e.to_string())?
@@ -377,18 +400,15 @@ impl Backend for PostgresBackend {
         })
     }
 
-    async fn revision(&self) -> Result<u64, String> {
-        let link = self.link().await?;
-        let client = &link.client;
+    async fn revision_on(&self, client: &Client) -> Result<u64, String> {
         Ok(strig_postgres::current_revision(client, &self.sequence, "strig")
             .await
             .map_err(|e| e.to_string())?
             .value())
     }
 
-    async fn commit(&self, op: &Op, judge: Judge<'_>) -> Result<Option<Change>, WriteError> {
-        let mut link = self.link().await?;
-        let tx = link.client.transaction().await.map_err(|e| e.to_string())?;
+    async fn commit_on(&self, client: &mut Client, op: &Op, judge: Judge<'_>) -> Result<Option<Change>, WriteError> {
+        let tx = client.transaction().await.map_err(|e| e.to_string())?;
         // Every governed writer of every instance queues here, so what is read next is what is there
         // when this transaction writes. A refusal drops the transaction and releases the lock.
         self.tables.lock_governance(&tx).await.map_err(|e| e.to_string())?;
@@ -438,15 +458,12 @@ impl Backend for PostgresBackend {
         Ok(change)
     }
 
-    async fn roles_of(&self, kind: &str, id: &str) -> Result<Vec<RoleAssignment>, String> {
-        let link = self.link().await?;
-        let client = &link.client;
+    async fn roles_of_on(&self, client: &Client, kind: &str, id: &str) -> Result<Vec<RoleAssignment>, String> {
         self.tables.roles_of(client, kind, id).await.map_err(|e| e.to_string())
     }
 
-    async fn seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String> {
-        let mut link = self.link().await?;
-        let tx = link.client.transaction().await.map_err(|e| e.to_string())?;
+    async fn seed_on(&self, client: &mut Client, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String> {
+        let tx = client.transaction().await.map_err(|e| e.to_string())?;
         self.tables.lock_governance(&tx).await.map_err(|e| e.to_string())?;
         let empty = self.tables.all_grants(&tx).await.map_err(|e| e.to_string())?.is_empty()
             && self.tables.all_tuples(&tx).await.map_err(|e| e.to_string())?.is_empty();
@@ -462,6 +479,48 @@ impl Backend for PostgresBackend {
                 .map_err(|e| e.to_string())?;
         }
         tx.commit().await.map_err(|e| e.to_string())
+    }
+}
+
+#[async_trait]
+impl Backend for PostgresBackend {
+    fn name(&self) -> &'static str {
+        "postgres"
+    }
+
+    async fn load(&self) -> Result<Data, String> {
+        let mut link = self.link().await?;
+        let work = self.load_on(&link.client);
+        let result = tokio::time::timeout(self.patience, work).await;
+        link.settle(result)
+    }
+
+    async fn revision(&self) -> Result<u64, String> {
+        let mut link = self.link().await?;
+        let work = self.revision_on(&link.client);
+        let result = tokio::time::timeout(self.patience, work).await;
+        link.settle(result)
+    }
+
+    async fn commit(&self, op: &Op, judge: Judge<'_>) -> Result<Option<Change>, WriteError> {
+        let mut link = self.link().await?;
+        let work = self.commit_on(&mut link.client, op, judge);
+        let result = tokio::time::timeout(self.patience, work).await;
+        link.settle(result)
+    }
+
+    async fn roles_of(&self, kind: &str, id: &str) -> Result<Vec<RoleAssignment>, String> {
+        let mut link = self.link().await?;
+        let work = self.roles_of_on(&link.client, kind, id);
+        let result = tokio::time::timeout(self.patience, work).await;
+        link.settle(result)
+    }
+
+    async fn seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String> {
+        let mut link = self.link().await?;
+        let work = self.seed_on(&mut link.client, grants, tuples);
+        let result = tokio::time::timeout(self.patience, work).await;
+        link.settle(result)
     }
 }
 

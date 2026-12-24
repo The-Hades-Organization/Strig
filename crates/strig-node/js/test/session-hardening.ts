@@ -4,7 +4,7 @@ import { bridgeFor } from '../dist/client-bridge.js';
 import { PermissionClient } from '../dist/client.js';
 import { encodeSse } from '../dist/protocol.js';
 import type { Resource, ServerMessage } from '../dist/protocol.js';
-import { Hub, openSession } from '../dist/server.js';
+import { Hub, change, openSession, sseResponse } from '../dist/server.js';
 import { harness } from './web-suite.js';
 
 const { test } = harness('session-hardening');
@@ -254,5 +254,208 @@ await test('the bridge is not connected between source_unavailable and the next 
   send(caps());
   assert.equal(bridge.getStatus().connected, true);
   assert.equal(bridge.can('x', scope('p')), true);
+  client.close();
+});
+
+const OK = scope('ok');
+const BAD = scope('bad');
+const partial = (good: () => boolean = () => true) => async (_s: unknown, sc: Resource) => {
+  if (sc.path[0]?.id?.startsWith('bad') || !good()) throw new Error('down');
+  return emptySet();
+};
+const brief = (messages: ServerMessage[]) =>
+  messages.map((m) => (m.type === 'capabilities' ? m.scope.path[0]?.id : m.type === 'error' ? m.message.replace('source_unavailable', 'error') : m.type)).join(' ');
+
+await test('a pass sends again, once and at the end, the sets sent before its last source_unavailable', async () => {
+  const cases: Array<[string[], string]> = [
+    [['ok', 'bad'], 'ok error ok'],
+    [['bad', 'ok'], 'error ok'],
+    [['ok', 'bad1', 'bad2'], 'ok error error ok'],
+    [['a', 'bad1', 'b', 'bad2', 'c'], 'a error b error c a b'],
+    [['a', 'b'], 'a b'],
+    [['bad1', 'bad2'], 'error error'],
+  ];
+  for (const [ids, expected] of cases) {
+    const messages: ServerMessage[] = [];
+    const hub = new Hub();
+    const session = openSession({ hub, subject, scopes: ids.map(scope), provider: partial(), heartbeatMs: 0, send: (m) => messages.push(m) });
+    await session.ready;
+    assert.equal(brief(messages), `hello ${expected}`, 'opening');
+    const run = async (act: () => unknown) => {
+      messages.length = 0;
+      await act();
+      await pause(5);
+      return brief(messages.filter((m) => m.type !== 'change'));
+    };
+    assert.equal(await run(() => session.handle({ type: 'refresh' })), expected, 'refresh');
+    assert.equal(await run(() => hub.publish(change('grants', { kind: 'global' }))), expected, 'change');
+    assert.equal(await run(() => hub.publish(change('resync', { kind: 'global' }))), `resync ${expected}`, 'resync');
+    await session.handle({ type: 'unwatch', scopes: ids.map(scope) });
+    assert.equal(await run(() => session.handle({ type: 'watch', scopes: ids.map(scope) })), expected, 'watch');
+    session.close();
+  }
+});
+
+await test('a pass never sends a set of an earlier pass, and other errors send nothing again', async () => {
+  const messages: ServerMessage[] = [];
+  const hub = new Hub();
+  const session = openSession({
+    hub, subject, scopes: [OK, BAD], provider: partial(), heartbeatMs: 0, send: (m) => messages.push(m),
+    revision: (sc) => (sc.path[0]?.id === 'ok' ? 't@5' : 't@1'),
+  });
+  await session.ready;
+  messages.length = 0;
+  await hub.publish(change('grants', { kind: 'project', id: 'bad' }));
+  await pause(5);
+  assert.equal(brief(messages), 'change error');
+  messages.length = 0;
+  await session.handle({ type: 'refresh_at_least', revision: 't@5' });
+  assert.equal(brief(messages), 'ok revision_not_reached');
+  session.close();
+});
+
+await test('a set goes out before the scopes after it are computed', async () => {
+  const messages: ServerMessage[] = [];
+  let release!: () => void;
+  const slow = new Promise<void>((done) => (release = done));
+  const provider = async (_s: unknown, sc: Resource) => {
+    if (sc.path[0]?.id === 'slow') await slow;
+    return emptySet();
+  };
+  const session = openSession({ hub: new Hub(), subject, scopes: [OK, scope('slow')], provider, heartbeatMs: 0, send: (m) => messages.push(m) });
+  await pause(10);
+  assert.equal(brief(messages), 'hello ok');
+  release();
+  await session.ready;
+  session.close();
+});
+
+/** A real client over a real session, by SSE or WebSocket. */
+function connected(transport: 'sse' | 'websocket', scopes: Resource[], options: Omit<Parameters<typeof openSession>[0], 'send' | 'subject' | 'scopes'>) {
+  let opened = 0;
+  class SessionSocket {
+    readyState = 1;
+    onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    onclose?: () => void;
+    private readonly session = openSession({ heartbeatMs: 0, ...options, subject, send: (m) => queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(m) })) });
+    constructor() {
+      opened += 1;
+      setTimeout(() => this.onopen?.(), 0);
+    }
+    send(text: string): void {
+      void this.session.handle(text);
+    }
+    close(): void {
+      this.session.close();
+      this.onclose?.();
+    }
+  }
+  const fakeFetch = (async (_url: unknown, init?: RequestInit) => {
+    opened += 1;
+    const inner = sseResponse({ heartbeatMs: 0, ...options, subject, scopes }).body!.getReader();
+    init?.signal?.addEventListener('abort', () => void inner.cancel());
+    const body = new ReadableStream<Uint8Array>({
+      start: (c) => void init?.signal?.addEventListener('abort', () => c.error(new DOMException('aborted', 'AbortError'))),
+      pull: async (c) => {
+        const { value, done } = await inner.read();
+        if (!done && !init?.signal?.aborted) c.enqueue(value);
+      },
+    });
+    return new Response(body, { status: 200 });
+  }) as typeof fetch;
+  class FakeContext {
+    loadCapabilities(): void {}
+  }
+  const client = new PermissionClient({
+    url: 'http://x/events', transport, scopes,
+    strig: { Context: FakeContext } as never,
+    engine: { decide: () => ({ effect: 'allow', reason: { kind: 'no_applicable_grant' }, warnings: [] }) } as never,
+    fetch: fakeFetch, WebSocket: SessionSocket as never, reconnectMinMs: 10, reconnectMaxMs: 40,
+  });
+  return { client, opened: () => opened };
+}
+
+for (const transport of ['sse', 'websocket'] as const) {
+  for (const scopes of [[OK, BAD], [BAD, OK]]) {
+    const order = scopes.map((s) => s.path[0]?.id).join(', ');
+    await test(`${transport}: [${order}]: a scope that always fails denies alone, and the retries do not disturb the other`, async () => {
+      const hub = new Hub();
+      let up = true;
+      let errors = 0;
+      const { client } = connected(transport, scopes, { hub, provider: partial(() => up) });
+      const bridge = bridgeFor(client);
+      let disconnects = 0;
+      client.on('disconnect', () => (disconnects += 1));
+      client.on('error', () => (errors += 1));
+      client.connect();
+      await until(() => errors > 0 && client.can('x', OK));
+      const seen = new Set<boolean>();
+      const from = errors;
+      while (errors < from + 4) {
+        await pause(1);
+        seen.add(client.can('x', OK) && bridge.can('x', OK));
+        assert.equal(client.can('x', BAD), false);
+      }
+      assert.deepEqual([...seen], [true]);
+      assert.equal(disconnects, 0, 'a retry does not show as a lost connection');
+      // Losing the good one too denies it at the next change.
+      up = false;
+      await hub.publish(change('grants', { kind: 'project', id: 'ok' }));
+      await until(() => !client.can('x', OK));
+      up = true;
+      await until(() => client.can('x', OK));
+      client.close();
+    });
+  }
+}
+
+await test('sse: a set the new stream does not renew is dropped', async () => {
+  let refuse = false;
+  const { client } = connected('sse', [OK, BAD], {
+    hub: new Hub(),
+    provider: partial(),
+    scopeFilter: (_s, sc) => !(refuse && sc.path[0]?.id === 'ok'),
+  });
+  client.connect();
+  await until(() => client.can('x', OK));
+  refuse = true;
+  await until(() => !client.can('x', OK));
+  await pause(100);
+  assert.equal(client.can('x', OK), false);
+  client.close();
+});
+
+await test('sse: watching another scope drops what the new stream does not renew', async () => {
+  let refuse = false;
+  const { client } = connected('sse', [OK], { hub: new Hub(), provider: partial(), scopeFilter: () => !refuse });
+  client.connect();
+  await until(() => client.can('x', OK));
+  refuse = true;
+  client.watch([scope('more')]);
+  await until(() => !client.can('x', OK));
+  client.close();
+});
+
+await test('sse: while a replacement stream cannot open, the current one still brings revocations', async () => {
+  const hub = new Hub();
+  let up = true;
+  const { client } = connected('sse', [BAD, OK], { hub, provider: partial(() => up) });
+  const real = client.fetch;
+  let refused = 0;
+  client.connect();
+  await until(() => client.can('x', OK));
+  (client as { fetch: typeof fetch }).fetch = (async () => {
+    refused += 1;
+    return new Response(null, { status: 503 });
+  }) as typeof fetch;
+  await until(() => refused >= 2);
+  assert.equal(client.can('x', OK), true);
+  up = false;
+  await hub.publish(change('grants', { kind: 'project', id: 'ok' }));
+  await until(() => !client.can('x', OK));
+  (client as { fetch: typeof fetch }).fetch = real;
+  up = true;
+  await until(() => client.can('x', OK));
   client.close();
 });

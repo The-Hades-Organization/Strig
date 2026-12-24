@@ -126,8 +126,14 @@ export interface PendingStore {
      * undone: the request stays decided with nothing applied, so no access is given and the change has to be proposed again.
      */
     reopen?(decided: PendingRequest, pending: PendingRequest): Promise<void> | void;
+    /**
+     * Takes back a break-glass elevation whose `persist` failed: removes the stored request only while it is still exactly
+     * `request`, in one atomic step, and throws `PENDING_NOT_PENDING` otherwise. Optional. Without it the request stays
+     * recorded with nothing applied, so no access is given, and another try needs a new id.
+     */
+    retract?(request: PendingRequest): Promise<void> | void;
 }
-/** Checks the rules of `PendingStore.reopen` against the stored request; the stores share it. */
+/** Checks the rules of `PendingStore.reopen` and `PendingStore.retract` against the stored request; the stores share it. */
 export declare function checkReopen(stored: PendingRequest | undefined, decided: PendingRequest): void;
 /** The three calls of the engine the flow needs. `Engine` has them. */
 export interface ApprovalEngine {
@@ -153,6 +159,8 @@ export declare class MemoryPendingStore implements PendingStore {
     annotate(request: PendingRequest): void;
     /** Puts `pending` back while the stored request is still exactly `decided`; otherwise `PENDING_NOT_PENDING`. */
     reopen(decided: PendingRequest, pending: PendingRequest): void;
+    /** Removes the request while the stored one is still exactly `request`; otherwise `PENDING_NOT_PENDING`. */
+    retract(request: PendingRequest): void;
     /** Copies of every request, oldest `requestedAt` first and by id on a tie. */
     list(): PendingRequest[];
 }
@@ -275,9 +283,9 @@ export interface ElevationsOptions {
 /** Options of the {@link Elevations} calls that can change grants or roles. */
 export interface ElevationPersistOptions extends CallOptions {
     /**
-     * Persist the grants (and the roles) here, after the engine accepts the step. In `approve` it runs once the store took the
-     * approval, and a throw puts the request back to pending when the store has `reopen`. In the other steps it runs before the
-     * store keeps them, and a throw leaves the store as it was.
+     * Persist the grants (and the roles) here, after the engine accepts the step. In `approve` and in a break-glass `request` it
+     * runs once the store took the step, so only the one that won is applied; a throw undoes the record when the store has
+     * `reopen` and `retract`. In `revoke` it runs before the store keeps the revocation, and a throw leaves the store as it was.
      */
     persist?: (result: Extract<ElevateResult, {
         ok: true;
@@ -593,6 +601,11 @@ export declare class PermissionClient<P extends string = string> {
     /** Pending request for fresh capabilities after the server could not compute them. */
     private retryTimer?;
     private retryDelay;
+    /** The SSE stream being opened to take the place of the current one, and the one ready to. */
+    private opening?;
+    private replacement?;
+    private stream;
+    private renewTimer?;
     /** Set when this client ends the connection itself (to watch another scope), so the entries stay. */
     private restarting;
     /** Builds the client without opening a connection; call `connect` for that. */
@@ -600,10 +613,15 @@ export declare class PermissionClient<P extends string = string> {
     private touch;
     /**
      * Asks again for the capabilities the server could not compute: the source may come back without any change to
-     * announce. A `refresh` over WebSocket, a new stream over SSE, with a wait that doubles up to `reconnectMaxMs`.
+     * announce. A `refresh` over WebSocket, a new stream over SSE, with a wait that doubles up to `reconnectMaxMs`. The
+     * scopes that do have capabilities keep them, and keep hearing of revocations, all the way.
      */
     private retryLater;
     private cancelRetry;
+    /** Opens another SSE stream and only then lets go of the current one, so nothing is missed in between. */
+    private replaceSse;
+    /** After a change of stream, a set the new one does not renew gets no more revocations: it is dropped after a while. */
+    private expectRenewal;
     private restartSse;
     /**
      * Listens for an event and returns the function that removes the listener.
@@ -661,6 +679,7 @@ export declare class PermissionClient<P extends string = string> {
     private handle;
     private loop;
     private runSse;
+    private openSse;
     private runWebSocket;
 }
 export {};
@@ -4322,10 +4341,8 @@ export declare class JsonFileStore {
     private step;
     /** Keeps what was read as the snapshot, unless it is a draft that has not reached the file. */
     private remember;
-    /** Writes the file and the snapshot, or the draft when a step is open. */
-    private save;
-    /** Waits for the calls made inside the step, so none of them outlives the lock, and writes what they left. */
-    private settle;
+    private draft;
+    /** One write of the draft. What a listener adds meanwhile stays in the draft, for the next one. */
     private flush;
     /** Whether the grant existed. */
     removeGrant(id: string): Promise<boolean>;

@@ -13,6 +13,7 @@ mod reload;
 mod remote;
 mod source;
 mod store;
+mod strict;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -277,18 +278,22 @@ async fn run(config: Config, check_only: bool) -> Result<(), String> {
     let backend = store::open(&config).await?;
     tracing::info!(store = backend.name(), "store opened");
     backend.seed(&loaded.grants, &loaded.tuples).await?;
-    let source = Arc::new(Source::new(Arc::clone(&handle), backend));
+    let poll = match config.store.kind {
+        StoreKind::Memory => None,
+        StoreKind::Postgres => Some(config.store.postgres.poll_ms),
+        StoreKind::Redis => Some(config.store.redis.poll_ms),
+    };
+    let source = Arc::new(Source::new(
+        Arc::clone(&handle),
+        backend,
+        poll.map(Duration::from_millis),
+    ));
     source
         .refresh(true)
         .await
         .map_err(|e| format!("the store could not be read: {e}"))?;
 
     let (stop_tx, stop_rx) = watch::channel(false);
-    let poll = match config.store.kind {
-        StoreKind::Memory => None,
-        StoreKind::Postgres => Some(config.store.postgres.poll_ms),
-        StoreKind::Redis => Some(config.store.redis.poll_ms),
-    };
     let mut tasks = Vec::new();
     if let Some(ms) = poll {
         tasks.push(tokio::spawn(reload::poll_store(

@@ -214,8 +214,6 @@ const sameAssignment = (a: RoleAssignment, b: RoleAssignment): boolean =>
 interface Step {
   data: StoreData;
   dirty: boolean;
-  /** Calls to the store made inside the step and still running. */
-  calls: Set<Promise<unknown>>;
   /** Off once the lock is released: work that outlives the step takes the lock like any other. */
   open: boolean;
 }
@@ -416,6 +414,11 @@ export class JsonFileStore {
         checkReopen(data.pending?.[at], decided);
         (data.pending as PendingRequest[])[at] = structuredClone(pending);
       }),
+    retract: (request) =>
+      this.mutate((data) => {
+        checkReopen(data.pending?.find((r) => r.id === request.id), request);
+        data.pending = (data.pending ?? []).filter((r) => r.id !== request.id);
+      }),
     list: async () =>
       structuredClone([...((await this.fresh()).pending ?? [])].sort((a, b) => a.requestedAt - b.requestedAt || (a.id < b.id ? -1 : 1))),
   };
@@ -450,7 +453,7 @@ export class JsonFileStore {
       try {
         const data = await this.readFresh(true);
         this.data = data;
-        const step: Step = { data, dirty: false, calls: new Set(), open: true };
+        const step: Step = { data, dirty: false, open: true };
         try {
           return await this.steps.run(step, async () => {
             const request = await approvals.store.get(id);
@@ -470,14 +473,12 @@ export class JsonFileStore {
                 await this.flush(step);
               },
             });
-            await this.settle(step);
+            while (step.dirty) await this.flush(step);
+            step.open = false;
             return result;
           });
-        } catch (error) {
-          // The decision is already undone in the draft; what else wrote inside the step is still kept.
-          await this.settle(step).catch(() => undefined);
-          throw error;
         } finally {
+          // After a failure the draft is dropped whole: it can hold a change whose decision was undone.
           step.open = false;
         }
       } finally {
@@ -507,33 +508,18 @@ export class JsonFileStore {
     if (!this.step()) this.data = data;
   }
 
-  /** Writes the file and the snapshot, or the draft when a step is open. */
-  private async save(data: StoreData): Promise<void> {
-    const step = this.step();
-    if (step) {
-      step.data = data;
-      step.dirty = true;
-      return;
-    }
+  private draft(step: Step, data: StoreData): void {
+    step.data = data;
+    step.dirty = true;
+  }
+
+  /** One write of the draft. What a listener adds meanwhile stays in the draft, for the next one. */
+  private async flush(step: Step): Promise<void> {
+    if (!step.dirty) return;
+    const { data } = step;
+    step.dirty = false;
     await this.write(data);
     this.commit(data);
-  }
-
-  /** Waits for the calls made inside the step, so none of them outlives the lock, and writes what they left. */
-  private async settle(step: Step): Promise<void> {
-    do {
-      while (step.calls.size > 0) await Promise.allSettled(step.calls);
-      await this.flush(step);
-    } while (step.calls.size > 0);
-  }
-
-  private async flush(step: Step): Promise<void> {
-    while (step.dirty) {
-      const { data } = step;
-      step.dirty = false;
-      await this.write(data);
-      this.commit(data);
-    }
   }
 
   /** Whether the grant existed. */
@@ -581,20 +567,33 @@ export class JsonFileStore {
    * A role change is judged against the assignments the file holds, not the ones `mutation.subject` carries.
    */
   async apply(governance: Governance, input: ApplyMutation): Promise<ApplyResult> {
+    const judge = (data: StoreData): ApplyResult => {
+      const mutation = this.withStoredRoles(data, input.mutation);
+      const result = governance.apply({ ...input, mutation, current: structuredClone(data.grants) });
+      if (!result.ok) return result;
+      if (result.grants) data.grants = result.grants;
+      const delta = roleDeltaOf(mutation);
+      if (delta) applyRoleDelta(data, delta);
+      return result;
+    };
+    const step = this.step();
+    if (step) {
+      const draft = structuredClone(step.data);
+      const result = judge(draft);
+      if (result.ok) this.draft(step, draft);
+      return result;
+    }
     return this.serial(async () => {
       const release = await this.lock();
       try {
         const data = await this.readFresh(true);
-        const mutation = this.withStoredRoles(data, input.mutation);
-        const result = governance.apply({ ...input, mutation, current: structuredClone(data.grants) });
+        const result = judge(data);
         if (!result.ok) {
-          this.remember(data);
+          this.data = data;
           return result;
         }
-        if (result.grants) data.grants = result.grants;
-        const delta = roleDeltaOf(mutation);
-        if (delta) applyRoleDelta(data, delta);
-        await this.save(data);
+        await this.write(data);
+        this.commit(data);
         return result;
       } finally {
         await release();
@@ -617,29 +616,30 @@ export class JsonFileStore {
   }
 
   private serial<T>(task: () => Promise<T>): Promise<T> {
-    const step = this.step();
-    if (step) {
-      const call = task();
-      step.calls.add(call);
-      const done = () => void step.calls.delete(call);
-      call.then(done, done);
-      return call;
-    }
+    if (this.step()) return task();
     const run = this.queue.then(task, task);
     this.queue = run.catch(() => undefined);
     return run;
   }
 
   private async mutate(change: (data: StoreData) => boolean | void): Promise<void> {
+    const step = this.step();
+    if (step) {
+      // Read, change and keep with nothing in between, so two changes of one step never work on the same draft.
+      const draft = structuredClone(step.data);
+      if (change(draft) !== false) this.draft(step, draft);
+      return;
+    }
     await this.serial(async () => {
       const release = await this.lock();
       try {
         const data = await this.readFresh(true);
         if (change(data) === false) {
-          this.remember(data);
+          this.data = data;
           return;
         }
-        await this.save(data);
+        await this.write(data);
+        this.commit(data);
       } finally {
         await release();
       }

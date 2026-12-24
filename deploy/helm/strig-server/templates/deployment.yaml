@@ -1,3 +1,4 @@
+{{- $admin := include "strig-server.adminPort" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -51,6 +52,10 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            {{- if $admin }}
+            - name: admin
+              containerPort: {{ $admin }}
+            {{- end }}
             {{- if .Values.service.envoyPort }}
             - name: envoy
               containerPort: 9191
@@ -59,19 +64,19 @@ spec:
           readinessProbe:
             httpGet:
               path: /readyz
-              port: http
+              port: {{ if $admin }}admin{{ else }}http{{ end }}
             periodSeconds: 5
             failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /healthz
-              port: http
+              port: {{ if $admin }}admin{{ else }}http{{ end }}
             periodSeconds: 10
             failureThreshold: 3
           startupProbe:
             httpGet:
               path: /healthz
-              port: http
+              port: {{ if $admin }}admin{{ else }}http{{ end }}
             periodSeconds: 2
             failureThreshold: 30
           {{- if or .Values.secret.existingSecret .Values.secret.values }}

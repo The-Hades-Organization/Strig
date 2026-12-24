@@ -1203,7 +1203,7 @@ struct Checker<'a> {
     /// The nodes being evaluated, with their position in the stack.
     visiting: HashMap<(ObjectRef, String), usize>,
     /// Finished nodes whose answer does not depend on the nodes above them.
-    memo: HashMap<(ObjectRef, String), bool>,
+    memo: HashMap<(ObjectRef, String), (bool, Option<String>)>,
     /// The highest stack position (smallest index) of a node still being evaluated that the current
     /// evaluation ran into; `usize::MAX` for none.
     low: usize,
@@ -1245,8 +1245,11 @@ impl<'a> Checker<'a> {
             return Err(RebacError::DepthExceeded(self.max_depth));
         }
         let key = (object.clone(), relation.to_string());
-        if let Some(&answer) = self.memo.get(&key) {
-            return Ok(answer);
+        if let Some((answer, doubt)) = self.memo.get(&key) {
+            if self.unresolved.is_none() {
+                self.unresolved.clone_from(doubt);
+            }
+            return Ok(*answer);
         }
         if let Some(&position) = self.visiting.get(&key) {
             // A cycle: false for this path, and the caller's answer now depends on that node.
@@ -1266,18 +1269,17 @@ impl<'a> Checker<'a> {
         self.visiting.remove(&key);
         let own_low = self.low;
         let doubt = self.unresolved.take();
-        let clean = doubt.is_none();
-        self.unresolved = outer_unresolved.or(doubt);
         if own_low >= position {
-            // Nothing above this node was reached, so the answer holds wherever it is asked, unless
-            // a tuple on the way could not be told in force.
-            if let (Ok(answer), true) = (result.as_ref(), clean) {
-                self.memo.insert(key, *answer);
+            // Nothing above this node was reached, so the answer holds wherever it is asked, together
+            // with the doubt a tuple on the way left.
+            if let Ok(answer) = result.as_ref() {
+                self.memo.insert(key, (*answer, doubt.clone()));
             }
             self.low = outer_low;
         } else {
             self.low = outer_low.min(own_low);
         }
+        self.unresolved = outer_unresolved.or(doubt);
         result
     }
 

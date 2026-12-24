@@ -10,7 +10,9 @@ need action. The rules for what counts as breaking are in [versioning.md](versio
 
 `NoEscalation` refuses a grant or a role assignment that would outlast the actor's own hold on the permission. What to
 do: give it a `valid_until` (`validUntil`) no later than the actor's, or have it granted by someone who holds the
-permission without an end.
+permission without an end. Lifting a `deny` follows the same rule, for its window and its condition: whoever holds the
+blocked permission for a time, or under a condition, cannot lift one that would outlast it or that lacks the condition.
+A `deny` on the actor that starts later counts as the end of what they hold.
 
 ### A `deny` through a relation applies when its tuple cannot be told
 
@@ -33,6 +35,9 @@ Code that persists `roleDelta` itself should pass `{ kind: delta.subjectKind, id
 ### `strig-server`
 
 - A write with an unknown field answers `400 unknown_field`. Correct the name.
+- A policy in JSON with an unknown field in a grant or a tuple is refused at load.
+- The default config of the Helm chart sets `admin_listen`, so `/healthz`, `/readyz` and `/metrics` move from the `http`
+  port to the `admin` one (`8081`). Point your scraper there, or remove the key. A `config` of your own does not change.
 - A token is refused before its `nbf`, and every token once the key set could not be read for `jwks_max_stale_secs`
   past `jwks_ttl_secs`.
 - The records in `audit.path` have the `forensic` level, with a hash chain. Start a new file to have it verify from

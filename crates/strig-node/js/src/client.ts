@@ -63,6 +63,8 @@ interface Entry {
   scope: Resource;
   set: CapabilitySet;
   context: Context;
+  /** The connection that brought the set. */
+  stream: number;
   revision?: string;
 }
 
@@ -124,6 +126,11 @@ export class PermissionClient<P extends string = string> {
   /** Pending request for fresh capabilities after the server could not compute them. */
   private retryTimer?: ReturnType<typeof setTimeout>;
   private retryDelay: number;
+  /** The SSE stream being opened to take the place of the current one, and the one ready to. */
+  private opening?: AbortController;
+  private replacement?: { abort: AbortController; response: Response };
+  private stream = 0;
+  private renewTimer?: ReturnType<typeof setTimeout>;
   /** Set when this client ends the connection itself (to watch another scope), so the entries stay. */
   private restarting = false;
 
@@ -158,14 +165,15 @@ export class PermissionClient<P extends string = string> {
 
   /**
    * Asks again for the capabilities the server could not compute: the source may come back without any change to
-   * announce. A `refresh` over WebSocket, a new stream over SSE, with a wait that doubles up to `reconnectMaxMs`.
+   * announce. A `refresh` over WebSocket, a new stream over SSE, with a wait that doubles up to `reconnectMaxMs`. The
+   * scopes that do have capabilities keep them, and keep hearing of revocations, all the way.
    */
   private retryLater(): void {
     if (this.retryTimer !== undefined) return;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
       if (this.closed) return;
-      if (this.transport === 'sse') this.restartSse();
+      if (this.transport === 'sse') void this.replaceSse();
       else if (this.socket?.readyState === 1) this.socket.send(JSON.stringify({ type: 'refresh' }));
     }, this.retryDelay);
     (this.retryTimer as { unref?: () => void }).unref?.();
@@ -175,9 +183,52 @@ export class PermissionClient<P extends string = string> {
   private cancelRetry(): void {
     if (this.retryTimer !== undefined) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
+    this.opening?.abort();
+    this.opening = undefined;
+  }
+
+  /** Opens another SSE stream and only then lets go of the current one, so nothing is missed in between. */
+  private async replaceSse(): Promise<void> {
+    const abort = new AbortController();
+    this.opening = abort;
+    const timer = setTimeout(() => abort.abort(), Math.max(this.maxDelay, 1000));
+    (timer as { unref?: () => void }).unref?.();
+    try {
+      const response = await this.openSse(abort);
+      if (this.opening !== abort) return abort.abort();
+      this.opening = undefined;
+      this.replacement = { abort, response };
+      this.abort?.abort();
+    } catch {
+      // The current stream goes on; ask again later.
+      if (this.opening !== abort) return;
+      this.opening = undefined;
+      this.retryLater();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** After a change of stream, a set the new one does not renew gets no more revocations: it is dropped after a while. */
+  private expectRenewal(): void {
+    this.stream += 1;
+    if (this.renewTimer !== undefined) clearTimeout(this.renewTimer);
+    this.renewTimer = undefined;
+    if (this.entries.size === 0) return;
+    this.renewTimer = setTimeout(() => {
+      this.renewTimer = undefined;
+      const old = [...this.entries].filter(([, entry]) => entry.stream !== this.stream);
+      for (const [key] of old) this.entries.delete(key);
+      if (old.length > 0) this.emit('error', new Error('capabilities not renewed after a reconnection'));
+    }, this.maxDelay);
+    (this.renewTimer as { unref?: () => void }).unref?.();
   }
 
   private restartSse(): void {
+    this.cancelRetry();
+    // It was opened for the scopes and the revision of before.
+    this.replacement?.abort.abort();
+    this.replacement = undefined;
     this.restarting = true;
     this.abort?.abort();
   }
@@ -229,6 +280,10 @@ export class PermissionClient<P extends string = string> {
     this.entries.clear();
     this.cancelRetry();
     this.retryDelay = this.minDelay;
+    if (this.renewTimer !== undefined) clearTimeout(this.renewTimer);
+    this.renewTimer = undefined;
+    this.replacement?.abort.abort();
+    this.replacement = undefined;
     this.touch();
     this.abort?.abort();
     this.socket?.close();
@@ -330,12 +385,13 @@ export class PermissionClient<P extends string = string> {
     this.touch();
     switch (message.type) {
       case 'hello':
+        this.expectRenewal();
         return this.emit('open', message);
       case 'capabilities': {
         const context = new this.strig.Context();
         const set = message.set as CapabilitySet;
         context.loadCapabilities(set);
-        this.entries.set(scopeToString(message.scope), { scope: message.scope, set, context, revision: message.revision });
+        this.entries.set(scopeToString(message.scope), { scope: message.scope, set, context, stream: this.stream, revision: message.revision });
         if (this.scopes.every((scope) => this.entries.has(scopeToString(scope)))) {
           this.cancelRetry();
           this.retryDelay = this.minDelay;
@@ -367,10 +423,11 @@ export class PermissionClient<P extends string = string> {
         if (this.transport === 'websocket') await this.runWebSocket();
         else await this.runSse();
       } catch (error) {
-        if (!this.closed && (error as Error | undefined)?.name !== 'AbortError') this.emit('error', error as Error);
+        if (!this.closed && !this.replacement && (error as Error | undefined)?.name !== 'AbortError') this.emit('error', error as Error);
       }
       if (this.idleTimer !== undefined) clearTimeout(this.idleTimer);
       this.idleTimer = undefined;
+      if (this.replacement && !this.closed) continue;
       this.cancelRetry();
       if (this.closed) break;
       // A connection that ended on its own (or went silent) leaves capabilities the server can no
@@ -386,17 +443,24 @@ export class PermissionClient<P extends string = string> {
   }
 
   private async runSse(): Promise<void> {
+    const ready = this.replacement;
+    this.replacement = undefined;
+    this.abort = ready?.abort ?? new AbortController();
+    this.touch();
+    const response = ready?.response ?? (await this.openSse(this.abort));
+    await readSse(response.body!, (message) => this.handle(message));
+  }
+
+  private async openSse(abort: AbortController): Promise<Response> {
     const url = new URL(this.url, globalThis.location?.href);
     for (const scope of this.scopes) url.searchParams.append('scope', scopeToString(scope));
     if (this.required !== undefined) url.searchParams.set('min_revision', this.required);
-    this.abort = new AbortController();
-    this.touch();
     const response = await this.fetch(url, {
       headers: { accept: 'text/event-stream', ...this.headers },
-      signal: this.abort.signal,
+      signal: abort.signal,
     });
     if (!response.ok || !response.body) throw new Error(`SSE responded ${response.status}`);
-    await readSse(response.body, (message) => this.handle(message));
+    return response;
   }
 
   private runWebSocket(): Promise<void> {

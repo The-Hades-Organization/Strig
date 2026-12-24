@@ -14,6 +14,8 @@ imagePullSecrets: []
 config: |
   [server]
   listen = "0.0.0.0:8080"
+  # The probes and /metrics, apart from the API: clients that fill `listen` do not fail the probes.
+  admin_listen = "0.0.0.0:8081"
   shutdown_grace_secs = 20
 
   [policy]

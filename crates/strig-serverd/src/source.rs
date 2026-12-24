@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use strig::{InMemoryTuples, Revision};
@@ -31,16 +32,26 @@ pub struct Source {
     cache: RwLock<Option<Arc<Cached>>>,
     refresh_lock: Mutex<()>,
     healthy: AtomicBool,
+    /// How often the store is polled, and when it last answered.
+    poll: Option<Duration>,
+    answered: RwLock<Instant>,
 }
 
+/// How late an answer of the store may be, past the poll, before the source is not ready.
+const LATE: Duration = Duration::from_secs(10);
+
 impl Source {
-    pub fn new(policy: Arc<PolicyHandle>, backend: Arc<dyn Backend>) -> Self {
+    /// `poll` is how often the store is read, when it is: a store that stops answering makes the source
+    /// not ready even before the call to it gives up.
+    pub fn new(policy: Arc<PolicyHandle>, backend: Arc<dyn Backend>, poll: Option<Duration>) -> Self {
         Self {
             policy,
             backend,
             cache: RwLock::new(None),
             refresh_lock: Mutex::new(()),
             healthy: AtomicBool::new(false),
+            poll,
+            answered: RwLock::new(Instant::now()),
         }
     }
 
@@ -56,9 +67,12 @@ impl Source {
         self.cache.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Ready when a policy is loaded, a snapshot was built and the last refresh went well.
+    /// Ready when a policy is loaded, a snapshot was built, the last refresh went well and the next one
+    /// is not overdue.
     pub fn ready(&self) -> bool {
-        self.healthy.load(Ordering::Relaxed) && self.policy.get().is_some() && self.cached().is_some()
+        let answered = *self.answered.read().unwrap_or_else(PoisonError::into_inner);
+        let overdue = self.poll.is_some_and(|every| answered.elapsed() > every + LATE);
+        !overdue && self.healthy.load(Ordering::Relaxed) && self.policy.get().is_some() && self.cached().is_some()
     }
 
     /// Rebuilds the snapshot if the policy or the data moved (always, when `force`).
@@ -70,6 +84,9 @@ impl Source {
         let _guard = self.refresh_lock.lock().await;
         let result = self.rebuild(force).await;
         self.healthy.store(result.is_ok(), Ordering::Relaxed);
+        if result.is_ok() {
+            *self.answered.write().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        }
         if let Err(error) = &result {
             metrics::counter!("strig_store_refresh_total", "outcome" => "error").increment(1);
             tracing::warn!(error = %error, "the store could not be refreshed; serving the last snapshot");

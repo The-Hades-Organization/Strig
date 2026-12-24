@@ -277,6 +277,47 @@ for (const backend of ['native', 'wasm'] as const) {
     assert.deepEqual([...held], []);
     assert.deepEqual(await flow.active(T0 + 2), []);
   });
+
+  const glass = rule({ breakGlass: { maxDurationMs: HOUR }, limit: { target: { kind: 'project', id: 'p1' } } });
+  const pause = () => new Promise((done) => setTimeout(done, 15));
+
+  await test(`${backend}: of two break-glass requests with one id only the recorded one is applied`, async () => {
+    const { flow, store } = await setup({ rule: glass });
+    const applied: string[] = [];
+    const open = (id: string) =>
+      flow.request(ask('e1', HOUR, { breakGlass: true, actor: { kind: 'user', id } }), current, { now: T0, persist: async () => { await pause(); applied.push(id); } });
+    const out = await Promise.allSettled([open('ana'), open('caio')]);
+    assert.deepEqual(out.map((o) => o.status), ['fulfilled', 'rejected']);
+    assert.deepEqual(applied, ['ana']);
+    assert.equal(store.get('e1')?.actor.id, 'ana');
+  });
+
+  await test(`${backend}: a break-glass whose persist fails is taken back, and the id can be used again`, async (dir) => {
+    const { Engine } = await load({ backend });
+    const file = await openJsonStore({ path: join(dir, 'strig.json'), createIfMissing: true });
+    for (const store of [new MemoryPendingStore(), file.pendingStore]) {
+      const flow = new Elevations(new Engine(SPEC), store, { elevation: [glass], invariants, audit: { level: 'forensic' } });
+      const request = ask('e1', HOUR, { breakGlass: true });
+      await assert.rejects(flow.request(request, current, { now: T0, persist: async () => { throw new Error('disk full'); } }), /disk full/);
+      assert.deepEqual(await store.list(), []);
+      const done = await flow.request(request, current, { now: T0 + 1, persist: () => undefined });
+      assert.ok(done.ok);
+      await assert.rejects(async () => store.retract?.({ ...done.request, requestedAt: 0 }), /changed/, 'only the very request it is given');
+      assert.equal((await store.list()).length, 1);
+    }
+  });
+
+  await test(`${backend}: without retract a break-glass whose persist fails stays recorded and gives nothing`, async () => {
+    const { Engine } = await load({ backend });
+    const inner = new MemoryPendingStore();
+    const store = { get: (id: string) => inner.get(id), put: inner.put.bind(inner), update: inner.update.bind(inner), list: () => inner.list() };
+    const flow = new Elevations(new Engine(SPEC), store, { elevation: [glass], invariants, audit: { level: 'forensic' } });
+    let live = false;
+    await assert.rejects(flow.request(ask('e1', HOUR, { breakGlass: true }), current, { now: T0, persist: async () => { await pause(); throw new Error('disk full'); } }), /disk full/);
+    await assert.rejects(flow.request(ask('e1', HOUR, { breakGlass: true }), current, { now: T0, persist: () => void (live = true) }), /already exists/);
+    assert.equal((await flow.pendingReviews()).length, 1);
+    assert.equal(live, false);
+  });
 }
 
 if (failures > 0) process.exitCode = 1;

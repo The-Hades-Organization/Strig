@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use crate::strict::ignored_field;
 use sha2::{Digest, Sha256};
 use strig::dsl::{Policy, fs as dsl_fs};
 use strig::{Auditor, Engine, Governance, Grant, Tuple};
@@ -88,9 +89,24 @@ fn read_file(path: &Path) -> Result<Policy, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let policy = Policy::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         policy.validate().map_err(|e| e.to_string())?;
+        if let Some(field) = ignored_access_field(&text, &policy).map_err(|e| format!("{}: {e}", path.display()))? {
+            return Err(format!("{}: unknown field `{field}`", path.display()));
+        }
         return Ok(policy);
     }
     Ok(dsl_fs::read_file(path).map_err(|e| e.to_string())?.policy)
+}
+
+/// The first field of a grant or a tuple of the document that `policy`, read from it, does not have.
+fn ignored_access_field(text: &str, policy: &Policy) -> Result<Option<String>, serde_json::Error> {
+    let given: serde_json::Value = serde_json::from_str(text)?;
+    let kept = [
+        ("grants", serde_json::to_value(&policy.grants)?),
+        ("tuples", serde_json::to_value(&policy.tuples)?),
+    ];
+    Ok(kept
+        .iter()
+        .find_map(|(name, kept)| ignored_field(given.get(name)?, kept, (*name).to_owned())))
 }
 
 fn strig_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -202,6 +218,28 @@ mod tests {
             assert!(endless.is_err());
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_json_policy_with_a_field_nothing_reads_is_refused() {
+        let file = std::env::temp_dir().join(format!("strig-strict-{}.json", std::process::id()));
+        let load = |extra: &str| {
+            let text = format!(
+                r#"{{"catalog": {{"targetKinds": ["doc"], "permissions": [{{"key": "doc.read", "targets": ["doc"]}}]}},
+                "grants": [{{"id": "g", "subject": {{"kind": "any"}}, "permission": "doc.read",
+                "target": {{"kind": "doc"}}, "effect": "allow"{extra}}}]}}"#
+            );
+            std::fs::write(&file, text).unwrap();
+            read_file(&file).map(|policy| policy.grants[0].valid_until)
+        };
+        assert_eq!(load(""), Ok(None));
+        assert_eq!(load(r#", "validUntil": 5"#), Ok(Some(5)));
+        assert!(
+            load(r#", "valid_until": 5"#)
+                .unwrap_err()
+                .contains("grants[0].valid_until")
+        );
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

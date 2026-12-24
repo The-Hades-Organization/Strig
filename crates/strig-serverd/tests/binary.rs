@@ -809,3 +809,132 @@ async fn it_comes_back_after_postgres_drops_the_connection() {
     assert_eq!(wrote, 200);
     wait_ready(&server).await;
 }
+
+fn address(server: &Server) -> String {
+    server.base.trim_start_matches("http://").to_owned()
+}
+
+/// A server that takes `max` connections at a time.
+fn start_limited(tag: &str, max: usize) -> Server {
+    launch(
+        tag,
+        POLICY,
+        &format!("max_connections = {max}\n[policy]\nfile = \"{{dir}}/policy.strig\"\n[reload]\nwatch_secs = 1\n"),
+        "",
+        &[],
+    )
+}
+
+/// Sends `head` on a new connection and reads what comes back at first.
+async fn open_with(server: &Server, head: &str) -> tokio::net::TcpStream {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(address(server)).await.unwrap();
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut buffer = [0_u8; 1024];
+    let _ = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut buffer)).await;
+    stream
+}
+
+const PROBE: &str = "GET /healthz HTTP/1.1\r\nhost: x\r\n\r\n";
+
+#[tokio::test]
+async fn idle_connections_make_room_for_new_ones() {
+    let server = start_limited("make-room", 8);
+    wait_ready(&server).await;
+    let mut idle = Vec::new();
+    for _ in 0..8 {
+        idle.push(open_with(&server, PROBE).await);
+    }
+    for _ in 0..3 {
+        let probe = reqwest::Client::new()
+            .get(format!("{}/healthz", server.base))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await;
+        assert!(
+            probe.is_ok_and(|r| r.status() == 200),
+            "idle connections kept a new one out"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_write_whose_body_does_not_arrive_ends() {
+    let server = start("slow-body", "", &[]);
+    wait_ready(&server).await;
+    let head = format!(
+        "POST /admin/v1/grants HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {WRITE_KEY}\r\n\
+         content-type: application/json\r\ncontent-length: 500\r\n\r\n{{"
+    );
+    let stream = open_with(&server, &head).await;
+    assert!(closed_within(stream, Duration::from_secs(14)).await);
+}
+
+/// A TCP proxy to `target` that, once muted, accepts and answers nothing.
+async fn muting_proxy(target: String) -> (u16, tokio::sync::watch::Sender<bool>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (mute, muted) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = listener.accept().await {
+            let (target, mut muted) = (target.clone(), muted.clone());
+            tokio::spawn(async move {
+                let silent = *muted.borrow_and_update();
+                if !silent {
+                    let mut to = tokio::net::TcpStream::connect(target).await.unwrap();
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut from, &mut to) => return,
+                        _ = muted.wait_for(|m| *m) => {}
+                    }
+                }
+                // Holds the connection without a word for longer than the test.
+                tokio::time::sleep(Duration::from_secs(120)).await;
+            });
+        }
+    });
+    (port, mute)
+}
+
+async fn readiness(server: &Server) -> u16 {
+    reqwest::get(format!("{}/readyz", server.base))
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[tokio::test]
+async fn it_is_not_ready_while_postgres_is_silent_and_comes_back() {
+    let Ok(admin) = std::env::var("STRIG_PG_URL") else {
+        return;
+    };
+    let url = fresh_database(&admin, "serverd_mute").await;
+    let (before, rest) = url.split_once('@').unwrap();
+    let (target, database) = rest.split_once('/').unwrap();
+    let (port, mute) = muting_proxy(target.to_owned()).await;
+    let store = format!("{PG_STORE}timeout_ms = 1000\n");
+    let through = format!("{before}@127.0.0.1:{port}/{database}");
+    let server = start("pgmute", &store, &[("STRIG_DATABASE_URL", through)]);
+    wait_ready(&server).await;
+
+    mute.send_replace(true);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(readiness(&server).await, 503);
+    assert_eq!(
+        check(&server, Some(DECIDE_KEY), "project.view").await.0,
+        200,
+        "it still decides"
+    );
+    mute.send_replace(false);
+    // The attempt under way has 10 s to give up, and the next one waits a little.
+    let mut ready = 0;
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        ready = readiness(&server).await;
+        if ready == 200 {
+            break;
+        }
+    }
+    assert_eq!(ready, 200);
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
+}

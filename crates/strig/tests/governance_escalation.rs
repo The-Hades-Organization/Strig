@@ -287,3 +287,38 @@ fn a_deny_that_a_temporary_grant_outranks_counts_once_the_grant_ends() {
     assert_eq!(refused(judge(false)), "no_escalation");
     assert!(judge(true).is_ok());
 }
+
+#[test]
+fn lifting_a_deny_for_longer_than_the_actor_holds_what_it_blocked_is_refused() {
+    let engine = engine();
+    let temporary = allow("l", "lead", "project.edit").valid_between(100, 200);
+    let judge = |held: &Grant, blocked: Grant| {
+        let grants = [held.clone(), allow("b", "bob", "project.edit"), blocked];
+        governance()
+            .at(150)
+            .apply(&engine, &lead(), &grants, &Mutation::Remove { id: "d".into() }, None)
+    };
+    let blocked = || deny("d", "bob", "project.edit");
+    assert_eq!(refused(judge(&temporary, blocked())), "no_escalation");
+    assert!(judge(&temporary, blocked().valid_until(200)).is_ok());
+    assert!(judge(&allow("l", "lead", "project.edit"), blocked()).is_ok());
+
+    // The same for the condition the actor holds it under.
+    let conditional = allow("l", "lead", "project.edit").when(in_finance());
+    assert_eq!(refused(judge(&conditional, blocked())), "no_escalation");
+    assert!(judge(&conditional, blocked().when(in_finance())).is_ok());
+}
+
+#[test]
+fn a_deny_that_starts_later_limits_the_actor() {
+    let given = || allow("b", "bob", "project.edit");
+    let held = [
+        allow("l", "lead", "project.edit"),
+        deny("d", "lead", "project.edit").valid_from(200),
+    ];
+    assert_eq!(refused(hands_out(&lead(), &held, given())), "no_escalation");
+    assert!(hands_out(&lead(), &held, given().valid_until(200)).is_ok());
+    // One about something else does not.
+    let other = [held[0].clone(), deny("d", "lead", "project.view").valid_from(200)];
+    assert!(hands_out(&lead(), &other, given()).is_ok());
+}

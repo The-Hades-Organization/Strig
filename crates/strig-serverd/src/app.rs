@@ -15,7 +15,7 @@ use axum::{Extension, Json, Router};
 use hyper::service::Service;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
-use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::server::graceful::GracefulConnection;
 use hyper_util::service::TowerToHyperService;
 use metrics_exporter_prometheus::PrometheusHandle;
 use serde::de::DeserializeOwned;
@@ -23,13 +23,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use strig::{Grant, Mutation, RoleAssignment, Subject, Tuple};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio_rustls::TlsAcceptor;
 
 use crate::auth::{Authenticator, Guard, Principal, Scope, require};
 use crate::config::{Config, TlsSection};
 use crate::source::{REVISION_SCOPE, Source};
 use crate::store::{Data, Op, Refused, WriteError};
+use crate::strict::ignored_field;
 
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     let body = json!({ "error": { "code": code, "message": message.into() } });
@@ -94,6 +95,9 @@ struct RoleBody {
     role: RoleAssignment,
 }
 
+/// Time the body of a write has to arrive.
+const WRITE_BODY: Duration = Duration::from_secs(10);
+
 /// The body of a write, refused when it holds a field nothing reads. A misspelled `validUntil` would
 /// otherwise be dropped in silence, and an access meant to end would not.
 struct Written<T>(T);
@@ -107,8 +111,16 @@ where
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
         let (parts, body) = request.into_parts();
-        let bytes = Bytes::from_request(Request::from_parts(parts.clone(), body), state)
+        let read = Bytes::from_request(Request::from_parts(parts.clone(), body), state);
+        let bytes = tokio::time::timeout(WRITE_BODY, read)
             .await
+            .map_err(|_| {
+                error(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "body_timeout",
+                    "the body did not arrive in time",
+                )
+            })?
             .map_err(IntoResponse::into_response)?;
         let Json(value) = Json::<T>::from_request(Request::from_parts(parts, Body::from(bytes.clone())), state)
             .await
@@ -124,46 +136,6 @@ where
             )),
             None => Ok(Self(value)),
         }
-    }
-}
-
-/// The path of the first field of `given` that did not make it into `kept`, the same value read and
-/// written again. Names are compared without case or underscores, because some fields are read in
-/// two spellings; a field left out for being empty is not reported.
-fn ignored_field(given: &Value, kept: &Value, path: String) -> Option<String> {
-    fn plain(name: &str) -> String {
-        name.replace('_', "").to_lowercase()
-    }
-    match (given, kept) {
-        (Value::Object(given), Value::Object(kept)) => given.iter().find_map(|(name, value)| {
-            let here = if path.is_empty() {
-                name.clone()
-            } else {
-                format!("{path}.{name}")
-            };
-            let twin = kept
-                .get(name)
-                .or_else(|| kept.iter().find(|(k, _)| plain(k) == plain(name)).map(|(_, v)| v));
-            match twin {
-                Some(twin) => ignored_field(value, twin, here),
-                None => (!is_empty(value)).then_some(here),
-            }
-        }),
-        (Value::Array(given), Value::Array(kept)) => given
-            .iter()
-            .zip(kept)
-            .enumerate()
-            .find_map(|(i, (value, twin))| ignored_field(value, twin, format!("{path}[{i}]"))),
-        _ => None,
-    }
-}
-
-fn is_empty(value: &Value) -> bool {
-    match value {
-        Value::Null => true,
-        Value::Array(items) => items.is_empty(),
-        Value::Object(fields) => fields.is_empty(),
-        _ => false,
     }
 }
 
@@ -389,8 +361,27 @@ const NEXT_REQUEST: Duration = Duration::from_secs(75);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Serves `router` on `listener`, at most `max_connections` at a time, until `shutdown` completes, then waits up to `grace` for requests
-/// in flight.
+/// Drives `connection`; once `ending` completes it takes no further request and ends after the current
+/// one.
+async fn run_until<C: GracefulConnection>(connection: C, ending: impl Future<Output = ()>) -> Result<(), C::Error> {
+    tokio::pin!(connection, ending);
+    tokio::select! {
+        result = connection.as_mut() => return result,
+        () = &mut ending => connection.as_mut().graceful_shutdown(),
+    }
+    connection.await
+}
+
+/// Most connections `max_connections` can allow.
+const MAX_SLOTS: u32 = 1 << 20;
+/// How often the open connections are told again to make room, while a new one waits for a slot.
+const MAKE_ROOM: Duration = Duration::from_millis(250);
+
+/// Serves `router` on `listener`, at most `max_connections` at a time, until `shutdown` completes, then
+/// waits up to `grace` for requests in flight.
+///
+/// With every slot taken, the open connections end after the request they are on, and the ones that are
+/// idle end at once, so holding connections open is not enough to keep others out.
 pub async fn serve(
     listener: TcpListener,
     router: Router,
@@ -399,14 +390,22 @@ pub async fn serve(
     shutdown: impl Future<Output = ()>,
     grace: Duration,
 ) {
-    let graceful = GracefulShutdown::new();
     tokio::pin!(shutdown);
-    let slots = Arc::new(Semaphore::new(max_connections.min(Semaphore::MAX_PERMITS)));
-    loop {
-        // With every slot taken the next connections wait in the backlog of the socket.
-        let slot = tokio::select! {
-            slot = Arc::clone(&slots).acquire_owned() => slot,
-            () = &mut shutdown => break,
+    let max = u32::try_from(max_connections).unwrap_or(u32::MAX).min(MAX_SLOTS);
+    let slots = Arc::new(Semaphore::new(max as usize));
+    let (closing, close) = tokio::sync::watch::channel(false);
+    let make_room = Arc::new(Notify::new());
+    'accepting: loop {
+        // Until a slot is free the next connections wait in the backlog of the socket.
+        let slot = loop {
+            if slots.available_permits() == 0 {
+                make_room.notify_waiters();
+            }
+            tokio::select! {
+                slot = Arc::clone(&slots).acquire_owned() => break slot,
+                () = tokio::time::sleep(MAKE_ROOM) => {}
+                () = &mut shutdown => break 'accepting,
+            }
         };
         let (stream, peer): (_, SocketAddr) = tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -417,7 +416,7 @@ pub async fn serve(
                     continue;
                 }
             },
-            () = &mut shutdown => break,
+            () = &mut shutdown => break 'accepting,
         };
         let inner = TowerToHyperService::new(router.clone());
         let (first_request, mut started) = tokio::sync::watch::channel(false);
@@ -425,8 +424,8 @@ pub async fn serve(
             first_request.send_replace(true);
             inner.call(request)
         });
-        let watcher = graceful.watcher();
         let tls = tls.clone();
+        let (mut close, make_room) = (close.clone(), Arc::clone(&make_room));
         tokio::spawn(async move {
             let _slot = slot;
             let mut builder = Builder::new(TokioExecutor::new());
@@ -439,18 +438,21 @@ pub async fn serve(
                 .timer(TokioTimer::new())
                 .keep_alive_interval(PING_EVERY)
                 .keep_alive_timeout(PING_TIMEOUT);
+            let ending = async {
+                tokio::select! {
+                    _ = close.wait_for(|closing| *closing) => {}
+                    () = make_room.notified() => {}
+                }
+            };
             let connection = async {
                 match tls {
                     Some(acceptor) => {
-                        let stream = acceptor.accept(stream).await?;
-                        watcher
-                            .watch(builder.serve_connection_with_upgrades(TokioIo::new(stream), service))
-                            .await
+                        let stream = TokioIo::new(acceptor.accept(stream).await?);
+                        run_until(builder.serve_connection_with_upgrades(stream, service), ending).await
                     }
                     None => {
-                        watcher
-                            .watch(builder.serve_connection_with_upgrades(TokioIo::new(stream), service))
-                            .await
+                        let stream = TokioIo::new(stream);
+                        run_until(builder.serve_connection_with_upgrades(stream, service), ending).await
                     }
                 }
             };
@@ -475,7 +477,8 @@ pub async fn serve(
         });
     }
     drop(listener);
-    if tokio::time::timeout(grace, graceful.shutdown()).await.is_err() {
+    closing.send_replace(true);
+    if tokio::time::timeout(grace, slots.acquire_many(max)).await.is_err() {
         tracing::warn!("grace period over, closing connections still open");
     }
 }
