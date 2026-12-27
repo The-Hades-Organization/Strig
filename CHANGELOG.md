@@ -7,7 +7,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - Docs: the guide says that the `strig-inspect` window uses `zbus` 5, which has a known denial of service on the same D-Bus (RUSTSEC-2026-0724), and that a build with `--no-default-features` does not include it ([#176](https://github.com/The-Hades-Organization/Strig/issues/176)).
-- Dependencies: `getrandom` 0.4.4, and `jackson-databind` 2.23.1 in the JVM binding. Development only: Angular 20.3.36 in the npm binding, `maven-surefire-plugin` 3.7.0 and `actions/setup-node` 7.2.0.
+- `strig-mcp` 0.1.2 depends on `@the-hades-organization/strig` 1.2.0.
+- Dependencies: `getrandom` 0.4.4, and `jackson-databind` 2.23.1 in the JVM binding, which fixes [CVE-2026-142546](https://github.com/FasterXML/jackson-databind/security/advisories/GHSA-wvjw-39xc-4jxc) (denial of service with nested polymorphic types; the binding does not turn polymorphic typing on). Development only: Angular 20.3.36 in the npm binding, `maven-surefire-plugin` 3.7.0 and `actions/setup-node` 7.2.0.
 
 ### Fixed
 
