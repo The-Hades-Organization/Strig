@@ -13,19 +13,19 @@
 
 [English](README.md) · **Português (Brasil)**
 
-O Strig se chamava Themis.
+O Strig se chamou Themis até a 0.5.0.
 
 Strig é uma biblioteca de autorização e motor de políticas para Rust, Node, Bun, navegador, Python, Go e JVM, com um só motor de decisão para RBAC, ABAC e ReBAC. Você declara um catálogo de permissões, entrega seus grants ao motor e pergunta se um sujeito pode fazer algo num recurso. RBAC, ABAC e ReBAC são avaliados sobre os mesmos grants. As mudanças nos grants passam por regras de governança, ficam na auditoria e podem chegar em tempo real às outras instâncias e ao navegador.
 
 O núcleo não faz IO, não precisa de runtime assíncrono e compila para WebAssembly. Tempo real, transportes e os bindings JavaScript ficam em crates separados e opcionais.
 
-[Documentação](https://strig.vercel.app/docs) · [Playground](https://strig-playground.vercel.app) · [API no docs.rs](https://docs.rs/strig) · [Changelog](CHANGELOG.md) · [Para agentes de IA](https://strig.vercel.app/docs/for-ai-agents) · [AGENTS.md](AGENTS.md)
+[Documentação](https://strig.vercel.app/docs) · [Playground](https://strig-playground.vercel.app) · [API no docs.rs](https://docs.rs/strig) · [Changelog](CHANGELOG.md) · [Para agentes de IA](https://strig.vercel.app/docs/for-ai-agents) · [AGENTS.md](AGENTS.md) · [Segurança](SECURITY.md)
 
 > [!NOTE]
-> O Strig está na 1.0: a API pública está congelada, então daqui em diante só uma versão maior a quebra, e o CI confere a API Rust (`cargo semver-checks`), os snapshots de `.d.ts` e `.pyi`, o JSON da política, o formato de auditoria e o protocolo contra fixtures congeladas. Antes da 1.0, a API podia mudar entre versões menores. Até a 0.5.0 o projeto saiu com o nome Themis. A [política de versão e depreciação](docs/versioning.md) diz o que é API pública e o que a quebra, o [migration.md](docs/migration.md) mostra o que mudar ao atualizar e os [benchmarks](docs/benchmarks.md) trazem os números (os três guias estão em inglês).
+> A API pública está congelada desde a 1.0: só uma versão maior a quebra, e o CI confere a API Rust (`cargo semver-checks`), os snapshots de `.d.ts` e `.pyi`, o JSON da política, o formato de auditoria e o protocolo contra fixtures congeladas. A [política de versão e depreciação](docs/versioning.md) diz o que é API pública e o que a quebra, o [migration.md](docs/migration.md) mostra o que mudar ao atualizar e os [benchmarks](docs/benchmarks.md) trazem os números (os três guias estão em inglês).
 
 > [!IMPORTANT]
-> **O que a 1.0 garante.** O núcleo estável é o motor Rust (`strig` e os crates de integração), o JSON da spec, a linguagem de políticas, o formato de auditoria e o pacote npm. O pacote Python, o módulo Go, o pacote Java e Kotlin, a ABI Wasm e as aplicações `strig-cli`, `strig-lsp` e `strig-inspect` são **experimentais**: podem mudar numa versão menor até o [versioning.md](docs/versioning.md#what-10-guarantees-and-what-is-experimental) (em inglês) dizer o contrário.
+> **O que a 1.0 garante.** O núcleo estável é o motor Rust (`strig` e os crates de integração), o JSON da spec, a linguagem de políticas, o formato de auditoria e o pacote npm. O pacote Python, o módulo Go, o pacote Java e Kotlin, a ABI Wasm, as aplicações `strig-cli`, `strig-lsp` e `strig-inspect`, e o binário `strig-server` com a imagem de contêiner e o chart Helm são **experimentais**: podem mudar numa versão menor até o [versioning.md](docs/versioning.md#what-10-guarantees-and-what-is-experimental) (em inglês) dizer o contrário.
 
 ## Por que o Strig
 
@@ -46,8 +46,17 @@ Quando ele não consegue decidir (falta um atributo, o armazenamento não respon
 cargo add strig                             # Rust
 cargo add strig --features dsl              # Rust, com a linguagem de políticas
 npm install @the-hades-organization/strig   # Node, Bun e navegador
-pip install strig-auth                     # Python (import strig)
+pip install strig-auth                      # Python (import strig), experimental
+go get github.com/The-Hades-Organization/Strig/bindings/go@latest   # Go 1.25+, experimental
 ```
+
+No PyPI o pacote é `strig-auth`; o que se chama `strig` é de outra pessoa. O pacote Java e Kotlin ainda não está no Maven Central: [compile a partir deste repositório](docs/guide/bindings.pt-BR.md#java-e-kotlin).
+
+| Ferramenta | Como obter | Para quê |
+|---|---|---|
+| `strig` (CLI) | `cargo install strig-cli --locked` | [Testar](docs/guide/policy-language.pt-BR.md#testando-uma-política), [comparar e checar](docs/guide/policy-language.pt-BR.md#diff-e-lint-de-uma-política) uma política, ler uma trilha de auditoria, importar do Casbin e do OpenFGA |
+| [`strig-server`](docs/server.md) (em inglês) | `ghcr.io/the-hades-organization/strig-server` (tags como `1.2.0` e `latest`) | Decisões por HTTP, AuthZEN e Envoy, com uma API de escrita |
+| [`strig-mcp`](packages/strig-mcp/README.md) (em inglês) | `npx -y @the-hades-organization/strig-mcp --policy <caminho>` | Um assistente de IA que faz perguntas sobre uma política |
 
 Features do crate `strig`:
 
@@ -148,6 +157,13 @@ O [AGENTS.md](AGENTS.md#minimal-example) (em inglês) traz o exemplo acima tamb�
 | Vir do Casbin ou do OpenFGA | O [`strig import`](docs/guide/policy-language.pt-BR.md#migrando-do-casbin--openfga) lê os modelos deles e diz o que não tem tradução fiel |
 | Relações compartilhadas por muitos serviços num armazenamento distribuído e gerenciado | Um serviço no estilo do Zanzibar, como o OpenFGA. O Strig guarda as tuplas em memória, no Postgres ou no Redis e as avalia dentro do processo |
 | Login, sessões ou usuários | Um provedor de identidade. O Strig recebe o sujeito já autenticado |
+
+Antes de começar, saiba que:
+
+- O motor não tem relógio. Passe o instante da decisão, ou um `allow` com janela de validade não se aplica (um `deny` com janela continua valendo).
+- O router do crate `strig-server` não autentica quem o chama. O binário `strig-server` autentica, com chaves ou tokens, e não limita a taxa de pedidos.
+- Condições, overrides e invariantes seus podem ser escritos em Rust, JavaScript e Python, ainda não em Go nem em Java.
+- No navegador, o `PermissionClient` decide o que a interface mostra. O servidor ainda precisa decidir em cada operação.
 
 ## Guias
 

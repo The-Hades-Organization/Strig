@@ -13,19 +13,19 @@
 
 **English** · [Português (Brasil)](README.pt-BR.md)
 
-Strig was previously named Themis.
+Strig was named Themis up to 0.5.0.
 
 Strig is an authorization library and policy engine for Rust, Node, Bun, the browser, Python, Go and the JVM, with one decision engine for RBAC, ABAC and ReBAC. You declare a permission catalog, hand the engine your grants, and ask whether a subject may do something to a resource. RBAC, ABAC and ReBAC are evaluated over the same grants. Changes to grants go through governance rules, are audited, and can be pushed in real time to other instances and to the browser.
 
 The core does no IO, needs no async runtime and compiles to WebAssembly. Real time, transports and the JavaScript bindings are separate, optional crates.
 
-[Documentation](https://strig.vercel.app/docs) · [Playground](https://strig-playground.vercel.app) · [API on docs.rs](https://docs.rs/strig) · [Changelog](CHANGELOG.md) · [For AI agents](https://strig.vercel.app/docs/for-ai-agents) · [AGENTS.md](AGENTS.md)
+[Documentation](https://strig.vercel.app/docs) · [Playground](https://strig-playground.vercel.app) · [API on docs.rs](https://docs.rs/strig) · [Changelog](CHANGELOG.md) · [For AI agents](https://strig.vercel.app/docs/for-ai-agents) · [AGENTS.md](AGENTS.md) · [Security](SECURITY.md)
 
 > [!NOTE]
-> Strig is at 1.0: the public API is frozen, so from here only a major version breaks it, and CI checks the Rust API (`cargo semver-checks`), the `.d.ts` and `.pyi` snapshots, the policy JSON, the audit format and the wire protocol against frozen fixtures. Versions before 1.0 could change the API between minor versions. Versions up to 0.5.0 were published as Themis. The [versioning and deprecation policy](docs/versioning.md) says what counts as public API and what breaks it, [migration.md](docs/migration.md) shows what to change when you upgrade, and [benchmarks](docs/benchmarks.md) has the numbers.
+> The public API is frozen since 1.0: only a major version breaks it, and CI checks the Rust API (`cargo semver-checks`), the `.d.ts` and `.pyi` snapshots, the policy JSON, the audit format and the wire protocol against frozen fixtures. The [versioning and deprecation policy](docs/versioning.md) says what counts as public API and what breaks it, [migration.md](docs/migration.md) shows what to change when you upgrade, and [benchmarks](docs/benchmarks.md) has the numbers.
 
 > [!IMPORTANT]
-> **What 1.0 guarantees.** The stable core is the Rust engine (`strig` and its integration crates), the JSON spec, the policy language, the audit format and the npm package. The Python package, the Go module, the Java and Kotlin package, the Wasm ABI and the `strig-cli`, `strig-lsp` and `strig-inspect` applications are **experimental**: they can change in a minor version until [versioning.md](docs/versioning.md#what-10-guarantees-and-what-is-experimental) says otherwise.
+> **What 1.0 guarantees.** The stable core is the Rust engine (`strig` and its integration crates), the JSON spec, the policy language, the audit format and the npm package. The Python package, the Go module, the Java and Kotlin package, the Wasm ABI, the `strig-cli`, `strig-lsp` and `strig-inspect` applications, and the `strig-server` binary with its container image and Helm chart are **experimental**: they can change in a minor version until [versioning.md](docs/versioning.md#what-10-guarantees-and-what-is-experimental) says otherwise.
 
 ## Why Strig
 
@@ -46,8 +46,17 @@ When it cannot decide (a missing attribute, a store that does not answer, no gra
 cargo add strig                             # Rust
 cargo add strig --features dsl              # Rust, with the policy language
 npm install @the-hades-organization/strig   # Node, Bun and the browser
-pip install strig-auth                     # Python (import strig)
+pip install strig-auth                      # Python (import strig), experimental
+go get github.com/The-Hades-Organization/Strig/bindings/go@latest   # Go 1.25+, experimental
 ```
+
+On PyPI the package is `strig-auth`; the one named `strig` belongs to someone else. The Java and Kotlin package is not on Maven Central yet: [build it from this repository](docs/guide/bindings.md#java-and-kotlin).
+
+| Tool | Get it | For |
+|---|---|---|
+| `strig` (CLI) | `cargo install strig-cli --locked` | [Test](docs/guide/policy-language.md#testing-a-policy), [diff and lint](docs/guide/policy-language.md#diff-and-lint-of-a-policy) a policy, read an audit trail, import from Casbin and OpenFGA |
+| [`strig-server`](docs/server.md) | `ghcr.io/the-hades-organization/strig-server` (tags such as `1.2.0` and `latest`) | Decisions over HTTP, AuthZEN and Envoy, with a write API |
+| [`strig-mcp`](packages/strig-mcp/README.md) | `npx -y @the-hades-organization/strig-mcp --policy <path>` | An AI assistant that asks questions about a policy |
 
 Features of the `strig` crate:
 
@@ -148,6 +157,13 @@ The same engine can be configured from JSON, TOML or YAML through `EngineSpec`, 
 | To come from Casbin or OpenFGA | [`strig import`](docs/guide/policy-language.md#migrating-from-casbin--openfga) reads their models and says what has no faithful translation |
 | Relations shared by many services in a managed, distributed store | A Zanzibar-style service such as OpenFGA. Strig keeps tuples in memory, Postgres or Redis and evaluates them in the process |
 | Login, sessions or users | An identity provider. Strig takes the subject you give it as already established |
+
+Before you start, know that:
+
+- The engine has no clock. Pass the instant of the decision, or an `allow` with a validity window does not apply (a `deny` with one still does).
+- The router of the `strig-server` crate does not authenticate its callers. The `strig-server` binary does, with keys or tokens, and has no rate limit.
+- Conditions, overrides and invariants of your own can be written in Rust, JavaScript and Python, not in Go or Java yet.
+- In the browser, `PermissionClient` decides what the interface shows. The server still has to decide on every operation.
 
 ## Guides
 
