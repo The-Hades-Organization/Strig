@@ -184,7 +184,7 @@ was never fetched, or not for longer than the tolerance above, all answer `401` 
 
 | Store | Holds | Notes |
 |---|---|---|
-| `memory` | grants, tuples and roles in the process | writes live until the process ends, and a policy reload replaces grants and tuples with those of the files; one instance only |
+| `memory` | grants, tuples and roles in the process | writes live until the process ends, and a policy reload keeps them (see [Policy reload](#policy-reload)); one instance only |
 | `postgres` | grants, tuples, roles | the tables of `strig-postgres`; several instances share them |
 | `redis` | grants, tuples, roles | `RedisStore` of `strig-redis`; the key schema is in its documentation |
 
@@ -266,7 +266,20 @@ Decisions in flight finish on the policy they started with.
 
 Grants and tuples written in the policy files are the initial data of the store. With `postgres` and `redis` they are
 written only when the store is empty, so a later edit to them in the files does not take effect: change them through the
-store or the write API. With `memory` each reload replaces the stored grants and tuples with them.
+store or the write API.
+
+With `memory` each reload takes the grants and tuples of the files again and keeps what the write API did:
+
+- A grant or a tuple written through the API stays. Once the files carry the very same entry, the files own it, and
+  taking it out of them removes it.
+- An entry of the files that was removed or replaced through the API stays that way while the files carry it unchanged.
+  Once the files drop a removed entry, the removal is forgotten: if the entry returns to the files later, it applies.
+- If the files bring another version of an entry the API wrote or removed (the same grant `id`, or the same object,
+  relation and subject), the whole reload is refused as an invalid policy is, and the log names the entry: neither side
+  is dropped in silence, since one can be a `deny` and the other the removal of an `allow`. Leave the entry out of the
+  files, or make the API agree with them: remove what it wrote, or write what it removed.
+
+The log has a warning for each write the files take over and each removal that is forgotten.
 
 | Source | Config | How it notices |
 |---|---|---|
@@ -296,7 +309,7 @@ store or the write API. With `memory` each reload replaces the stored grants and
 | `strig_http_requests_total` | counter | `method`, `route`, `status` |
 | `strig_http_request_seconds` | histogram | |
 | `strig_policy_reload_total` | counter | `outcome` (`ok`, `error`) |
-| `strig_policy_last_reload_ok` | gauge | `1` when the last reload succeeded |
+| `strig_policy_last_reload_ok` | gauge | `1` when the files, as last read, are the policy in force; `0` when they could not be read or used |
 | `strig_store_refresh_total` | counter | `outcome` |
 | `strig_store_revision` | gauge | |
 | `strig_write_total` | counter | `outcome` (`applied`, `unchanged`, `refused`, `error`) |

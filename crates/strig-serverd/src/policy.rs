@@ -16,8 +16,8 @@ use strig::{Auditor, Engine, Governance, Grant, Tuple};
 pub struct LoadedPolicy {
     pub engine: Arc<Engine>,
     pub governance: Arc<Governance>,
-    /// Grants and tuples written in the policy files: the contents of the memory store, and the
-    /// seed of an empty database.
+    /// Grants and tuples written in the policy files: what the memory store starts from, and the seed
+    /// of an empty database.
     pub grants: Vec<Grant>,
     pub tuples: Vec<Tuple>,
     /// The SHA-256 of the sources, hex. The same sources give the same value; it says whether a

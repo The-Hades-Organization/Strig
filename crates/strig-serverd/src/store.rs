@@ -70,22 +70,162 @@ pub trait Backend: Send + Sync {
     async fn roles_of(&self, kind: &str, id: &str) -> Result<Vec<RoleAssignment>, String>;
     /// Fills an empty store with the data of the policy files. A store that has data is left alone.
     async fn seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String>;
-    /// Replaces the data with that of a newly loaded policy; only the memory store does.
-    fn replace_seed(&self, _grants: &[Grant], _tuples: &[Tuple]) {}
+    /// Takes the data of a newly loaded policy; only the memory store does. What was written through
+    /// the API stays.
+    ///
+    /// # Errors
+    ///
+    /// The files and a write disagree on the same entry. Nothing changed.
+    fn replace_seed(&self, _grants: &[Grant], _tuples: &[Tuple]) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 // ---- memory -------------------------------------------------------------------------------------
 
+/// An entry of the memory store, and what makes two of them the same one.
+trait Entry: Clone + PartialEq {
+    fn same_key(&self, other: &Self) -> bool;
+    /// How the entry is named in a message.
+    fn label(&self) -> String;
+}
+
+impl Entry for Grant {
+    fn same_key(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+
+    fn label(&self) -> String {
+        format!("grant `{}`", self.id)
+    }
+}
+
+/// A tuple is the fact `object#relation@subject`: its condition and expiry are not part of what it is,
+/// as in the Postgres and Redis stores.
+impl Entry for Tuple {
+    fn same_key(&self, other: &Self) -> bool {
+        self.object == other.object && self.relation == other.relation && self.subject == other.subject
+    }
+
+    fn label(&self) -> String {
+        format!("tuple `{self}`")
+    }
+}
+
+/// The entries of the policy files with the writes of the API laid over them, kept apart so that a
+/// reload replaces only the first.
+struct Layers<T> {
+    files: Vec<T>,
+    /// Entries of the files the API removed or wrote again. Each holds for as long as the files carry
+    /// that very entry.
+    hidden: Vec<T>,
+    written: Vec<T>,
+}
+
+impl<T> Default for Layers<T> {
+    fn default() -> Self {
+        Self {
+            files: Vec::new(),
+            hidden: Vec::new(),
+            written: Vec::new(),
+        }
+    }
+}
+
+impl<T: Entry> Layers<T> {
+    fn current(&self) -> impl Iterator<Item = &T> {
+        self.files
+            .iter()
+            .filter(|entry| !self.hidden.contains(entry))
+            .chain(&self.written)
+    }
+
+    fn to_vec(&self) -> Vec<T> {
+        self.current().cloned().collect()
+    }
+
+    /// Takes out the entry `matches` picks, and returns it.
+    fn remove(&mut self, matches: impl Fn(&T) -> bool) -> Option<T> {
+        let found = self.current().find(|entry| matches(entry)).cloned()?;
+        self.written.retain(|entry| !matches(entry));
+        for entry in self.files.iter().filter(|entry| matches(entry)) {
+            if !self.hidden.contains(entry) {
+                self.hidden.push(entry.clone());
+            }
+        }
+        Some(found)
+    }
+
+    fn put(&mut self, entry: T) {
+        self.remove(|other| other.same_key(&entry));
+        self.written.push(entry);
+    }
+
+    /// The layers over the entries of newly loaded files, and what the log has to say about the writes
+    /// the files take over.
+    ///
+    /// # Errors
+    ///
+    /// The files bring a new version of an entry the API wrote or removed. Neither side may lose in
+    /// silence: one can be a `deny`, the other the removal of an `allow`.
+    fn over(&self, files: &[T]) -> Result<(Self, Vec<String>), String> {
+        let mut next = Self::default();
+        for entry in files {
+            // Written twice in the files, the last one holds.
+            next.files.retain(|other| !other.same_key(entry));
+            next.files.push(entry.clone());
+        }
+        let mut notes = Vec::new();
+        for entry in &self.hidden {
+            let written = self.written.iter().any(|other| other.same_key(entry));
+            match next.files.iter().find(|other| other.same_key(entry)) {
+                Some(same) if same == entry => next.hidden.push(entry.clone()),
+                // What the API wrote in its place is compared with the files below.
+                _ if written => {}
+                Some(_) => {
+                    return Err(format!(
+                        "the {} was removed through the API and the files bring another version of it: \
+                         write it through the API or leave it out of the files",
+                        entry.label()
+                    ));
+                }
+                None => notes.push(format!(
+                    "the {} left the files, so its removal through the API is forgotten: if it returns to \
+                     the files, it applies",
+                    entry.label()
+                )),
+            }
+        }
+        for entry in &self.written {
+            match next.files.iter().find(|other| other.same_key(entry)) {
+                Some(same) if same == entry && !next.hidden.contains(same) => notes.push(format!(
+                    "the {} written through the API is in the files, which own it from now on",
+                    entry.label()
+                )),
+                Some(other) if !next.hidden.contains(other) => {
+                    return Err(format!(
+                        "the {} in the files differs from the one written through the API: \
+                         remove it through the API or leave it out of the files",
+                        entry.label()
+                    ));
+                }
+                _ => next.written.push(entry.clone()),
+            }
+        }
+        Ok((next, notes))
+    }
+}
+
 #[derive(Default)]
 struct MemoryState {
     revision: u64,
-    grants: Vec<Grant>,
-    tuples: Vec<Tuple>,
+    grants: Layers<Grant>,
+    tuples: Layers<Tuple>,
     roles: Vec<(Subject, RoleAssignment)>,
 }
 
-/// The data of the policy files, in memory. Writes live until the process ends, and a policy reload
-/// starts from the files again.
+/// The data of the policy files and the writes of the API, in memory. Writes live until the process
+/// ends; a policy reload replaces the data of the files and keeps them.
 #[derive(Default)]
 pub struct MemoryBackend {
     state: Mutex<MemoryState>,
@@ -107,8 +247,8 @@ impl Backend for MemoryBackend {
         let state = self.lock();
         Ok(Data {
             revision: state.revision,
-            grants: state.grants.clone(),
-            tuples: state.tuples.clone(),
+            grants: state.grants.to_vec(),
+            tuples: state.tuples.to_vec(),
         })
     }
 
@@ -121,21 +261,17 @@ impl Backend for MemoryBackend {
         if matches!(op, Op::Mutation(_)) {
             judge(&Data {
                 revision: state.revision,
-                grants: state.grants.clone(),
-                tuples: state.tuples.clone(),
+                grants: state.grants.to_vec(),
+                tuples: state.tuples.to_vec(),
             })
             .map_err(WriteError::Refused)?;
         }
         let change = match op {
             Op::Mutation(Mutation::Add(grant)) => {
-                state.grants.retain(|g| g.id != grant.id);
-                state.grants.push(grant.clone());
+                state.grants.put(grant.clone());
                 Some(grant_change(grant))
             }
-            Op::Mutation(Mutation::Remove { id }) => {
-                let index = state.grants.iter().position(|g| &g.id == id);
-                index.map(|i| grant_change(&state.grants.remove(i)))
-            }
+            Op::Mutation(Mutation::Remove { id }) => state.grants.remove(|g| &g.id == id).as_ref().map(grant_change),
             Op::Mutation(Mutation::AssignRole { subject, role }) => {
                 state.roles.retain(|(s, r)| !(same(s, subject) && same_slot(r, role)));
                 state.roles.push((subject.clone(), role.clone()));
@@ -147,15 +283,10 @@ impl Backend for MemoryBackend {
                 (state.roles.len() < before).then(|| role_change(subject, role))
             }
             Op::PutTuple(tuple) => {
-                state.tuples.retain(|t| !same_fact(t, tuple));
-                state.tuples.push(tuple.clone());
+                state.tuples.put(tuple.clone());
                 Some(tuple_change(tuple))
             }
-            Op::DeleteTuple(tuple) => {
-                let before = state.tuples.len();
-                state.tuples.retain(|t| !same_fact(t, tuple));
-                (state.tuples.len() < before).then(|| tuple_change(tuple))
-            }
+            Op::DeleteTuple(tuple) => state.tuples.remove(|t| t.same_key(tuple)).as_ref().map(tuple_change),
         };
         if change.is_some() {
             state.revision += 1;
@@ -174,30 +305,25 @@ impl Backend for MemoryBackend {
     }
 
     async fn seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String> {
-        self.replace_seed(grants, tuples);
-        Ok(())
+        self.replace_seed(grants, tuples)
     }
 
-    fn replace_seed(&self, grants: &[Grant], tuples: &[Tuple]) {
+    fn replace_seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String> {
         let mut state = self.lock();
-        state.grants = grants.to_vec();
-        state.tuples.clear();
-        for tuple in tuples {
-            state.tuples.retain(|t| !same_fact(t, tuple));
-            state.tuples.push(tuple.clone());
-        }
+        let (grants, grant_notes) = state.grants.over(grants)?;
+        let (tuples, tuple_notes) = state.tuples.over(tuples)?;
+        state.grants = grants;
+        state.tuples = tuples;
         state.revision += 1;
+        for note in grant_notes.iter().chain(&tuple_notes) {
+            tracing::warn!("{note}");
+        }
+        Ok(())
     }
 }
 
 fn same(a: &Subject, b: &Subject) -> bool {
     a.kind == b.kind && a.id == b.id
-}
-
-/// A tuple is the fact `object#relation@subject`: its condition and expiry are not part of what it is,
-/// as in the Postgres and Redis stores.
-fn same_fact(a: &Tuple, b: &Tuple) -> bool {
-    a.object == b.object && a.relation == b.relation && a.subject == b.subject
 }
 
 fn same_slot(a: &RoleAssignment, b: &RoleAssignment) -> bool {
@@ -657,7 +783,7 @@ pub async fn open(config: &crate::config::Config) -> Result<Arc<dyn Backend>, St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use strig::ObjectRef;
+    use strig::{Effect, ObjectRef, SubjectMatcher, TargetSelector};
 
     #[tokio::test]
     async fn writing_a_tuple_again_replaces_its_terms_and_deleting_it_ignores_them() {
@@ -666,7 +792,7 @@ mod tests {
         let plain = || Tuple::new(doc.clone(), "viewer", ObjectRef::new("user", "ana"));
         let write = async |op| {
             store.commit(&op, &|_| Ok(())).await.unwrap().expect("a change");
-            store.lock().tuples.clone()
+            store.lock().tuples.to_vec()
         };
 
         assert_eq!(write(Op::PutTuple(plain())).await, [plain()]);
@@ -675,5 +801,98 @@ mod tests {
             [plain().expires_at(100)]
         );
         assert!(write(Op::DeleteTuple(plain())).await.is_empty());
+    }
+
+    fn grant(id: &str, who: &str, effect: Effect) -> Grant {
+        let target = TargetSelector::kind("doc");
+        match effect {
+            Effect::Allow => Grant::allow(id, SubjectMatcher::user(who), "doc.view", target),
+            Effect::Deny => Grant::deny(id, SubjectMatcher::user(who), "doc.view", target),
+        }
+    }
+
+    async fn write(store: &MemoryBackend, op: Op) {
+        store.commit(&op, &|_| Ok(())).await.unwrap().expect("a change");
+    }
+
+    fn sorted(store: &MemoryBackend) -> Vec<Grant> {
+        let mut grants = store.lock().grants.to_vec();
+        grants.sort_by(|a, b| a.id.cmp(&b.id));
+        grants
+    }
+
+    #[tokio::test]
+    async fn a_reload_replaces_the_files_and_keeps_the_writes() {
+        let store = MemoryBackend::default();
+        let from_files = [grant("f1", "ana", Effect::Allow), grant("f2", "bia", Effect::Allow)];
+        store.replace_seed(&from_files, &[]).unwrap();
+        let ban = grant("ban", "ana", Effect::Deny);
+        let banned = Tuple::new(ObjectRef::new("doc", "d1"), "banned", ObjectRef::new("user", "ana"));
+        write(&store, Op::Mutation(Mutation::Add(ban.clone()))).await;
+        write(&store, Op::PutTuple(banned.clone())).await;
+        write(&store, Op::Mutation(Mutation::Remove { id: "f2".into() })).await;
+
+        // `f1` left the files, `f3` came in, and `f2`, removed through the API, is still in them
+        let next = [from_files[1].clone(), grant("f3", "caio", Effect::Allow)];
+        store.replace_seed(&next, &[]).unwrap();
+        assert_eq!(sorted(&store), [ban.clone(), next[1].clone()]);
+        assert_eq!(store.lock().tuples.to_vec(), [banned]);
+
+        // an edit of `f2` in the files does not undo the removal, until the API writes the grant again
+        let mut edited = [grant("f2", "bia", Effect::Allow)];
+        edited[0].valid_until = Some(100);
+        let error = store.replace_seed(&edited, &[]).unwrap_err();
+        assert!(error.contains("grant `f2` was removed"), "{error}");
+        assert_eq!(sorted(&store), [ban.clone(), next[1].clone()]);
+        write(&store, Op::Mutation(Mutation::Add(edited[0].clone()))).await;
+        store.replace_seed(&edited, &[]).unwrap();
+        assert_eq!(sorted(&store), [ban, edited[0].clone()]);
+    }
+
+    #[tokio::test]
+    async fn a_removal_is_forgotten_once_the_files_drop_the_entry() {
+        let store = MemoryBackend::default();
+        let files = [grant("f1", "ana", Effect::Deny)];
+        store.replace_seed(&files, &[]).unwrap();
+        write(&store, Op::Mutation(Mutation::Remove { id: "f1".into() })).await;
+        store.replace_seed(&files, &[]).unwrap();
+        assert!(sorted(&store).is_empty());
+        store.replace_seed(&[], &[]).unwrap();
+        store.replace_seed(&files, &[]).unwrap();
+        assert_eq!(sorted(&store), files);
+    }
+
+    #[tokio::test]
+    async fn a_reload_that_disagrees_with_a_write_changes_nothing() {
+        let store = MemoryBackend::default();
+        let ban = grant("g", "ana", Effect::Deny);
+        write(&store, Op::Mutation(Mutation::Add(ban.clone()))).await;
+        let error = store
+            .replace_seed(
+                &[grant("g", "ana", Effect::Allow), grant("new", "bia", Effect::Allow)],
+                &[],
+            )
+            .unwrap_err();
+        assert!(error.contains("grant `g`"), "{error}");
+        assert_eq!(sorted(&store), std::slice::from_ref(&ban));
+
+        // the same grant in the files is no conflict, and from there on the files own it
+        store.replace_seed(std::slice::from_ref(&ban), &[]).unwrap();
+        assert_eq!(sorted(&store), [ban]);
+        store.replace_seed(&[], &[]).unwrap();
+        assert!(sorted(&store).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_terms_the_api_gave_a_tuple_of_the_files_survive_a_reload() {
+        let store = MemoryBackend::default();
+        let plain = Tuple::new(ObjectRef::new("doc", "d1"), "viewer", ObjectRef::new("user", "ana"));
+        store.replace_seed(&[], std::slice::from_ref(&plain)).unwrap();
+        write(&store, Op::PutTuple(plain.clone().expires_at(100))).await;
+        store
+            .replace_seed(&[grant("new", "bia", Effect::Allow)], std::slice::from_ref(&plain))
+            .unwrap();
+        assert_eq!(store.lock().tuples.to_vec(), [plain.clone().expires_at(100)]);
+        assert!(store.replace_seed(&[], &[plain.expires_at(50)]).is_err());
     }
 }

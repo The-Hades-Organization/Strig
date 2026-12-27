@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- `strig-server`: with the memory store, a policy reload keeps the grants and tuples written or removed through the write API, a `deny` included, instead of going back to those of the files. A reload whose files bring another version of an entry the API wrote or removed is refused like an invalid policy, with the entry named in the log ([#156](https://github.com/The-Hades-Organization/Strig/issues/156)).
+- `strig-server`: `strig_policy_last_reload_ok` goes back to `1` when the files return to the policy in force after a broken edit ([#157](https://github.com/The-Hades-Organization/Strig/issues/157)).
+
 ## [1.1.0] - 2026-12-27
 
 ### Security

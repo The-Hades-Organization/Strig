@@ -1004,3 +1004,105 @@ async fn it_is_not_ready_while_postgres_is_silent_and_comes_back() {
     assert_eq!(ready, 200);
     assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
 }
+
+/// The value of a metric with no labels.
+async fn gauge(server: &Server, name: &str) -> Option<String> {
+    metrics_text(server)
+        .await
+        .lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(' ').map(str::to_owned))
+}
+
+async fn wait_gauge(server: &Server, name: &str, value: &str) -> bool {
+    for _ in 0..60 {
+        if gauge(server, name).await.as_deref() == Some(value) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    false
+}
+
+const RELOAD_OK: &str = "strig_policy_last_reload_ok";
+
+#[tokio::test]
+async fn restoring_the_previous_policy_clears_the_reload_alarm() {
+    let server = start("restore", "", &[]);
+    wait_ready(&server).await;
+    let file = server.dir.join("policy.strig");
+    std::fs::write(&file, "permission nope {").unwrap();
+    assert!(
+        wait_gauge(&server, RELOAD_OK, "0").await,
+        "the broken policy was not reported"
+    );
+    std::fs::write(&file, POLICY).unwrap();
+    assert!(
+        wait_gauge(&server, RELOAD_OK, "1").await,
+        "the restored policy still alarms"
+    );
+}
+
+#[tokio::test]
+async fn a_reload_keeps_what_the_api_wrote_to_the_memory_store() {
+    let server = start("keep", "", &[]);
+    wait_ready(&server).await;
+    assert_eq!(write_grant(&server, WRITE_KEY, "g1").await, 200);
+    assert_eq!(
+        effect_of(&check(&server, Some(DECIDE_KEY), "project.view").await),
+        "allow"
+    );
+    let mut ban = grant("ban");
+    ban["subject"] = json!({"kind": "user", "id": "ana"});
+    ban["effect"] = json!("deny");
+    assert_eq!(post_grant(&server, &ban).await, 200);
+    assert_eq!(
+        effect_of(&check(&server, Some(DECIDE_KEY), "project.view").await),
+        "deny"
+    );
+
+    // the files get the same allow, so only the ban written through the API holds ana back
+    let file = server.dir.join("policy.strig");
+    std::fs::write(&file, format!("{POLICY_TWO}\nrole member {{\n}}\n\ngrant open {{\n  subject = role member\n  permission = project.view\n  target = project\n  effect = allow\n}}\n")).unwrap();
+    assert!(
+        wait_metric(&server, "strig_policy_reload_total{outcome=\"ok\"}").await,
+        "the new policy was not loaded"
+    );
+    assert!(knows_edit(&server).await, "the new policy is the one deciding");
+    assert_eq!(
+        effect_of(&check(&server, Some(DECIDE_KEY), "project.view").await),
+        "deny"
+    );
+    assert_eq!(
+        send(&server, reqwest::Method::DELETE, "grants/ban", &Value::Null)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        effect_of(&check(&server, Some(DECIDE_KEY), "project.view").await),
+        "allow"
+    );
+
+    // the grants are removed through the API, and an edit of the one in the files does not bring it back
+    for id in ["g1", "open"] {
+        let path = format!("grants/{id}");
+        assert_eq!(send(&server, reqwest::Method::DELETE, &path, &Value::Null).await.0, 200);
+    }
+    let edited = format!(
+        "{POLICY_TWO}\nrole member {{\n}}\n\ngrant open {{\n  subject = role member\n  permission = project.view\n  target = project\n  effect = allow\n  valid_until = 2100-01-01\n}}\n"
+    );
+    std::fs::write(&file, edited).unwrap();
+    assert!(
+        wait_gauge(&server, RELOAD_OK, "0").await,
+        "the conflict was not reported"
+    );
+    assert_eq!(
+        effect_of(&check(&server, Some(DECIDE_KEY), "project.view").await),
+        "deny"
+    );
+    std::fs::write(&file, POLICY_TWO).unwrap();
+    assert!(
+        wait_gauge(&server, RELOAD_OK, "1").await,
+        "the solved conflict still alarms"
+    );
+}
