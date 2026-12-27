@@ -1,6 +1,6 @@
 {
   "name": "@the-hades-organization/strig-mcp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "MCP server for Strig: lets an AI agent check, explain and lint an authorization policy from a local file.",
   "keywords": ["mcp", "model-context-protocol", "authorization", "rbac", "abac", "rebac", "policy", "strig"],
   "homepage": "https://strig.vercel.app",
@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@the-hades-organization/strig": "1.0.2",
+    "@the-hades-organization/strig": "1.2.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
