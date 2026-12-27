@@ -6,7 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- `strig-server`: with `store.use_roles = true`, the roles written through `/admin/v1/roles` count in decisions, besides the ones in the request, and governance sees them. Off by default, as it gives effect to every role already stored: review them before turning it on ([docs/server.md](docs/server.md#stored-roles), [#155](https://github.com/The-Hades-Organization/Strig/issues/155)).
+- `strig-server`: with `store.use_roles = true`, the roles written through `/admin/v1/roles` count in decisions, besides the ones in the request, and governance judges role changes over them. Off by default, as it gives effect to every role already stored: review them before turning it on ([docs/server.md](docs/server.md#stored-roles), [#155](https://github.com/The-Hades-Organization/Strig/issues/155)).
+- `strig-server`: `GET /admin/v1/roles` lists every stored role with its subject.
 - `strig-server`: `Snapshot::with_roles`, for a `DecisionSource` that keeps the roles of its subjects.
 - `strig-postgres` and `strig-redis`: `PgTables::all_roles` and `RedisStore::all_roles`.
 

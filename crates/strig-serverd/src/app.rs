@@ -1,6 +1,5 @@
 //! The routers and the listeners: decisions, the write API, probes and metrics.
 
-use std::borrow::Cow;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,7 +29,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::auth::{Authenticator, Guard, Principal, Scope, require};
 use crate::config::{Config, TlsSection};
 use crate::source::{REVISION_SCOPE, Source};
-use crate::store::{Data, Op, Refused, WriteError};
+use crate::store::{Data, Op, Refused, WriteError, same_slot};
 use crate::strict::ignored_field;
 
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
@@ -146,20 +145,51 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// `mutation` as governance has to see it: a subject whose roles change has the stored ones too.
-fn over_stored_roles<'a>(mutation: &'a Mutation, data: &Data) -> Cow<'a, Mutation> {
-    let subject = match mutation {
-        Mutation::AssignRole { subject, .. } | Mutation::RevokeRole { subject, .. } => data.holder(subject),
-        Mutation::Add(_) | Mutation::Remove { .. } => None,
+/// `mutation` as governance has to see it. When the stored roles are in use, a subject is its kind, its
+/// id and those roles: a role, principal or attribute the body claims could pass a clash off as old, or a
+/// `deny` as already over. The store keeps one assignment per role and scope, so a revoke takes the
+/// stored one, whatever its window, and an assignment that covers less than the stored one takes that
+/// away first.
+fn judged(mutation: &Mutation, data: &Data) -> Vec<Mutation> {
+    let (Mutation::AssignRole { subject, role } | Mutation::RevokeRole { subject, role }) = mutation else {
+        return vec![mutation.clone()];
     };
-    let Some(holder) = subject else {
-        return Cow::Borrowed(mutation);
+    let Some(roles) = data.roles_of(subject) else {
+        return vec![mutation.clone()];
     };
-    let mut mutation = mutation.clone();
-    if let Mutation::AssignRole { subject, .. } | Mutation::RevokeRole { subject, .. } = &mut mutation {
-        *subject = holder;
+    let mut subject = match &subject.id {
+        Some(id) if subject.kind == "user" => Subject::user(id.clone()),
+        Some(id) => Subject::of_kind(subject.kind.clone(), id.clone()),
+        None => return vec![mutation.clone()],
+    };
+    subject.roles = roles;
+    let stored = subject.roles.iter().find(|r| same_slot(r, role)).cloned();
+    match (mutation, stored) {
+        (Mutation::RevokeRole { .. }, Some(role)) => vec![Mutation::RevokeRole { subject, role }],
+        (Mutation::AssignRole { .. }, Some(old)) if old != *role => {
+            let mut without = subject.clone();
+            without.roles.retain(|r| *r != old);
+            let keeps = role.valid_from.unwrap_or(0) <= old.valid_from.unwrap_or(0)
+                && role.valid_until.unwrap_or(u64::MAX) >= old.valid_until.unwrap_or(u64::MAX);
+            let assign = Mutation::AssignRole {
+                subject: without,
+                role: role.clone(),
+            };
+            if keeps {
+                vec![assign]
+            } else {
+                vec![Mutation::RevokeRole { subject, role: old }, assign]
+            }
+        }
+        (Mutation::RevokeRole { .. }, None) => vec![Mutation::RevokeRole {
+            subject,
+            role: role.clone(),
+        }],
+        _ => vec![Mutation::AssignRole {
+            subject,
+            role: role.clone(),
+        }],
     }
-    Cow::Owned(mutation)
 }
 
 /// Judges `op` (grants and roles go through the governance of the policy), writes it and refreshes
@@ -174,22 +204,35 @@ async fn write(admin: &Admin, principal: &Principal, op: Op) -> Response {
     // (advisory lock, WATCH or mutex), so concurrent writers cannot each pass on stale data.
     let judge = |data: &Data| -> Result<(), Refused> {
         let Op::Mutation(mutation) = &op else { return Ok(()) };
-        let mutation = over_stored_roles(mutation, data);
+        let steps = judged(mutation, data);
         let tuples: strig::InMemoryTuples = data.tuples.iter().cloned().collect();
         let now = now_ms();
         // Whoever writes must pass without their stored roles, which never help them, and with them, as
-        // a role they hold can be one they may not manage. Of the two, a refusal is what is recorded.
-        let refused_with_roles = data.holder(&actor).filter(|holder| {
-            let judged = policy.rehearsal.at(now);
-            judged
-                .apply(&policy.engine, holder, &data.grants, &mutation, Some(&tuples))
-                .is_err()
-        });
-        let actor = refused_with_roles.as_ref().unwrap_or(&actor);
+        // a role they hold can be one they may not manage.
+        let mut holder = actor.clone();
+        holder.roles = data.roles_of(&actor).unwrap_or_default();
+        let actors = [&holder, &actor];
+        let actors = if holder.roles.is_empty() {
+            &actors[1..]
+        } else {
+            &actors[..]
+        };
+        // Only one judgement goes on the record: the first that fails, or the last.
+        let mut trials: Vec<_> = actors.iter().flat_map(|a| steps.iter().map(move |m| (*a, m))).collect();
+        let last = trials.pop().unwrap_or((&actor, mutation));
+        let (actor, mutation) = trials
+            .into_iter()
+            .find(|(actor, mutation)| {
+                let rehearsal = policy.rehearsal.at(now);
+                rehearsal
+                    .apply(&policy.engine, actor, &data.grants, mutation, Some(&tuples))
+                    .is_err()
+            })
+            .unwrap_or(last);
         policy
             .governance
             .at(now)
-            .apply(&policy.engine, actor, &data.grants, &mutation, Some(&tuples))
+            .apply(&policy.engine, actor, &data.grants, mutation, Some(&tuples))
             .map(|_| ())
             .map_err(|violations| {
                 Refused(
@@ -297,6 +340,19 @@ async fn roles_of(State(a): State<Admin>, Path((kind, id)): Path<(String, String
     }
 }
 
+async fn all_roles(State(a): State<Admin>) -> Response {
+    match a.source.backend().all_roles().await {
+        Ok(roles) => {
+            let roles: Vec<Value> = roles
+                .iter()
+                .map(|(s, role)| json!({ "subject": { "kind": s.kind, "id": s.id }, "role": role }))
+                .collect();
+            Json(json!({ "roles": roles })).into_response()
+        }
+        Err(e) => store_failed(&e),
+    }
+}
+
 /// The write routes, behind the `write` credentials.
 pub fn admin_router(source: Arc<Source>, auth: Arc<Authenticator>) -> Router {
     let admin = Admin { source };
@@ -304,7 +360,7 @@ pub fn admin_router(source: Arc<Source>, auth: Arc<Authenticator>) -> Router {
         .route("/admin/v1/grants", post(put_grant))
         .route("/admin/v1/grants/{id}", delete(delete_grant))
         .route("/admin/v1/tuples", post(put_tuple).delete(delete_tuple))
-        .route("/admin/v1/roles", post(assign_role).delete(revoke_role))
+        .route("/admin/v1/roles", post(assign_role).delete(revoke_role).get(all_roles))
         .route("/admin/v1/roles/{kind}/{id}", get(roles_of))
         .layer(middleware::from_fn_with_state(
             Guard {

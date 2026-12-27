@@ -213,8 +213,9 @@ Off by default. Turn it on with `write.enabled = true` and an `auth.write` mode.
 | `POST /admin/v1/tuples` | a tuple | add a relation tuple, or replace the condition and expiry of the one with the same object, relation and subject |
 | `DELETE /admin/v1/tuples` | a tuple | remove the tuple with that object, relation and subject, whatever its condition and expiry |
 | `POST /admin/v1/roles` | `{ "subject": ..., "role": ... }` | assign a role; `role` is a role assignment (`{ "role": "editor" }`, with optional `scope`, `validFrom` and `validUntil`). It counts in decisions only with [`store.use_roles`](#stored-roles) |
-| `DELETE /admin/v1/roles` | `{ "subject": ..., "role": ... }` | revoke a role; governance judges it against the roles listed in the `subject` of the body, and the stored ones with `store.use_roles` |
+| `DELETE /admin/v1/roles` | `{ "subject": ..., "role": ... }` | revoke a role; governance judges it against the roles listed in the `subject` of the body, or against the stored ones with `store.use_roles` |
 | `GET /admin/v1/roles/{kind}/{id}` | | the roles stored for a subject |
+| `GET /admin/v1/roles` | | every stored role with its subject: `{ "roles": [{ "subject": { "kind", "id" }, "role": ... }] }` |
 
 Grant and role changes are judged by the governance rules of the loaded policy, over the data as it is when the write lands,
 inside the store's own lock, so two writers cannot each pass on stale data. The actor is the key `id` or the token
@@ -244,15 +245,24 @@ With `store.use_roles = true` they take part:
   `/v1/check`, `/v1/list`, AuthZEN and Envoy. They add up, so revoking a stored role does not take away one the caller
   still sends. A stored role brings its `deny` grants too. `/v1/who` and `/v1/access` keep answering in roles, and an
   AuthZEN subject search does not name who holds one.
-- **Role changes.** Governance sees the stored roles of the subject in the body, so separation of duties holds without
-  listing them there. Assigning a role already stored in the same terms is refused with `422`.
+- **Role changes.** Governance judges them over the `kind`, the `id` and the stored roles of the subject. It does not
+  read the roles, principals or attributes in the body, as a claim there proves nothing. The store keeps one assignment
+  per role and scope, so a revoke takes the stored one, whatever its window. Assigning it again with a window that
+  leaves out part of the old one is judged as taking the old one away and then giving the new one, and both have to
+  pass: with `no_lockout`, for example, the window of the only administrator cannot be shortened. When the first of the
+  two is refused, the audit has it as a `revoke_role`. Assigning it again in the same terms is refused with `422`.
 - **Whoever writes.** A stored role never gives the writer a right: a rule that asks the actor for a permission does not
   count it. It does count against them: `no_self_management` refuses a change to a grant of a role they hold.
 
+Two limits remain. A change to a **grant** is not judged against the stored roles of the people it reaches: giving a
+permission to `role maker` does not look for who holds `maker` in the store. And `no_lockout` counts the members the
+policy lists, not the stored ones.
+
 It is off by default because turning it on gives effect to every role already stored, including those written while
-nothing read them. Before turning it on, review them; every instance that shares the store needs the same value. With
-`redis` the roles are found with a `SCAN` of the whole database each time the data is read, so give Strig a database of
-its own.
+nothing read them. Before turning it on, review them with `GET /admin/v1/roles`; every instance that shares the store
+needs the same value. With `redis` the roles are found with a `SCAN` of the whole database each time the data is read
+and on each grant or role change, so give Strig a database of its own. A change is judged again when another write lands
+in the meantime, and answers `503` after 16 attempts: retry it.
 
 ## Contextual tuples
 

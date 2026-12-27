@@ -25,20 +25,16 @@ pub struct Data {
     pub revision: u64,
     pub grants: Vec<Grant>,
     pub tuples: Vec<Tuple>,
-    /// The stored roles, when `store.use_roles` says they count; otherwise empty.
-    pub roles: Vec<(Subject, RoleAssignment)>,
+    /// The stored roles, when `store.use_roles` says they count.
+    pub roles: Option<Vec<(Subject, RoleAssignment)>>,
 }
 
 impl Data {
-    /// `subject` with the stored roles it does not already carry, or `None` when that changes nothing.
-    pub fn holder(&self, subject: &Subject) -> Option<Subject> {
-        let mut holder = subject.clone();
-        for (_, role) in self.roles.iter().filter(|(s, _)| s.id.is_some() && same(s, subject)) {
-            if !holder.roles.contains(role) {
-                holder.roles.push(role.clone());
-            }
-        }
-        (holder.roles.len() > subject.roles.len()).then_some(holder)
+    /// The stored roles of `subject`, or `None` when they are not in use.
+    pub fn roles_of(&self, subject: &Subject) -> Option<Vec<RoleAssignment>> {
+        let roles = self.roles.as_ref()?;
+        let own = roles.iter().filter(|(s, _)| s.id.is_some() && same(s, subject));
+        Some(own.map(|(_, role)| role.clone()).collect())
     }
 }
 
@@ -83,6 +79,8 @@ pub trait Backend: Send + Sync {
     /// notice to publish, `None` when nothing changed. Tuple writes are not judged.
     async fn commit(&self, op: &Op, judge: Judge<'_>) -> Result<Option<Change>, WriteError>;
     async fn roles_of(&self, kind: &str, id: &str) -> Result<Vec<RoleAssignment>, String>;
+    /// Every stored role with its subject, in use or not.
+    async fn all_roles(&self) -> Result<Vec<(Subject, RoleAssignment)>, String>;
     /// Fills an empty store with the data of the policy files. A store that has data is left alone.
     async fn seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String>;
     /// Takes the data of a newly loaded policy; only the memory store does. What was written through
@@ -260,11 +258,7 @@ impl MemoryBackend {
             revision: state.revision,
             grants: state.grants.to_vec(),
             tuples: state.tuples.to_vec(),
-            roles: if self.use_roles {
-                state.roles.clone()
-            } else {
-                Vec::new()
-            },
+            roles: self.use_roles.then(|| state.roles.clone()),
         }
     }
 
@@ -330,6 +324,10 @@ impl Backend for MemoryBackend {
             .collect())
     }
 
+    async fn all_roles(&self) -> Result<Vec<(Subject, RoleAssignment)>, String> {
+        Ok(self.lock().roles.clone())
+    }
+
     async fn seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String> {
         self.replace_seed(grants, tuples)
     }
@@ -352,7 +350,8 @@ fn same(a: &Subject, b: &Subject) -> bool {
     a.kind == b.kind && a.id == b.id
 }
 
-fn same_slot(a: &RoleAssignment, b: &RoleAssignment) -> bool {
+/// The store keeps one assignment per role and scope, whatever its window.
+pub fn same_slot(a: &RoleAssignment, b: &RoleAssignment) -> bool {
     a.role == b.role && a.scope == b.scope
 }
 
@@ -556,9 +555,9 @@ impl PostgresBackend {
         let grants = self.tables.all_grants(client).await.map_err(|e| e.to_string())?;
         let tuples = self.tables.all_tuples(client).await.map_err(|e| e.to_string())?;
         let roles = if self.use_roles {
-            self.tables.all_roles(client).await.map_err(|e| e.to_string())?
+            Some(self.tables.all_roles(client).await.map_err(|e| e.to_string())?)
         } else {
-            Vec::new()
+            None
         };
         Ok(Data {
             revision,
@@ -673,6 +672,13 @@ impl Backend for PostgresBackend {
         link.settle(result)
     }
 
+    async fn all_roles(&self) -> Result<Vec<(Subject, RoleAssignment)>, String> {
+        let mut link = self.link().await?;
+        let work = async { self.tables.all_roles(&link.client).await.map_err(|e| e.to_string()) };
+        let result = tokio::time::timeout(self.patience, work).await;
+        link.settle(result)
+    }
+
     async fn seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String> {
         let mut link = self.link().await?;
         let work = self.seed_on(&mut link.client, grants, tuples);
@@ -707,11 +713,11 @@ impl RedisBackend {
         })
     }
 
-    async fn roles(&self) -> Result<Vec<(Subject, RoleAssignment)>, String> {
+    async fn roles(&self) -> Result<Option<Vec<(Subject, RoleAssignment)>>, String> {
         if !self.use_roles {
-            return Ok(Vec::new());
+            return Ok(None);
         }
-        self.store.all_roles().await.map_err(|e| e.to_string())
+        self.all_roles().await.map(Some)
     }
 
     /// Judges and writes a grant or role change. The snapshot the store hands the judge has no roles, so
@@ -801,6 +807,10 @@ impl Backend for RedisBackend {
 
     async fn roles_of(&self, kind: &str, id: &str) -> Result<Vec<RoleAssignment>, String> {
         self.store.roles_of(kind, id).await.map_err(|e| e.to_string())
+    }
+
+    async fn all_roles(&self) -> Result<Vec<(Subject, RoleAssignment)>, String> {
+        self.store.all_roles().await.map_err(|e| e.to_string())
     }
 
     async fn seed(&self, grants: &[Grant], tuples: &[Tuple]) -> Result<(), String> {

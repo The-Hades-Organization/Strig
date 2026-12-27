@@ -1155,6 +1155,9 @@ invariant no_self_management {
 }
 "#;
 
+/// An instant no test reaches: 2100-01-01.
+const FAR: u64 = 4_102_444_800_000;
+
 const USE_ROLES: &str = "[store]\nuse_roles = true\n";
 
 fn role_body(id: &str, role: &str) -> Value {
@@ -1215,14 +1218,142 @@ async fn stored_roles_decide(server: &Server) {
     assert_eq!(revoke(server, "ana", "viewer").await.0, 200);
     assert_eq!(view_as(server, "ana", &[]).await, "deny");
 
-    // the second of two duties is refused, though the body does not mention the first
+    // the second of two duties is refused, though the body does not mention the first, or claims the
+    // subject had both already
     assert_eq!(assign(server, "caio", "maker").await.0, 200);
-    let (status, body) = assign(server, "caio", "checker").await;
-    assert_eq!(status, 422, "{body}");
+    let claimed = json!([{"role": "maker"}, {"role": "checker", "validUntil": FAR}]);
+    for roles in [json!([]), claimed] {
+        let mut second = role_body("caio", "checker");
+        second["subject"]["roles"] = roles;
+        let (status, body) = send(server, reqwest::Method::POST, "roles", &second).await;
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(
+            body["error"]["violations"][0]["invariant"], "separation_of_duties",
+            "{body}"
+        );
+    }
+
+    // a role has one window at a time, and is revoked by name
+    let mut windowed = role_body("caio", "maker");
+    windowed["role"]["validUntil"] = json!(FAR);
+    let (status, body) = send(server, reqwest::Method::POST, "roles", &windowed).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, listed) = send(server, reqwest::Method::GET, "roles", &Value::Null).await;
     assert_eq!(
-        body["error"]["violations"][0]["invariant"], "separation_of_duties",
-        "{body}"
+        listed["roles"],
+        json!([{"subject": {"kind": "user", "id": "caio"}, "role": {"role": "maker", "valid_until": FAR}}])
     );
+    let (status, body) = revoke(server, "caio", "maker").await;
+    assert_eq!((status, &body["applied"]), (200, &json!(true)), "{body}");
+    assert_eq!(assign(server, "caio", "checker").await.0, 200);
+    assert_eq!(revoke(server, "caio", "checker").await.0, 200);
+}
+
+/// Who may not open `project.view` cannot lift a stored `deny` role either, whatever the body says of
+/// the role: not by revoking it, nor by giving it a window that is over.
+#[tokio::test]
+async fn a_stored_ban_is_not_lifted_by_what_the_body_claims() {
+    let policy = format!("{ROLES_POLICY}\ninvariant no_escalation {{\n}}\n");
+    let server = start_with("roles-ban", &policy, USE_ROLES, &[]);
+    wait_ready(&server).await;
+    assert_eq!(assign(&server, "dan", "banned").await.0, 200);
+    let over = json!({"role": "banned", "validUntil": 1});
+    let subject = json!({"kind": "user", "id": "dan"});
+    let claiming = json!({"kind": "user", "id": "dan", "roles": [over]});
+    for (method, subject, role) in [
+        (reqwest::Method::DELETE, &subject, json!({"role": "banned"})),
+        (reqwest::Method::DELETE, &claiming, over.clone()),
+        (reqwest::Method::POST, &subject, over.clone()),
+        (
+            reqwest::Method::POST,
+            &claiming,
+            json!({"role": "banned", "validUntil": 2}),
+        ),
+    ] {
+        let body = json!({"subject": subject, "role": role});
+        let (status, answer) = send(&server, method.clone(), "roles", &body).await;
+        assert_eq!(status, 422, "{method} {body}: {answer}");
+        assert_eq!(
+            answer["error"]["violations"][0]["invariant"], "no_escalation",
+            "{method} {body}: {answer}"
+        );
+        assert_eq!(view_as(&server, "dan", &["viewer"]).await, "deny");
+    }
+}
+
+/// A ban can be made longer by whoever could set it: nothing is lifted.
+#[tokio::test]
+async fn a_stored_ban_can_be_extended() {
+    let policy = format!("{ROLES_POLICY}\ninvariant no_escalation {{\n}}\n");
+    let server = start_with("roles-extend", &policy, USE_ROLES, &[]);
+    wait_ready(&server).await;
+    for (until, status) in [(FAR, 200), (FAR + 1, 200), (FAR, 422)] {
+        let mut ban = role_body("dan", "banned");
+        ban["role"]["validUntil"] = json!(until);
+        let (given, body) = send(&server, reqwest::Method::POST, "roles", &ban).await;
+        assert_eq!(given, status, "until {until}: {body}");
+    }
+    assert_eq!(assign(&server, "dan", "banned").await.0, 200);
+    assert_eq!(view_as(&server, "dan", &["viewer"]).await, "deny");
+}
+
+/// `maker` pays and `checker` approves, which nobody may do both. The principal `auditors` approves too,
+/// so a body that claims it would make the clash look older than the change.
+#[tokio::test]
+async fn a_claimed_principal_does_not_hide_a_clash() {
+    let mut policy = ROLES_POLICY
+        .replace("of = roles", "of = permissions")
+        .replace("members = [maker, checker]", "members = [project.pay, project.approve]");
+    for permission in ["pay", "approve"] {
+        policy += &format!("\npermission project.{permission} {{\n  targets = [project]\n}}\n");
+    }
+    for (id, subject, permission) in [
+        ("pays", "role maker", "pay"),
+        ("approves", "role checker", "approve"),
+        ("audits", "principal auditors", "approve"),
+    ] {
+        policy += &format!(
+            "\ngrant {id} {{\n  effect = allow\n  subject = {subject}\n  permission = project.{permission}\n  target = project\n}}\n"
+        );
+    }
+    let server = start_with("roles-principal", &policy, USE_ROLES, &[]);
+    wait_ready(&server).await;
+    assert_eq!(assign(&server, "caio", "maker").await.0, 200);
+    for principals in [json!([]), json!(["auditors"])] {
+        let mut second = role_body("caio", "checker");
+        second["subject"]["principals"] = principals;
+        let (status, body) = send(&server, reqwest::Method::POST, "roles", &second).await;
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(
+            body["error"]["violations"][0]["invariant"], "separation_of_duties",
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stored_roles_decide_in_authzen() {
+    let extra = format!("{USE_ROLES}[authzen]\nenabled = true\n");
+    let server = start_with("roles-authzen", ROLES_POLICY, &extra, &[]);
+    wait_ready(&server).await;
+    let ask = async || {
+        let answer = reqwest::Client::new()
+            .post(format!("{}/access/v1/evaluation", server.base))
+            .bearer_auth(DECIDE_KEY)
+            .json(
+                &json!({"subject": {"type": "user", "id": "ana"}, "action": {"name": "project.view"},
+                          "resource": {"type": "project", "id": "p1"}}),
+            )
+            .send()
+            .await
+            .unwrap();
+        answer.json::<Value>().await.unwrap()["decision"].clone()
+    };
+    assert_eq!(ask().await, json!(false));
+    assert_eq!(assign(&server, "ana", "viewer").await.0, 200);
+    assert_eq!(ask().await, json!(true));
+    assert_eq!(assign(&server, "ana", "banned").await.0, 200);
+    assert_eq!(ask().await, json!(false));
 }
 
 #[tokio::test]
