@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - Docs: the guide says that the `strig-inspect` window uses `zbus` 5, which has a known denial of service on the same D-Bus (RUSTSEC-2026-0724), and that a build with `--no-default-features` does not include it ([#176](https://github.com/The-Hades-Organization/Strig/issues/176)).
+- Dependencies: `getrandom` 0.4.4, and `jackson-databind` 2.23.1 in the JVM binding. Development only: Angular 20.3.36 in the npm binding, `maven-surefire-plugin` 3.7.0 and `actions/setup-node` 7.2.0.
 
 ### Fixed
 
