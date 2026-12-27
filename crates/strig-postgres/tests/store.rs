@@ -651,3 +651,21 @@ async fn recert_store_keeps_campaigns_and_refuses_stale_and_closed_writes() {
     .unwrap();
     db.drop_schema().await;
 }
+
+#[tokio::test]
+async fn all_roles_names_the_holder_of_each_assignment() {
+    let Some(db) = Db::new().await else { return };
+    let ana = Subject::user("ana");
+    let bot = Subject::of_kind("service", "ana");
+    let scoped = RoleAssignment::in_scope("editor", Anchor::new("org", "acme")).valid_until(10);
+    let plain = RoleAssignment::new("viewer");
+    for (subject, role) in [(&ana, &plain), (&ana, &scoped), (&bot, &plain)] {
+        db.tables.assign_role(&db.client, subject, role).await.unwrap();
+    }
+    let user = Subject::of_kind("user", "ana");
+    assert_eq!(
+        db.tables.all_roles(&db.client).await.unwrap(),
+        [(bot, plain.clone()), (user.clone(), scoped), (user, plain)]
+    );
+    db.drop_schema().await;
+}

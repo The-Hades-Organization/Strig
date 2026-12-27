@@ -4,11 +4,13 @@
 //! trait over your own store, or start with [`MemorySource`] for tests and examples. What one read
 //! returns is a [`Snapshot`].
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::error::Error;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
-use strig::{Engine, Grant, InMemoryTuples, Revision};
+use strig::{Engine, Grant, InMemoryTuples, Revision, RoleAssignment, Subject};
 
 /// Why a source could not load. Any variant makes the server answer 503: no source, no allow.
 #[derive(Debug, thiserror::Error)]
@@ -44,6 +46,8 @@ pub struct Snapshot {
     /// The revision of the data this snapshot was read at, when the store numbers its writes. A
     /// request that requires a `min_revision` is answered only from a snapshot that has reached it.
     pub revision: Option<Revision>,
+    /// Stored roles by subject kind and id, set with [`Snapshot::with_roles`].
+    roles: HashMap<String, HashMap<String, Vec<RoleAssignment>>>,
 }
 
 impl Snapshot {
@@ -57,6 +61,7 @@ impl Snapshot {
             grants,
             tuples: None,
             revision: None,
+            roles: HashMap::new(),
         }
     }
 
@@ -73,6 +78,45 @@ impl Snapshot {
     pub fn with_tuples(mut self, tuples: InMemoryTuples) -> Self {
         self.tuples = Some(tuples);
         self
+    }
+
+    /// Sets the roles the store holds for its subjects, one pair per assignment.
+    ///
+    /// The subject of a request then holds these roles **besides** the ones the request gives it, on
+    /// every route that decides for a subject. Only `kind` and `id` of the [`Subject`] of a pair are
+    /// read; a pair without an `id` is ignored. Without this call a subject holds what the request says
+    /// and nothing else.
+    #[must_use]
+    pub fn with_roles(mut self, roles: impl IntoIterator<Item = (Subject, RoleAssignment)>) -> Self {
+        self.roles.clear();
+        for (subject, role) in roles {
+            let Some(id) = subject.id else { continue };
+            self.roles
+                .entry(subject.kind)
+                .or_default()
+                .entry(id)
+                .or_default()
+                .push(role);
+        }
+        self
+    }
+
+    /// `subject` with the stored roles it does not already carry.
+    pub(crate) fn holder<'a>(&self, subject: &'a Subject) -> Cow<'a, Subject> {
+        let stored = subject
+            .id
+            .as_ref()
+            .and_then(|id| self.roles.get(&subject.kind)?.get(id));
+        let Some(stored) = stored else {
+            return Cow::Borrowed(subject);
+        };
+        let mut holder = subject.clone();
+        for role in stored {
+            if !holder.roles.contains(role) {
+                holder.roles.push(role.clone());
+            }
+        }
+        Cow::Owned(holder)
     }
 }
 

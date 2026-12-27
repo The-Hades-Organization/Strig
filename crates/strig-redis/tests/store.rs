@@ -195,3 +195,25 @@ async fn an_expired_tuple_read_back_from_redis_does_not_grant() {
     assert!(!at(Some(1_000)));
     assert!(!at(None), "no instant: an expiry is unresolved and denies");
 }
+
+#[tokio::test]
+async fn all_roles_names_the_holder_of_each_assignment() {
+    // `*` in the prefix would match the keys of the second store if it were read as a pattern
+    let (Some(store), Some(other)) = (store("roles*"), store("roles-other")) else {
+        return;
+    };
+    for store in [&store, &other] {
+        store.init().await.unwrap();
+    }
+    let colons = Subject::of_kind("a:b", "c:d");
+    let ana = Subject::of_kind("user", "ana");
+    let scoped = RoleAssignment::in_scope("editor", strig::Anchor::new("org", "acme")).valid_until(10);
+    let plain = RoleAssignment::new("viewer");
+    store.assign_role(&ana, &plain).await.unwrap();
+    store.assign_role(&ana, &scoped).await.unwrap();
+    store.assign_role(&colons, &plain).await.unwrap();
+    other.assign_role(&Subject::user("mallory"), &plain).await.unwrap();
+    let mut all = store.all_roles().await.unwrap();
+    all.sort_by_key(|(subject, role)| (subject.id.clone(), role.role.clone()));
+    assert_eq!(all, [(ana.clone(), scoped), (ana, plain.clone()), (colons, plain)]);
+}

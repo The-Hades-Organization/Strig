@@ -116,6 +116,7 @@ impl Source {
             revision,
             grants,
             tuples,
+            roles,
         } = {
             self.loading.store(true, Ordering::Relaxed);
             let data = self.backend.load().await;
@@ -124,6 +125,7 @@ impl Source {
         };
         let snapshot = Snapshot::new(Arc::clone(&policy.engine), grants)
             .with_tuples(tuples.into_iter().collect::<InMemoryTuples>())
+            .with_roles(roles.unwrap_or_default())
             .with_revision(Revision::new(REVISION_SCOPE, revision));
         *self.cache.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(Cached {
             snapshot: Arc::new(snapshot),

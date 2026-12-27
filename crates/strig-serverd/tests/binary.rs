@@ -1106,3 +1106,310 @@ async fn a_reload_keeps_what_the_api_wrote_to_the_memory_store() {
         "the solved conflict still alarms"
     );
 }
+
+/// `viewer` and `banned` have grants, `maker` and `checker` may not meet in one subject, and nobody
+/// manages what applies to them.
+const ROLES_POLICY: &str = r#"language blocks
+
+target_kinds = [project]
+
+permission project.view {
+  targets = [project]
+}
+
+role viewer {
+}
+
+role banned {
+}
+
+role maker {
+}
+
+role checker {
+}
+
+grant read {
+  effect = allow
+  subject = role viewer
+  permission = project.view
+  target = project
+}
+
+grant ban {
+  effect = deny
+  subject = role banned
+  permission = project.view
+  target = project
+}
+
+mutually_exclusive duties {
+  of = roles
+  members = [maker, checker]
+}
+
+invariant separation_of_duties {
+}
+
+invariant no_self_management {
+}
+"#;
+
+/// An instant no test reaches: 2100-01-01.
+const FAR: u64 = 4_102_444_800_000;
+
+const USE_ROLES: &str = "[store]\nuse_roles = true\n";
+
+fn role_body(id: &str, role: &str) -> Value {
+    json!({"subject": {"kind": "user", "id": id}, "role": {"role": role}})
+}
+
+/// The effect of `project.view` for a user the request gives `roles`.
+async fn view_as(server: &Server, id: &str, roles: &[&str]) -> String {
+    let roles: Vec<Value> = roles.iter().map(|role| json!({"role": role})).collect();
+    let answer = reqwest::Client::new()
+        .post(format!("{}/v1/check", server.base))
+        .bearer_auth(DECIDE_KEY)
+        .json(
+            &json!({"subject": {"kind": "user", "id": id, "roles": roles}, "permission": "project.view",
+                      "resource": {"path": [{"kind": "project", "id": "p1"}]}}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    answer["decision"]["effect"].as_str().unwrap_or("none").to_owned()
+}
+
+async fn assign(server: &Server, id: &str, role: &str) -> (u16, Value) {
+    send(server, reqwest::Method::POST, "roles", &role_body(id, role)).await
+}
+
+async fn revoke(server: &Server, id: &str, role: &str) -> (u16, Value) {
+    send(server, reqwest::Method::DELETE, "roles", &role_body(id, role)).await
+}
+
+#[tokio::test]
+async fn stored_roles_do_not_decide_unless_asked_to() {
+    let server = start_with("roles-off", ROLES_POLICY, "", &[]);
+    wait_ready(&server).await;
+    assert_eq!(assign(&server, "ana", "viewer").await.0, 200);
+    assert_eq!(view_as(&server, "ana", &[]).await, "deny");
+    assert_eq!(view_as(&server, "ana", &["viewer"]).await, "allow");
+    // governance judges what the body says, as it always did
+    assert_eq!(assign(&server, "ana", "maker").await.0, 200);
+    assert_eq!(assign(&server, "ana", "checker").await.0, 200);
+}
+
+async fn stored_roles_decide(server: &Server) {
+    wait_ready(server).await;
+    assert_eq!(view_as(server, "ana", &[]).await, "deny");
+    assert_eq!(assign(server, "ana", "viewer").await.0, 200);
+    assert_eq!(view_as(server, "ana", &[]).await, "allow");
+    assert_eq!(view_as(server, "bia", &[]).await, "deny");
+    assert_eq!(assign(server, "ana", "banned").await.0, 200);
+    assert_eq!(view_as(server, "ana", &["viewer"]).await, "deny");
+    // a revoke needs no list of roles in the body: the stored ones are known
+    let (status, body) = revoke(server, "ana", "banned").await;
+    assert_eq!((status, &body["applied"]), (200, &json!(true)), "{body}");
+    assert_eq!(view_as(server, "ana", &[]).await, "allow");
+    assert_eq!(revoke(server, "ana", "viewer").await.0, 200);
+    assert_eq!(view_as(server, "ana", &[]).await, "deny");
+
+    // the second of two duties is refused, though the body does not mention the first, or claims the
+    // subject had both already
+    assert_eq!(assign(server, "caio", "maker").await.0, 200);
+    let claimed = json!([{"role": "maker"}, {"role": "checker", "validUntil": FAR}]);
+    for roles in [json!([]), claimed] {
+        let mut second = role_body("caio", "checker");
+        second["subject"]["roles"] = roles;
+        let (status, body) = send(server, reqwest::Method::POST, "roles", &second).await;
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(
+            body["error"]["violations"][0]["invariant"], "separation_of_duties",
+            "{body}"
+        );
+    }
+
+    // a role has one window at a time, and is revoked by name
+    let mut windowed = role_body("caio", "maker");
+    windowed["role"]["validUntil"] = json!(FAR);
+    let (status, body) = send(server, reqwest::Method::POST, "roles", &windowed).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, listed) = send(server, reqwest::Method::GET, "roles", &Value::Null).await;
+    assert_eq!(
+        listed["roles"],
+        json!([{"subject": {"kind": "user", "id": "caio"}, "role": {"role": "maker", "valid_until": FAR}}])
+    );
+    let (status, body) = revoke(server, "caio", "maker").await;
+    assert_eq!((status, &body["applied"]), (200, &json!(true)), "{body}");
+    assert_eq!(assign(server, "caio", "checker").await.0, 200);
+    assert_eq!(revoke(server, "caio", "checker").await.0, 200);
+}
+
+/// Who may not open `project.view` cannot lift a stored `deny` role either, whatever the body says of
+/// the role: not by revoking it, nor by giving it a window that is over.
+#[tokio::test]
+async fn a_stored_ban_is_not_lifted_by_what_the_body_claims() {
+    let policy = format!("{ROLES_POLICY}\ninvariant no_escalation {{\n}}\n");
+    let server = start_with("roles-ban", &policy, USE_ROLES, &[]);
+    wait_ready(&server).await;
+    assert_eq!(assign(&server, "dan", "banned").await.0, 200);
+    let over = json!({"role": "banned", "validUntil": 1});
+    let subject = json!({"kind": "user", "id": "dan"});
+    let claiming = json!({"kind": "user", "id": "dan", "roles": [over]});
+    for (method, subject, role) in [
+        (reqwest::Method::DELETE, &subject, json!({"role": "banned"})),
+        (reqwest::Method::DELETE, &claiming, over.clone()),
+        (reqwest::Method::POST, &subject, over.clone()),
+        (
+            reqwest::Method::POST,
+            &claiming,
+            json!({"role": "banned", "validUntil": 2}),
+        ),
+    ] {
+        let body = json!({"subject": subject, "role": role});
+        let (status, answer) = send(&server, method.clone(), "roles", &body).await;
+        assert_eq!(status, 422, "{method} {body}: {answer}");
+        assert_eq!(
+            answer["error"]["violations"][0]["invariant"], "no_escalation",
+            "{method} {body}: {answer}"
+        );
+        assert_eq!(view_as(&server, "dan", &["viewer"]).await, "deny");
+    }
+}
+
+/// A ban can be made longer by whoever could set it: nothing is lifted.
+#[tokio::test]
+async fn a_stored_ban_can_be_extended() {
+    let policy = format!("{ROLES_POLICY}\ninvariant no_escalation {{\n}}\n");
+    let server = start_with("roles-extend", &policy, USE_ROLES, &[]);
+    wait_ready(&server).await;
+    for (until, status) in [(FAR, 200), (FAR + 1, 200), (FAR, 422)] {
+        let mut ban = role_body("dan", "banned");
+        ban["role"]["validUntil"] = json!(until);
+        let (given, body) = send(&server, reqwest::Method::POST, "roles", &ban).await;
+        assert_eq!(given, status, "until {until}: {body}");
+    }
+    assert_eq!(assign(&server, "dan", "banned").await.0, 200);
+    assert_eq!(view_as(&server, "dan", &["viewer"]).await, "deny");
+}
+
+/// `maker` pays and `checker` approves, which nobody may do both. The principal `auditors` approves too,
+/// so a body that claims it would make the clash look older than the change.
+#[tokio::test]
+async fn a_claimed_principal_does_not_hide_a_clash() {
+    let mut policy = ROLES_POLICY
+        .replace("of = roles", "of = permissions")
+        .replace("members = [maker, checker]", "members = [project.pay, project.approve]");
+    for permission in ["pay", "approve"] {
+        policy += &format!("\npermission project.{permission} {{\n  targets = [project]\n}}\n");
+    }
+    for (id, subject, permission) in [
+        ("pays", "role maker", "pay"),
+        ("approves", "role checker", "approve"),
+        ("audits", "principal auditors", "approve"),
+    ] {
+        policy += &format!(
+            "\ngrant {id} {{\n  effect = allow\n  subject = {subject}\n  permission = project.{permission}\n  target = project\n}}\n"
+        );
+    }
+    let server = start_with("roles-principal", &policy, USE_ROLES, &[]);
+    wait_ready(&server).await;
+    assert_eq!(assign(&server, "caio", "maker").await.0, 200);
+    for principals in [json!([]), json!(["auditors"])] {
+        let mut second = role_body("caio", "checker");
+        second["subject"]["principals"] = principals;
+        let (status, body) = send(&server, reqwest::Method::POST, "roles", &second).await;
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(
+            body["error"]["violations"][0]["invariant"], "separation_of_duties",
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stored_roles_decide_in_authzen() {
+    let extra = format!("{USE_ROLES}[authzen]\nenabled = true\n");
+    let server = start_with("roles-authzen", ROLES_POLICY, &extra, &[]);
+    wait_ready(&server).await;
+    let ask = async || {
+        let answer = reqwest::Client::new()
+            .post(format!("{}/access/v1/evaluation", server.base))
+            .bearer_auth(DECIDE_KEY)
+            .json(
+                &json!({"subject": {"type": "user", "id": "ana"}, "action": {"name": "project.view"},
+                          "resource": {"type": "project", "id": "p1"}}),
+            )
+            .send()
+            .await
+            .unwrap();
+        answer.json::<Value>().await.unwrap()["decision"].clone()
+    };
+    assert_eq!(ask().await, json!(false));
+    assert_eq!(assign(&server, "ana", "viewer").await.0, 200);
+    assert_eq!(ask().await, json!(true));
+    assert_eq!(assign(&server, "ana", "banned").await.0, 200);
+    assert_eq!(ask().await, json!(false));
+}
+
+#[tokio::test]
+async fn stored_roles_decide_in_memory() {
+    stored_roles_decide(&start_with("roles-mem", ROLES_POLICY, USE_ROLES, &[])).await;
+}
+
+#[tokio::test]
+async fn stored_roles_decide_over_redis() {
+    let Ok(url) = std::env::var("STRIG_REDIS_URL") else {
+        return;
+    };
+    let store = format!(
+        "[store]\nkind = \"redis\"\nuse_roles = true\n[store.redis]\nprefix = \"strig-serverd-roles-{}\"\npoll_ms = 200\n",
+        std::process::id()
+    );
+    let server = start_with("roles-redis", ROLES_POLICY, &store, &[("STRIG_REDIS_URL", url)]);
+    stored_roles_decide(&server).await;
+}
+
+#[tokio::test]
+async fn stored_roles_decide_over_postgres_and_do_not_help_the_writer() {
+    let Ok(url) = std::env::var("STRIG_PG_URL") else { return };
+    let url = fresh_database(&url, "serverd_roles").await;
+    let store = PG_STORE.replace("[store]\n", USE_ROLES);
+    let envs = [("STRIG_DATABASE_URL", url.clone())];
+    let server = start_with("roles-pg", ROLES_POLICY, &store, &envs);
+    stored_roles_decide(&server).await;
+    let mut own = grant("own");
+    own["subject"] = json!({"kind": "role", "id": "maker"});
+    assert_eq!(post_grant(&server, &own).await, 200);
+
+    // The write key acts as `user:w`. Its roles are stored by hand, as nobody assigns their own.
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    for role in ["viewer", "maker"] {
+        strig_postgres::PgTables::default()
+            .assign_role(&client, &strig::Subject::user("w"), &strig::RoleAssignment::new(role))
+            .await
+            .unwrap();
+    }
+    own["id"] = json!("own-2");
+    assert_eq!(
+        post_grant(&server, &own).await,
+        422,
+        "a grant of a role the writer holds"
+    );
+    own["subject"]["id"] = json!("checker");
+    assert_eq!(post_grant(&server, &own).await, 200);
+
+    let needs_view = format!(
+        "{ROLES_POLICY}\ninvariant require_permission {{\n  permission = project.view\n  resource = project:p1\n}}\n"
+    );
+    let server = start_with("roles-pg-help", &needs_view, &store, &envs);
+    wait_ready(&server).await;
+    assert_eq!(view_as(&server, "w", &[]).await, "allow", "the stored role decides");
+    own["id"] = json!("own-3");
+    assert_eq!(post_grant(&server, &own).await, 422, "and does not help the writer");
+}
