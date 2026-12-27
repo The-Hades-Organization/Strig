@@ -11,4 +11,4 @@ go get github.com/The-Hades-Organization/Strig/bindings/go@v1.1.0
 
 The module lives in a subdirectory of the repository, so Go resolves its versions from tags prefixed with that path: each release creates `bindings/go/vX.Y.Z` next to `vX.Y.Z`. Use the same `X.Y.Z` as the other packages; `@latest` finds the newest tag.
 
-See the repository README, section Go, for the API.
+See the [guide](https://github.com/The-Hades-Organization/Strig/blob/main/docs/guide/bindings.md#go) for the API.
