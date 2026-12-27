@@ -37,17 +37,16 @@ pub async fn reload_once(
     let current = source.policy().get().map(|p| p.fingerprint.clone());
     let candidate = match load(origin, version, auditor) {
         Ok(candidate) => candidate,
-        Err(error) => {
-            metrics::counter!("strig_policy_reload_total", "outcome" => "error").increment(1);
-            metrics::gauge!("strig_policy_last_reload_ok").set(0.0);
-            tracing::error!(error = %error, "the new policy is invalid; keeping the one in force");
-            return false;
-        }
+        Err(error) => return refused(&error),
     };
     if current.as_deref() == Some(candidate.fingerprint.as_str()) {
+        // The files say what is in force, also when they were broken and the previous ones came back.
+        metrics::gauge!("strig_policy_last_reload_ok").set(1.0);
         return false;
     }
-    source.backend().replace_seed(&candidate.grants, &candidate.tuples);
+    if let Err(error) = source.backend().replace_seed(&candidate.grants, &candidate.tuples) {
+        return refused(&error);
+    }
     tracing::info!(policy_hash = %candidate.policy_hash, "policy reloaded");
     source.policy().set(Arc::new(candidate));
     metrics::counter!("strig_policy_reload_total", "outcome" => "ok").increment(1);
@@ -56,6 +55,13 @@ pub async fn reload_once(
         tracing::warn!(error = %error, "the snapshot could not be rebuilt after the reload");
     }
     true
+}
+
+fn refused(error: &str) -> bool {
+    metrics::counter!("strig_policy_reload_total", "outcome" => "error").increment(1);
+    metrics::gauge!("strig_policy_last_reload_ok").set(0.0);
+    tracing::error!(error = %error, "the new policy cannot be used; keeping the one in force");
+    false
 }
 
 /// Polls the files (after fetching them, for a remote source) every `every` until shutdown.
