@@ -425,7 +425,7 @@ pub fn tls_acceptor(tls: &TlsSection) -> Result<TlsAcceptor, String> {
     ))
     .map_err(|e| format!("{}: {e}", tls.key.display()))?
     .ok_or_else(|| format!("{}: no private key", tls.key.display()))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crypto_provider();
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
@@ -434,6 +434,15 @@ pub fn tls_acceptor(tls: &TlsSection) -> Result<TlsAcceptor, String> {
         .map_err(|e| e.to_string())?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
+/// The TLS cryptography of the server, for its listeners and for Postgres.
+///
+/// rustls deprecated this provider for having no post-quantum key exchange, not for a flaw. The other one,
+/// aws-lc-rs, needs a C toolchain in every build of the image.
+#[allow(deprecated)]
+pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
 }
 
 /// Time a new connection has to finish the TLS handshake and send its first request.

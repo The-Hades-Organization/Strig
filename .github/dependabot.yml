@@ -7,6 +7,17 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+    # The recorder of an application has to be on the same `metrics` minor as the crates, or it records
+    # nothing and says nothing. Move them together, once `metrics-exporter-opentelemetry` has.
+    ignore:
+      - dependency-name: metrics
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: metrics-util
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: metrics-exporter-prometheus
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: metrics-exporter-opentelemetry
+        update-types: ["version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

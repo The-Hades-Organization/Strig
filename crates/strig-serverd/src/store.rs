@@ -512,7 +512,7 @@ fn pg_tls() -> Result<tokio_postgres_rustls::MakeRustlsConnect, String> {
     for cert in native.certs {
         let _ = roots.add(cert);
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::app::crypto_provider();
     let tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
