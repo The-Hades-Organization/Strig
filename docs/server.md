@@ -254,9 +254,10 @@ With `store.use_roles = true` they take part:
 - **Whoever writes.** A stored role never gives the writer a right: a rule that asks the actor for a permission does not
   count it. It does count against them: `no_self_management` refuses a change to a grant of a role they hold.
 
-Two limits remain. A change to a **grant** is not judged against the stored roles of the people it reaches: giving a
+Three limits remain. A change to a **grant** is not judged against the stored roles of the people it reaches: giving a
 permission to `role maker` does not look for who holds `maker` in the store. And `no_lockout` counts the members the
-policy lists, not the stored ones.
+policy lists, not the stored ones. Of the principals, role changes count only `authenticated`, and only for subjects of
+kind `user`: a clash that comes from a grant to another principal is not seen.
 
 It is off by default because turning it on gives effect to every role already stored, including those written while
 nothing read them. Before turning it on, review them with `GET /admin/v1/roles`; every instance that shares the store
