@@ -20,7 +20,7 @@ engine.apply({ actor, current, mutation: { add: grant }, invariants, audit: { le
 
 On Node and Bun, `load()` tries the native module and falls back to wasm. Set `STRIG_BACKEND=native` or `STRIG_BACKEND=wasm` to force one.
 
-The native module ships as one small package per platform, installed by npm as an optional dependency of `@the-hades-organization/strig` (a typical install is about 2 MB to download and 8 MB on disk):
+The native module ships as one small package per platform, installed by npm as an optional dependency of `@the-hades-organization/strig` (on Linux x64, about 5 MB to download and 19 MB on disk):
 
 | Platform | Package |
 | --- | --- |
