@@ -1,8 +1,12 @@
+import { createRequire } from 'node:module';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { scopeFromString } from '@the-hades-organization/strig';
 import type { PolicyLanguage } from '@the-hades-organization/strig';
 import { z } from 'zod';
 import type { Loaded } from './policy.js';
+
+// Resolved from dist/src, in the repository and in the published package alike.
+const { version } = createRequire(import.meta.url)('../../package.json') as { version: string };
 
 const subjectArg = z
   .union([z.string(), z.object({ kind: z.string(), id: z.string().optional() }).passthrough()])
@@ -42,7 +46,7 @@ const guard = (extra: Record<string, unknown>, fn: () => unknown): Reply => {
 
 /** The server, with the policy already loaded. Connect it to a transport. */
 export function createServer(loaded: Loaded): McpServer {
-  const server = new McpServer({ name: 'strig', version: '0.1.0' });
+  const server = new McpServer({ name: 'strig', version });
   const question = (args: { subject: string | object; permission: string; resource: string }) => ({
     subject: loaded.subject(args.subject as never),
     permission: args.permission,

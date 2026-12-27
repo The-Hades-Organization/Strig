@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `strig-mcp`: the server reports the version of its package to the client. It said `0.1.0` in every version.
 - Docs: the `strig-server` quick start without a configuration file passes `--auth-decide none`, without which the server refuses to start, and the image table lists only the tags the release creates.
 
 ## [1.2.0] - 2026-12-27

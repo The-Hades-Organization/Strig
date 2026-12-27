@@ -1,5 +1,6 @@
 // Calls every tool of the server through the protocol, against the example policy.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -30,6 +31,12 @@ test('the server lists its tools', async () => {
   const client = await connect();
   const names = (await client.listTools()).tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, ['check', 'convert', 'explain', 'lint', 'list', 'who_can', 'why_not']);
+});
+
+test('the server reports the version of its package', async () => {
+  const client = await connect();
+  const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  assert.deepEqual(client.getServerVersion(), { name: 'strig', version });
 });
 
 test('check answers from the policy file', async () => {
