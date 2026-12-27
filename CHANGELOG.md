@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: the guide says that the `strig-inspect` window uses `zbus` 5, which has a known denial of service on the same D-Bus (RUSTSEC-2026-0724), and that a build with `--no-default-features` does not include it ([#176](https://github.com/The-Hades-Organization/Strig/issues/176)).
+
+### Fixed
+
+- Docs: the `strig-server` quick start without a configuration file passes `--auth-decide none`, without which the server refuses to start, and the image table lists only the tags the release creates.
+
 ## [1.2.0] - 2026-12-27
 
 ### Added
