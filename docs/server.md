@@ -38,7 +38,7 @@ strig-server --config strig.toml
 Without a configuration file, flags and environment variables are enough for a first run:
 
 ```sh
-strig-server --policy-dir ./policy --allow-unauthenticated --listen 127.0.0.1:8080
+strig-server --policy-dir ./policy --auth-decide none --allow-unauthenticated --listen 127.0.0.1:8080
 ```
 
 This logs a warning at start: a server without authentication answers anyone who can reach it.
@@ -357,8 +357,8 @@ other release artifacts.
 
 | Tag | Content |
 |---|---|
-| `X.Y.Z`, `X.Y`, `X`, `latest` | distroless static, non-root (uid 65532), the binary only; a pre-release never moves `latest` |
-| `X.Y.Z-git` | the same plus the `git` program, for `reload.git` |
+| `X.Y.Z`, `latest` | distroless static, non-root (uid 65532), the binary only; a pre-release never moves `latest` |
+| `X.Y.Z-git`, `latest-git` | the same plus the `git` program, for `reload.git` |
 
 ```sh
 docker run --rm -p 8080:8080 \
@@ -409,7 +409,7 @@ Postgres or Redis when `write.enabled` is on.
 | Symptom | Cause and fix |
 |---|---|
 | Non-zero exit at start | the configuration or the policy was refused (run `--check`), or the store could not be reached (`--check` does not contact it) |
-| `auth.decide: not set` | no authentication was chosen; set a mode, or `--allow-unauthenticated` on purpose |
+| `auth.decide: set a mode` | no authentication was chosen; set a mode, or `--auth-decide none --allow-unauthenticated` on purpose |
 | `/readyz` turns `503` | the last read of the store failed; decisions continue on the last data read |
 | `401` on every call | wrong secret, or the key lacks the scope of the route group |
 | `403` with a valid token | the token has no `strig:decide` / `strig:write` scope, or the scope claim is named differently: set `jwt.scope_claim` |
