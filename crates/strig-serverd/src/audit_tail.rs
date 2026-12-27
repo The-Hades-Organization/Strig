@@ -18,15 +18,14 @@ const CHUNK: u64 = 64 * 1024;
 ///
 /// The file cannot be read, or its last complete line is not a record.
 pub fn last_hash(path: &Path, repair: bool) -> io::Result<Option<String>> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
+    // A pipe or a terminal has no past to read, and opening a pipe to look would wait for a writer.
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_file() => {}
+        Ok(_) => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
-    };
-    // A pipe or a terminal has no past to read.
-    if !file.metadata()?.is_file() {
-        return Ok(None);
     }
+    let mut file = File::open(path)?;
     let mut start = file.metadata()?.len();
     let mut tail = Vec::new();
     // Read back until the tail holds a whole line: two line breaks, or the beginning of the file.
@@ -105,6 +104,25 @@ mod tests {
         assert_eq!(hash(true), None);
         std::fs::write(&path, "not a record\n").unwrap();
         assert!(last_hash(&path, true).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_not_opened_to_be_read() {
+        let path = std::env::temp_dir().join(format!("strig-tail-{}.fifo", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (sent, answer) = std::sync::mpsc::channel();
+        let pipe = path.clone();
+        std::thread::spawn(move || sent.send(last_hash(&pipe, true).unwrap()));
+        assert_eq!(answer.recv_timeout(std::time::Duration::from_secs(10)), Ok(None));
         std::fs::remove_file(path).unwrap();
     }
 }

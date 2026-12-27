@@ -32,6 +32,17 @@ await store.setRoles('ci', []); // unless a user has that id too
 The file becomes version 2, which earlier releases refuse (`STORE_VERSION`): update every process that opens it first.
 Code that persists `roleDelta` itself should pass `{ kind: delta.subjectKind, id: delta.subjectId }`.
 
+### A pending store of your own undoes a failed `persist`
+
+`Approvals`, `Elevations.approve` and a break-glass `Elevations.request` (JavaScript) now record the step before
+`persist` runs. If your application has its own `PendingStore`, implement the two new optional methods, `reopen` and
+`retract`, which take the record back when `persist` throws. Without them the request stays decided with nothing
+applied, and trying again answers `NOT_PENDING`. The stores of the package have both.
+
+### The Go module needs Go 1.25
+
+Update Go before the module. The API and the decisions do not change.
+
 ### `strig-server`
 
 - A write with an unknown field answers `400 unknown_field`. Correct the name.
@@ -41,8 +52,15 @@ Code that persists `roleDelta` itself should pass `{ kind: delta.subjectKind, id
   through the service), or remove the key. A `config` of your own does not change.
 - A token is refused before its `nbf`, and every token once the key set could not be read for `jwks_max_stale_secs`
   past `jwks_ttl_secs`.
-- The records in `audit.path` have the `forensic` level, with a hash chain. Start a new file to have it verify from
-  the first line: the records of earlier versions have no hash.
+- Audit records have the `forensic` level, with a hash chain, in `audit.path` and on standard output: they now carry
+  the whole actor, attributes included. Start a new file to have it verify from the first line: the records of earlier
+  versions have no hash.
+- `audit.path` is read at start to continue the chain. The process needs read permission on it, a last record that is
+  not JSON stops the start, and each instance needs a file of its own.
+- An idle HTTP/1.1 connection is closed after 75 seconds. Give a proxy in front a shorter idle time for its upstream
+  connections, so that it does not reuse one being closed.
+- One Postgres operation has `store.postgres.timeout_ms` (30 seconds) to end, and reading every grant and tuple is one.
+  Raise it if the first load of a large base takes longer.
 
 ## 0.10 → 1.0
 
