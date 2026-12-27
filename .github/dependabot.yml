@@ -11,9 +11,22 @@ updates:
     directory: /
     schedule:
       interval: monthly
+  # The Angular entry is compiled with the oldest Angular compiler that still gets updates, so that it
+  # links in applications on older versions, and that compiler accepts only TypeScript 5.9.
+  - package-ecosystem: npm
+    directory: /crates/strig-node/js
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "@angular/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directories:
-      - /crates/strig-node/js
       - /editors/vscode
       - /playground
       - /examples/nextjs

@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - `strig-server`: `Snapshot::with_roles`, for a `DecisionSource` that keeps the roles of its subjects.
 - `strig-postgres` and `strig-redis`: `PgTables::all_roles` and `RedisStore::all_roles`.
 
+### Changed
+
+- Dev, example and editor dependencies: `@types/jsdom` 30 and patch updates in the binding; TypeScript 7.1 in the playground and the examples; Next.js 16.5; `vscode-languageclient` 12 in the VS Code extension, which now needs VS Code 1.91. An override gives the packager of the extension `minimatch` 11, as the two advisories open against it have no fix in the 10 line `@vscode/vsce` asks for. The binding stays on Angular 20 and TypeScript 5.9, the pair its Angular entry is compiled with. Nothing here ships in the published packages.
+
 ### Fixed
 
 - `strig-server`: with the memory store, a policy reload keeps the grants and tuples written or removed through the write API, a `deny` included, instead of going back to those of the files. A reload whose files bring another version of an entry the API wrote or removed is refused like an invalid policy, with the entry named in the log ([#156](https://github.com/The-Hades-Organization/Strig/issues/156)).
