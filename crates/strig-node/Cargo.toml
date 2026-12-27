@@ -38,7 +38,7 @@ wasm-bindgen = { version = "=0.2.130", optional = true }
 serde-wasm-bindgen = { version = "0.6", optional = true }
 js-sys = { version = "0.3", optional = true }
 # Linked only so the RNG of the RSA/ECDSA crates (never called when verifying) builds for wasm32-unknown-unknown.
-getrandom = { version = "0.2", features = ["js"], optional = true }
+getrandom = { version = "0.4", default-features = false, features = ["wasm_js"], optional = true }
 
 [build-dependencies]
 napi-build = "2"
