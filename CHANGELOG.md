@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-27
+
 ### Security
 
 What may need action is in [docs/migration.md](docs/migration.md).
@@ -372,7 +374,8 @@ Before, after and the step to take for each of these, including the `DSL_SCHEMA`
 - `themis-node`: JavaScript bindings (N-API for Node and Bun, WebAssembly for the browser), real-time client and server in JS.
 - `themis-inspect`: inspector with evaluation trace, grant simulation, access matrix and audit trail reading, as terminal commands and an optional gpui window.
 
-[Unreleased]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/The-Hades-Organization/Strig/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/The-Hades-Organization/Strig/compare/v0.10.0...v1.0.0

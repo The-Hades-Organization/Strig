@@ -4,7 +4,7 @@ What to change in your code when you upgrade, release by release. The newest rel
 [changelog](../CHANGELOG.md) lists every change; this page shows the before, the after and the step for the ones that
 need action. The rules for what counts as breaking are in [versioning.md](versioning.md).
 
-## 1.0.2 → next
+## 1.0.2 → 1.1.0
 
 ### An access with an end is handed out with an end
 

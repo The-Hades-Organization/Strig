@@ -126,8 +126,8 @@ All crates except `strig-inspect`, `strig-node`, `strig-python`, `strig-wasi` an
 
 ```toml
 [dependencies]
-strig = "1.0"
-strig-sync = "1.0"
+strig = "1.1"
+strig-sync = "1.1"
 ```
 
 ## Concepts
@@ -895,8 +895,8 @@ Authentication is closed by default and per route group (decision, write, metric
 Every crate has an optional `tracing` feature, off by default. It adds spans through [`tracing`](https://docs.rs/tracing) and metrics through the [`metrics`](https://docs.rs/metrics) facade, so you pick the backend: Prometheus, OpenTelemetry or your own recorder. The features chain (`strig-sync/tracing` turns on `strig/tracing`, `strig-postgres/tracing` and `strig-redis/tracing` turn on `strig-sync/tracing`, `strig-server/tracing` turns on `strig/tracing`).
 
 ```toml
-strig = { version = "1.0", features = ["tracing"] }
-strig-server = { version = "1.0", features = ["tracing"] }
+strig = { version = "1.1", features = ["tracing"] }
+strig-server = { version = "1.1", features = ["tracing"] }
 ```
 
 With the feature off nothing is compiled in: the instrumented entry points are the plain calls. With it on and no subscriber or recorder installed, a decision costs about 110 ns more (`decide/simple`: 518 ns off, 630 ns on, against 517 ns before the feature existed; the bigger operations are within noise). The core still does no IO and still compiles to WebAssembly with and without the feature; there the decision latency histogram is not recorded, because `std::time::Instant` is not available on `wasm32-unknown-unknown`. The JavaScript binding is not instrumented yet.
@@ -1364,7 +1364,7 @@ To build it from the repository: `pip install maturin && cd crates/strig-python 
 `github.com/The-Hades-Organization/Strig/bindings/go` is the Go binding over the same engine and the same JSON `EngineSpec` as the other APIs. It runs the engine compiled to WebAssembly (`crates/strig-wasi`, a plain C ABI with JSON in and out) on [wazero](https://wazero.io), pure Go with no cgo, and the module is embedded with `go:embed`. Go 1.25 or later.
 
 ```sh
-go get github.com/The-Hades-Organization/Strig/bindings/go@v1.0.2
+go get github.com/The-Hades-Organization/Strig/bindings/go@v1.1.0
 ```
 
 The module lives in a subdirectory, so Go resolves its versions from tags prefixed with that directory: each release creates `bindings/go/vX.Y.Z` next to `vX.Y.Z` (the module proxy cannot see the plain `vX.Y.Z` for it). Ask for the same `X.Y.Z` as the other packages; `go get ...@latest` finds the newest one.
@@ -1563,8 +1563,8 @@ strig test policies/ --junit test-results/strig.xml   # exit 1 on a failure, 2 o
 ```
 
 ```yaml
-- uses: The-Hades-Organization/Strig/.github/actions/strig-test@v1.0.2
-  with: { path: policies, version: 1.0.2 }
+- uses: The-Hades-Organization/Strig/.github/actions/strig-test@v1.1.0
+  with: { path: policies, version: 1.1.0 }
 ```
 
 The same runner is `strig::dsl::testing` in Rust and `strig.runTests(policy, tests)` in JavaScript and `strig.dsl.run_tests(policy, tests)` in Python. The format, the

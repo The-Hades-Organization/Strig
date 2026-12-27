@@ -4,8 +4,8 @@ Compile-time macros for the Strig policy language: a policy that does not valida
 
 ```toml
 [dependencies]
-strig = { version = "1.0", features = ["dsl"] }
-strig-macros = "1.0"
+strig = { version = "1.1", features = ["dsl"] }
+strig-macros = "1.1"
 ```
 
 ```rust
