@@ -96,8 +96,8 @@ A autenticação é fechada por padrão e por grupo de rotas (decisão, escrita,
 Todo crate tem uma feature `tracing` opcional, desligada por padrão. Ela traz spans pelo [`tracing`](https://docs.rs/tracing) e métricas pela fachada [`metrics`](https://docs.rs/metrics), então o backend é escolha sua: Prometheus, OpenTelemetry ou um recorder próprio. As features se encadeiam (`strig-sync/tracing` liga `strig/tracing`, `strig-postgres/tracing` e `strig-redis/tracing` ligam `strig-sync/tracing`, `strig-server/tracing` liga `strig/tracing`).
 
 ```toml
-strig = { version = "1.1", features = ["tracing"] }
-strig-server = { version = "1.1", features = ["tracing"] }
+strig = { version = "1.2", features = ["tracing"] }
+strig-server = { version = "1.2", features = ["tracing"] }
 ```
 
 Com a feature desligada nada é compilado: os pontos instrumentados são a chamada direta. Ligada e sem subscriber nem recorder instalado, uma decisão custa cerca de 110 ns a mais (`decide/simple`: 518 ns desligada, 630 ns ligada, contra 517 ns antes de a feature existir; as operações maiores ficam dentro do ruído). O núcleo continua sem IO e continua compilando para WebAssembly com e sem a feature; lá o histograma de latência de decisão não é gravado, porque `std::time::Instant` não existe em `wasm32-unknown-unknown`. O binding JavaScript ainda não é instrumentado.

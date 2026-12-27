@@ -192,7 +192,8 @@ jobs:
           REPO: ${{ github.server_url }}/${{ github.repository }}
         run: |
           tag="bindings/go/$GITHUB_REF_NAME"
-          sha="$(git ls-remote --tags "$REPO" "refs/tags/$tag^{}" "refs/tags/$tag" | cut -f1 | head -1)"
+          # An annotated tag has two lines, its own hash and then the commit's; a plain one has the commit's.
+          sha="$(git ls-remote --tags "$REPO" "refs/tags/$tag^{}" "refs/tags/$tag" | cut -f1 | tail -1)"
           if [ -z "$sha" ]; then
             echo "::error::$tag does not exist. Push it at the release commit: git tag $tag $GITHUB_SHA && git push origin $tag"
             exit 1

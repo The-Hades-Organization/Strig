@@ -47,7 +47,7 @@ Para compilar a partir do repositório: `pip install maturin && cd crates/strig-
 `github.com/The-Hades-Organization/Strig/bindings/go` é o binding de Go sobre o mesmo motor e o mesmo `EngineSpec` JSON das outras APIs. Roda o motor compilado para WebAssembly (`crates/strig-wasi`, uma ABI C simples com JSON na entrada e na saída) no [wazero](https://wazero.io), Go puro e sem cgo, e o módulo vai embutido com `go:embed`. Go 1.25 ou superior.
 
 ```sh
-go get github.com/The-Hades-Organization/Strig/bindings/go@v1.1.0
+go get github.com/The-Hades-Organization/Strig/bindings/go@v1.2.0
 ```
 
 O módulo fica num subdiretório, então o Go resolve as versões por tags com o prefixo desse diretório: cada release cria `bindings/go/vX.Y.Z` ao lado de `vX.Y.Z` (o proxy de módulos não enxerga o `vX.Y.Z` simples para ele). Peça o mesmo `X.Y.Z` dos outros pacotes; `go get ...@latest` acha o mais novo.

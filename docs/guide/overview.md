@@ -24,8 +24,8 @@ All crates except `strig-inspect`, `strig-node`, `strig-python`, `strig-wasi` an
 
 ```toml
 [dependencies]
-strig = "1.1"
-strig-sync = "1.1"
+strig = "1.2"
+strig-sync = "1.2"
 ```
 
 ## Concepts

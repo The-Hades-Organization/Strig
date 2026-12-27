@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-27
+
 ### Added
 
 - `strig-server`: with `store.use_roles = true`, the roles written through `/admin/v1/roles` count in decisions, besides the ones in the request, and governance judges role changes over them. Off by default, as it gives effect to every role already stored: review them before turning it on ([docs/server.md](docs/server.md#stored-roles), [#155](https://github.com/The-Hades-Organization/Strig/issues/155)).
@@ -16,6 +18,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Dev, example and editor dependencies: `@types/jsdom` 30 and patch updates in the binding; TypeScript 7.1 in the playground and the examples; Next.js 16.5; `vscode-languageclient` 12 in the VS Code extension, which now needs VS Code 1.91. An override gives the packager of the extension `minimatch` 11, as the two advisories open against it have no fix in the 10 line `@vscode/vsce` asks for. The binding stays on Angular 20 and TypeScript 5.9, the pair its Angular entry is compiled with. Nothing here ships in the published packages.
 - The `timestamp` feature verifies the ECDSA signatures of an RFC 3161 response with `p256` and `p384` 0.14 (they were 0.13), and the WebAssembly build takes its random source from `getrandom` 0.4. Nothing changes in the public API or in what is accepted. The native modules and `strig-server` are built with tokio 1.55, rustls 0.23.49 and napi 3.18, and the Go module is rebuilt with the new `Cargo.lock`.
 - Docs: the README is short, and what it had in depth is in `docs/guide`, in English and Portuguese. The old anchors of the README still lead to each topic. In the README on crates.io and npm, every link to a file goes to that file at the release tag; on crates.io they led to pages that do not exist.
+- Release: the check of the `bindings/go` tag reads the commit of an annotated tag. It failed for 1.1.0, whose tag points at the right commit.
 
 ### Fixed
 
@@ -392,7 +395,8 @@ Before, after and the step to take for each of these, including the `DSL_SCHEMA`
 - `themis-node`: JavaScript bindings (N-API for Node and Bun, WebAssembly for the browser), real-time client and server in JS.
 - `themis-inspect`: inspector with evaluation trace, grant simulation, access matrix and audit trail reading, as terminal commands and an optional gpui window.
 
-[Unreleased]: https://github.com/The-Hades-Organization/Strig/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/The-Hades-Organization/Strig/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/The-Hades-Organization/Strig/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.0...v1.0.1
