@@ -4,6 +4,21 @@ What to change in your code when you upgrade, release by release. The newest rel
 [changelog](../CHANGELOG.md) lists every change; this page shows the before, the after and the step for the ones that
 need action. The rules for what counts as breaking are in [versioning.md](versioning.md).
 
+## 1.1.0 → 1.2.0
+
+Nothing in the Rust, JavaScript, Python, Go or Java API needs a change. Two things to know if you run `strig-server`:
+
+- **Memory store and policy reloads.** Grants and tuples written or removed through the write API now stay after a reload.
+  If the files bring another version of an entry the API wrote or removed, the reload is refused, the policy in force
+  stays, and `strig_policy_last_reload_ok` goes to `0`. The log names the entry. The files take over in two cases, both
+  with a warning in the log: once they carry the very entry the API wrote, taking it out of them removes it, a `deny`
+  included; and once they drop an entry the API removed, bringing it back makes it apply again. See
+  [Policy reload](server.md#policy-reload).
+- **Stored roles.** They keep having no effect on decisions. To use them, review what is stored with
+  `GET /admin/v1/roles` and set `store.use_roles = true`. See [Stored roles](server.md#stored-roles).
+
+The VS Code extension needs VS Code 1.91 or newer.
+
 ## 1.0.2 → 1.1.0
 
 ### An access with an end is handed out with an end
