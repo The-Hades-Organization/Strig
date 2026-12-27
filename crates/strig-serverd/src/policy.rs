@@ -16,6 +16,8 @@ use strig::{Auditor, Engine, Governance, Grant, Tuple};
 pub struct LoadedPolicy {
     pub engine: Arc<Engine>,
     pub governance: Arc<Governance>,
+    /// The same rules without the audit, to try a change before it is judged for the record.
+    pub rehearsal: Arc<Governance>,
     /// Grants and tuples written in the policy files: what the memory store starts from, and the seed
     /// of an empty database.
     pub grants: Vec<Grant>,
@@ -144,16 +146,21 @@ fn build(
         .stamped_builder(version)
         .and_then(|builder| builder.build().map_err(strig::SpecError::from))
         .map_err(|e| e.to_string())?;
-    let mut governance = policy
-        .invariants
-        .iter()
-        .fold(Governance::new(), |governance, invariant| invariant.add_to(governance));
+    let rules = || {
+        policy
+            .invariants
+            .iter()
+            .fold(Governance::new(), |governance, invariant| invariant.add_to(governance))
+    };
+    let rehearsal = rules();
+    let mut governance = rules();
     if let Some(auditor) = auditor {
         governance = governance.audited(Arc::clone(auditor));
     }
     Ok(LoadedPolicy {
         engine: Arc::new(engine),
         governance: Arc::new(governance),
+        rehearsal: Arc::new(rehearsal),
         grants: policy.grants,
         tuples: policy.tuples,
         fingerprint,

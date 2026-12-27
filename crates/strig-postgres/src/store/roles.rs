@@ -1,7 +1,7 @@
 //! Role assignments per subject.
 
 use strig::{Anchor, RoleAssignment, Subject};
-use tokio_postgres::GenericClient;
+use tokio_postgres::{GenericClient, Row};
 
 use crate::query::{PgQueryError, PgTables, window_bound};
 
@@ -16,6 +16,23 @@ fn scope_columns(role: &RoleAssignment) -> Result<(&str, &str), PgQueryError> {
         }
         Some(Anchor { kind, id, .. }) => Ok((kind, id.as_deref().unwrap_or(""))),
     }
+}
+
+/// The assignment in the five columns of `row` from `first` on: role, scope and window.
+fn assignment(row: &Row, first: usize) -> RoleAssignment {
+    let scope_kind: String = row.get(first + 1);
+    let scope_id: String = row.get(first + 2);
+    let scope = (!scope_kind.is_empty()).then(|| match scope_id.is_empty() {
+        true => Anchor::kind_only(scope_kind),
+        false => Anchor::new(scope_kind, scope_id),
+    });
+    let from: Option<i64> = row.get(first + 3);
+    let until: Option<i64> = row.get(first + 4);
+    let mut assignment = RoleAssignment::new(row.get::<_, String>(first));
+    assignment.scope = scope;
+    assignment.valid_from = from.and_then(|v| u64::try_from(v).ok());
+    assignment.valid_until = until.and_then(|v| u64::try_from(v).ok());
+    assignment
 }
 
 fn require_id(subject: &Subject) -> Result<&str, PgQueryError> {
@@ -112,22 +129,30 @@ impl PgTables {
             self.qualified(&self.roles)
         );
         let rows = client.query(&sql, &[&kind, &id]).await?;
+        Ok(rows.iter().map(|row| assignment(row, 0)).collect())
+    }
+
+    /// Every stored assignment with the subject that holds it, ordered by subject, role and scope. The
+    /// subjects carry only their kind and id.
+    ///
+    /// # Errors
+    ///
+    /// [`PgQueryError::Database`] when the query fails.
+    pub async fn all_roles<C: GenericClient>(
+        &self,
+        client: &C,
+    ) -> Result<Vec<(Subject, RoleAssignment)>, PgQueryError> {
+        let sql = format!(
+            "SELECT subject_kind, subject_id, role, scope_kind, scope_id, valid_from, valid_until FROM {} \
+             ORDER BY subject_kind, subject_id, role, scope_kind, scope_id",
+            self.qualified(&self.roles)
+        );
+        let rows = client.query(&sql, &[]).await?;
         Ok(rows
             .iter()
             .map(|row| {
-                let scope_kind: String = row.get(1);
-                let scope_id: String = row.get(2);
-                let scope = (!scope_kind.is_empty()).then(|| match scope_id.is_empty() {
-                    true => Anchor::kind_only(scope_kind),
-                    false => Anchor::new(scope_kind, scope_id),
-                });
-                let from: Option<i64> = row.get(3);
-                let until: Option<i64> = row.get(4);
-                let mut assignment = RoleAssignment::new(row.get::<_, String>(0));
-                assignment.scope = scope;
-                assignment.valid_from = from.and_then(|v| u64::try_from(v).ok());
-                assignment.valid_until = until.and_then(|v| u64::try_from(v).ok());
-                assignment
+                let subject = Subject::of_kind(row.get::<_, String>(0), row.get::<_, String>(1));
+                (subject, assignment(row, 2))
             })
             .collect())
     }

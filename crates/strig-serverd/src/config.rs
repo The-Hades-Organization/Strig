@@ -88,6 +88,9 @@ pub enum StoreKind {
 #[serde(deny_unknown_fields, default)]
 pub struct StoreSection {
     pub kind: StoreKind,
+    /// The roles in the store count in decisions, besides those of the request, and governance sees
+    /// them. Off by default: turning it on gives effect to every role already stored.
+    pub use_roles: bool,
     pub postgres: PostgresSection,
     pub redis: RedisSection,
 }
@@ -631,8 +634,13 @@ impl Config {
         let mut out = String::new();
         let _ = write!(
             out,
-            "listen={} store={:?} authzen={} envoy={} write={}",
-            self.server.listen, self.store.kind, self.authzen.enabled, self.envoy.enabled, self.write.enabled
+            "listen={} store={:?} use_roles={} authzen={} envoy={} write={}",
+            self.server.listen,
+            self.store.kind,
+            self.store.use_roles,
+            self.authzen.enabled,
+            self.envoy.enabled,
+            self.write.enabled
         );
         out
     }

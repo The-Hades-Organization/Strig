@@ -695,7 +695,8 @@ fn decide(snapshot: &Snapshot, now: u64, request: &CheckRequest) -> Result<Check
 }
 
 /// One decision at `now`, with the request's `env` and the server clock in `env.now`, and the
-/// `contextual` tuples that hold for this decision only.
+/// `contextual` tuples that hold for this decision only. The subject also holds its stored roles, when
+/// the snapshot has them.
 pub(crate) fn decide_parts(
     snapshot: &Snapshot,
     now: u64,
@@ -713,7 +714,8 @@ pub(crate) fn decide_parts(
     if let Some(tuples) = &snapshot.tuples {
         ctx = ctx.with_tuples(tuples);
     }
-    let asked = Request::new(subject, permission, resource);
+    let subject = snapshot.holder(subject);
+    let asked = Request::new(&subject, permission, resource);
     Ok(snapshot.engine.decide(&ctx, &asked))
 }
 
@@ -728,9 +730,8 @@ fn list_filter(
     }
     let env = env_at(&request.env, run.now)?;
     let ctx = query_context(snapshot, &env, &request.contextual_tuples, run);
-    let filter = snapshot
-        .engine
-        .list(&ctx, &request.subject, &request.permission, &request.kind);
+    let subject = snapshot.holder(&request.subject);
+    let filter = snapshot.engine.list(&ctx, &subject, &request.permission, &request.kind);
     run.ensure_live()?;
     let (exact, shape, residual, warnings) = filter_parts(&filter, layout)?;
     let ids = request

@@ -393,17 +393,60 @@ impl RedisStore {
     /// [`RedisStoreError::Decode`] when one does not decode.
     pub async fn roles_of(&self, kind: &str, id: &str) -> Result<Vec<RoleAssignment>, RedisStoreError> {
         let mut con = self.con().await?;
-        let raw: Vec<(String, String)> = con.hgetall(self.roles_key(kind, id)).await.map_err(connection)?;
-        let mut rows = raw
-            .into_iter()
-            .map(|(field, json)| {
-                serde_json::from_str::<RoleAssignment>(&json)
-                    .map(|r| (field.clone(), r))
-                    .map_err(|e| decode(format!("role {field}: {e}")))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(rows.into_iter().map(|(_, r)| r).collect())
+        let raw = con.hgetall(self.roles_key(kind, id)).await.map_err(connection)?;
+        assignments(raw)
+    }
+
+    /// Every stored assignment with the subject that holds it, ordered by subject, role and scope. The
+    /// subjects carry only their kind and id.
+    ///
+    /// The subjects are found with `SCAN` over the whole database, so it costs more the more keys the
+    /// database has, those of other applications included. It is not one atomic read: an assignment
+    /// written meanwhile may be missing, and the revision moves with it. Read [`RedisStore::revision`]
+    /// before, and again after to know that nothing changed.
+    ///
+    /// # Errors
+    ///
+    /// [`RedisStoreError::Decode`] when a key or an assignment does not decode: no partial set is returned.
+    pub async fn all_roles(&self) -> Result<Vec<(Subject, RoleAssignment)>, RedisStoreError> {
+        let mut con = self.con().await?;
+        let start = self.key("roles:");
+        let pattern = format!("{}*", glob_literal(&start));
+        let mut keys = std::collections::BTreeSet::new();
+        let mut cursor = 0_u64;
+        loop {
+            let (next, found): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(&pattern)
+                .arg("COUNT")
+                .arg(SCAN_COUNT)
+                .query_async(&mut con)
+                .await
+                .map_err(connection)?;
+            keys.extend(found);
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+        let keys: Vec<String> = keys.into_iter().collect();
+        let mut out = Vec::new();
+        for chunk in keys.chunks(SCAN_COUNT) {
+            let mut pipe = redis::pipe();
+            for key in chunk {
+                pipe.hgetall(key);
+            }
+            let hashes: Vec<Vec<(String, String)>> = pipe.query_async(&mut con).await.map_err(connection)?;
+            for (key, raw) in chunk.iter().zip(hashes) {
+                let subject = key
+                    .strip_prefix(&start)
+                    .and_then(holder)
+                    .ok_or_else(|| decode(format!("the key {key} does not name a subject")))?;
+                out.extend(assignments(raw)?.into_iter().map(|role| (subject.clone(), role)));
+            }
+        }
+        Ok(out)
     }
 
     fn role_slot(&self, subject: &Subject, role: &RoleAssignment) -> Result<(String, String), RedisStoreError> {
@@ -539,6 +582,38 @@ impl RedisStore {
                 .then(|| role_change(subject, role)),
         })
     }
+}
+
+/// How many keys one `SCAN` step looks at, and how many hashes one round trip reads.
+const SCAN_COUNT: usize = 500;
+
+/// `text` as a glob pattern that matches only itself.
+fn glob_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The subject in `<len(kind)>:<kind>:<id>`, the end of a roles key.
+fn holder(text: &str) -> Option<Subject> {
+    let (len, rest) = text.split_once(':')?;
+    let len: usize = len.parse().ok()?;
+    let kind = rest.get(..len)?;
+    let id = rest.get(len..)?.strip_prefix(':')?;
+    Some(Subject::of_kind(kind, id))
+}
+
+/// The assignments of one roles hash, ordered by role and scope.
+fn assignments(mut raw: Vec<(String, String)>) -> Result<Vec<RoleAssignment>, RedisStoreError> {
+    raw.sort_by(|a, b| a.0.cmp(&b.0));
+    raw.into_iter()
+        .map(|(field, json)| serde_json::from_str(&json).map_err(|e| decode(format!("role {field}: {e}"))))
+        .collect()
 }
 
 /// The hash field of a tuple: its identity (object, relation, subject) as JSON, stable because the

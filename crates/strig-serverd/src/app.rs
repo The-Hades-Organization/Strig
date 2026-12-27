@@ -1,5 +1,6 @@
 //! The routers and the listeners: decisions, the write API, probes and metrics.
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -145,6 +146,22 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// `mutation` as governance has to see it: a subject whose roles change has the stored ones too.
+fn over_stored_roles<'a>(mutation: &'a Mutation, data: &Data) -> Cow<'a, Mutation> {
+    let subject = match mutation {
+        Mutation::AssignRole { subject, .. } | Mutation::RevokeRole { subject, .. } => data.holder(subject),
+        Mutation::Add(_) | Mutation::Remove { .. } => None,
+    };
+    let Some(holder) = subject else {
+        return Cow::Borrowed(mutation);
+    };
+    let mut mutation = mutation.clone();
+    if let Mutation::AssignRole { subject, .. } | Mutation::RevokeRole { subject, .. } = &mut mutation {
+        *subject = holder;
+    }
+    Cow::Owned(mutation)
+}
+
 /// Judges `op` (grants and roles go through the governance of the policy), writes it and refreshes
 /// the snapshot, so the answer already carries the revision a following check can require.
 async fn write(admin: &Admin, principal: &Principal, op: Op) -> Response {
@@ -157,11 +174,22 @@ async fn write(admin: &Admin, principal: &Principal, op: Op) -> Response {
     // (advisory lock, WATCH or mutex), so concurrent writers cannot each pass on stale data.
     let judge = |data: &Data| -> Result<(), Refused> {
         let Op::Mutation(mutation) = &op else { return Ok(()) };
+        let mutation = over_stored_roles(mutation, data);
         let tuples: strig::InMemoryTuples = data.tuples.iter().cloned().collect();
+        let now = now_ms();
+        // Whoever writes must pass without their stored roles, which never help them, and with them, as
+        // a role they hold can be one they may not manage. Of the two, a refusal is what is recorded.
+        let refused_with_roles = data.holder(&actor).filter(|holder| {
+            let judged = policy.rehearsal.at(now);
+            judged
+                .apply(&policy.engine, holder, &data.grants, &mutation, Some(&tuples))
+                .is_err()
+        });
+        let actor = refused_with_roles.as_ref().unwrap_or(&actor);
         policy
             .governance
-            .at(now_ms())
-            .apply(&policy.engine, &actor, &data.grants, mutation, Some(&tuples))
+            .at(now)
+            .apply(&policy.engine, actor, &data.grants, &mutation, Some(&tuples))
             .map(|_| ())
             .map_err(|violations| {
                 Refused(

@@ -12,7 +12,7 @@ use strig_postgres::{PgTables, notify};
 use strig_redis::RedisStore;
 use strig_sync::Change;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard};
-use tokio_postgres::Client;
+use tokio_postgres::{Client, GenericClient};
 
 use crate::config::{PostgresSection, RedisSection};
 
@@ -25,6 +25,21 @@ pub struct Data {
     pub revision: u64,
     pub grants: Vec<Grant>,
     pub tuples: Vec<Tuple>,
+    /// The stored roles, when `store.use_roles` says they count; otherwise empty.
+    pub roles: Vec<(Subject, RoleAssignment)>,
+}
+
+impl Data {
+    /// `subject` with the stored roles it does not already carry, or `None` when that changes nothing.
+    pub fn holder(&self, subject: &Subject) -> Option<Subject> {
+        let mut holder = subject.clone();
+        for (_, role) in self.roles.iter().filter(|(s, _)| s.id.is_some() && same(s, subject)) {
+            if !holder.roles.contains(role) {
+                holder.roles.push(role.clone());
+            }
+        }
+        (holder.roles.len() > subject.roles.len()).then_some(holder)
+    }
 }
 
 /// A change to the data the write API can make.
@@ -229,9 +244,30 @@ struct MemoryState {
 #[derive(Default)]
 pub struct MemoryBackend {
     state: Mutex<MemoryState>,
+    use_roles: bool,
 }
 
 impl MemoryBackend {
+    pub fn new(use_roles: bool) -> Self {
+        Self {
+            use_roles,
+            ..Self::default()
+        }
+    }
+
+    fn data(&self, state: &MemoryState) -> Data {
+        Data {
+            revision: state.revision,
+            grants: state.grants.to_vec(),
+            tuples: state.tuples.to_vec(),
+            roles: if self.use_roles {
+                state.roles.clone()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, MemoryState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -244,12 +280,7 @@ impl Backend for MemoryBackend {
     }
 
     async fn load(&self) -> Result<Data, String> {
-        let state = self.lock();
-        Ok(Data {
-            revision: state.revision,
-            grants: state.grants.to_vec(),
-            tuples: state.tuples.to_vec(),
-        })
+        Ok(self.data(&self.lock()))
     }
 
     async fn revision(&self) -> Result<u64, String> {
@@ -259,12 +290,7 @@ impl Backend for MemoryBackend {
     async fn commit(&self, op: &Op, judge: Judge<'_>) -> Result<Option<Change>, WriteError> {
         let mut state = self.lock();
         if matches!(op, Op::Mutation(_)) {
-            judge(&Data {
-                revision: state.revision,
-                grants: state.grants.to_vec(),
-                tuples: state.tuples.to_vec(),
-            })
-            .map_err(WriteError::Refused)?;
+            judge(&self.data(&state)).map_err(WriteError::Refused)?;
         }
         let change = match op {
             Op::Mutation(Mutation::Add(grant)) => {
@@ -364,6 +390,7 @@ pub struct PostgresBackend {
     channel: String,
     /// Time one operation may take before the connection is given up.
     patience: Duration,
+    use_roles: bool,
 }
 
 impl PostgresBackend {
@@ -372,7 +399,7 @@ impl PostgresBackend {
     /// # Errors
     ///
     /// The connection, the migration or an invalid name.
-    pub async fn connect(url: &str, section: &PostgresSection) -> Result<Self, String> {
+    pub async fn connect(url: &str, section: &PostgresSection, use_roles: bool) -> Result<Self, String> {
         let client = pg_connect(url).await?;
         let tables = PgTables::new(&section.grants_table, &section.tuples_table).map_err(|e| e.to_string())?;
         if section.migrate {
@@ -401,6 +428,7 @@ impl PostgresBackend {
             sequence: section.revision_sequence.clone(),
             channel: section.channel.clone(),
             patience: Duration::from_millis(section.timeout_ms),
+            use_roles,
         })
     }
 
@@ -520,17 +548,23 @@ async fn pg_open(url: &str) -> Result<Client, String> {
 }
 
 impl PostgresBackend {
-    async fn load_on(&self, client: &Client) -> Result<Data, String> {
+    async fn load_on<C: GenericClient + Sync>(&self, client: &C) -> Result<Data, String> {
         let revision = strig_postgres::current_revision(client, &self.sequence, "strig")
             .await
             .map_err(|e| e.to_string())?
             .value();
         let grants = self.tables.all_grants(client).await.map_err(|e| e.to_string())?;
         let tuples = self.tables.all_tuples(client).await.map_err(|e| e.to_string())?;
+        let roles = if self.use_roles {
+            self.tables.all_roles(client).await.map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
         Ok(Data {
             revision,
             grants,
             tuples,
+            roles,
         })
     }
 
@@ -547,18 +581,7 @@ impl PostgresBackend {
         // when this transaction writes. A refusal drops the transaction and releases the lock.
         self.tables.lock_governance(&tx).await.map_err(|e| e.to_string())?;
         if matches!(op, Op::Mutation(_)) {
-            let revision = strig_postgres::current_revision(&tx, &self.sequence, "strig")
-                .await
-                .map_err(|e| e.to_string())?
-                .value();
-            let grants = self.tables.all_grants(&tx).await.map_err(|e| e.to_string())?;
-            let tuples = self.tables.all_tuples(&tx).await.map_err(|e| e.to_string())?;
-            judge(&Data {
-                revision,
-                grants,
-                tuples,
-            })
-            .map_err(WriteError::Refused)?;
+            judge(&self.load_on(&tx).await?).map_err(WriteError::Refused)?;
         }
         let change = match op {
             Op::Mutation(mutation) => self
@@ -665,13 +688,14 @@ pub struct RedisBackend {
     transport: strig_redis::RedisTransport,
     /// Governed writes are a read-modify-write: one at a time in this process.
     write: AsyncMutex<()>,
+    use_roles: bool,
 }
 
 impl RedisBackend {
     /// # Errors
     ///
     /// The url, an unreachable Redis or a store of another schema version.
-    pub async fn connect(url: &str, section: &RedisSection) -> Result<Self, String> {
+    pub async fn connect(url: &str, section: &RedisSection, use_roles: bool) -> Result<Self, String> {
         let store = RedisStore::new(url, &section.prefix).map_err(|e| e.to_string())?;
         store.init().await.map_err(|e| e.to_string())?;
         let transport = strig_redis::RedisTransport::new(url, section.channel.clone()).map_err(|e| e.to_string())?;
@@ -679,9 +703,55 @@ impl RedisBackend {
             store,
             transport,
             write: AsyncMutex::new(()),
+            use_roles,
         })
     }
+
+    async fn roles(&self) -> Result<Vec<(Subject, RoleAssignment)>, String> {
+        if !self.use_roles {
+            return Ok(Vec::new());
+        }
+        self.store.all_roles().await.map_err(|e| e.to_string())
+    }
+
+    /// Judges and writes a grant or role change. The snapshot the store hands the judge has no roles, so
+    /// they are read before it, and count only if the revision has not moved since: every role written
+    /// moves it.
+    async fn commit_governed(&self, mutation: &Mutation, judge: Judge<'_>) -> Result<Option<Change>, WriteError> {
+        use strig_redis::GuardedError;
+        for _ in 0..ROLE_ATTEMPTS {
+            let before = self.store.revision().await.map_err(|e| e.to_string())?;
+            let roles = self.roles().await?;
+            let written = self
+                .store
+                .commit_mutation_guarded(mutation, |snapshot| {
+                    if self.use_roles && snapshot.revision != before {
+                        return Err(None);
+                    }
+                    judge(&Data {
+                        revision: snapshot.revision,
+                        grants: snapshot.grants.clone(),
+                        tuples: snapshot.tuples.clone(),
+                        roles: roles.clone(),
+                    })
+                    .map_err(Some)
+                })
+                .await;
+            return match written {
+                Err(GuardedError::Refused(None)) => continue,
+                Err(GuardedError::Refused(Some(refused))) => Err(WriteError::Refused(refused)),
+                Err(GuardedError::Store(e)) => Err(WriteError::Store(e.to_string())),
+                Ok(change) => Ok(change),
+            };
+        }
+        Err(WriteError::Store(
+            "redis: the roles kept changing while a write was judged".into(),
+        ))
+    }
 }
+
+/// How many times a write is judged again because the store changed after its roles were read.
+const ROLE_ATTEMPTS: usize = 16;
 
 #[async_trait]
 impl Backend for RedisBackend {
@@ -695,6 +765,8 @@ impl Backend for RedisBackend {
             revision: snapshot.revision,
             grants: snapshot.grants,
             tuples: snapshot.tuples,
+            // Read after the revision, like the rest: a later write moves it and the poller reloads.
+            roles: self.roles().await?,
         })
     }
 
@@ -703,24 +775,10 @@ impl Backend for RedisBackend {
     }
 
     async fn commit(&self, op: &Op, judge: Judge<'_>) -> Result<Option<Change>, WriteError> {
-        use strig_redis::GuardedError;
         use strig_sync::Transport as _;
         let change = match op {
             // WATCH on the revision: judged against the snapshot the write lands on, or retried.
-            Op::Mutation(mutation) => self
-                .store
-                .commit_mutation_guarded(mutation, |snapshot| {
-                    judge(&Data {
-                        revision: snapshot.revision,
-                        grants: snapshot.grants.clone(),
-                        tuples: snapshot.tuples.clone(),
-                    })
-                })
-                .await
-                .map_err(|e| match e {
-                    GuardedError::Refused(refused) => WriteError::Refused(refused),
-                    GuardedError::Store(e) => WriteError::Store(e.to_string()),
-                })?,
+            Op::Mutation(mutation) => self.commit_governed(mutation, judge).await?,
             Op::PutTuple(tuple) => {
                 self.store.put_tuple(tuple).await.map_err(|e| e.to_string())?;
                 Some(tuple_change(tuple))
@@ -767,15 +825,16 @@ impl Backend for RedisBackend {
 /// Whatever the connection or the schema check returns.
 pub async fn open(config: &crate::config::Config) -> Result<Arc<dyn Backend>, String> {
     use crate::config::StoreKind;
+    let use_roles = config.store.use_roles;
     Ok(match config.store.kind {
-        StoreKind::Memory => Arc::new(MemoryBackend::default()),
+        StoreKind::Memory => Arc::new(MemoryBackend::new(use_roles)),
         StoreKind::Postgres => {
             let url = config.store.postgres.url.as_deref().unwrap_or_default();
-            Arc::new(PostgresBackend::connect(url, &config.store.postgres).await?)
+            Arc::new(PostgresBackend::connect(url, &config.store.postgres, use_roles).await?)
         }
         StoreKind::Redis => {
             let url = config.store.redis.url.as_deref().unwrap_or_default();
-            Arc::new(RedisBackend::connect(url, &config.store.redis).await?)
+            Arc::new(RedisBackend::connect(url, &config.store.redis, use_roles).await?)
         }
     })
 }

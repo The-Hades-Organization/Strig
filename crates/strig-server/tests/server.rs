@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use strig::{Grant, Resource, Subject, SubjectMatcher, TargetSelector};
+use strig::{Anchor, Grant, Resource, RoleAssignment, Subject, SubjectMatcher, TargetSelector};
 use strig_server::{BrokenClock, DecisionServer, ManualClock, MemorySource, ServerConfig, Snapshot, TIMEOUT_HEADER};
 use support::*;
 
@@ -441,4 +441,70 @@ fn the_server_default_limits_are_tighter_than_the_engine() {
         ServerConfig::default().with_max_concurrent_work(0).max_concurrent_work,
         1
     );
+}
+
+/// A server where the role `viewer` reads documents and `banned` is denied, with `roles` stored.
+fn with_stored_roles(roles: Vec<(Subject, RoleAssignment)>) -> axum::Router {
+    let document = || TargetSelector::kind("document");
+    let grants = vec![
+        Grant::allow("read", SubjectMatcher::role("viewer"), "document.view", document()),
+        Grant::deny("ban", SubjectMatcher::role("banned"), "document.view", document()),
+    ];
+    let snapshot = Snapshot::new(engine(), grants).with_roles(roles);
+    DecisionServer::new(Arc::new(MemorySource::new(snapshot)))
+        .with_clock(Arc::new(ManualClock::new(NOW)))
+        .router()
+}
+
+async fn effect(router: &axum::Router, subject: &Subject) -> String {
+    let mut body = check_body("x", "d1");
+    body["subject"] = serde_json::to_value(subject).unwrap();
+    let (status, answer) = send(router, json_post("/v1/check", &body)).await;
+    assert_eq!(status, StatusCode::OK);
+    answer["decision"]["effect"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn stored_roles_add_to_those_of_the_request() {
+    let ana = Subject::user("ana");
+    let router = with_stored_roles(vec![(ana.clone(), RoleAssignment::new("viewer"))]);
+    assert_eq!(effect(&router, &ana).await, "allow");
+    // another id, the same id of another kind, and nobody at all hold nothing
+    assert_eq!(effect(&router, &Subject::user("bia")).await, "deny");
+    assert_eq!(effect(&router, &Subject::of_kind("service", "ana")).await, "deny");
+    assert_eq!(effect(&router, &Subject::anonymous()).await, "deny");
+    // the roles of the request still count
+    assert_eq!(
+        effect(&router, &Subject::user("bia").with_role("viewer")).await,
+        "allow"
+    );
+
+    let body = json!({
+        "subject": serde_json::to_value(&ana).unwrap(),
+        "permission": "document.view",
+        "kind": "document",
+        "resources": [serde_json::to_value(document("d1")).unwrap()],
+    });
+    let (status, answer) = send(&router, json_post("/v1/list", &body)).await;
+    assert_eq!((status, &answer["ids"]), (StatusCode::OK, &json!(["d1"])), "{answer}");
+}
+
+#[tokio::test]
+async fn a_stored_role_that_is_denied_beats_the_request() {
+    let ana = Subject::user("ana");
+    let router = with_stored_roles(vec![(ana.clone(), RoleAssignment::new("banned"))]);
+    assert_eq!(effect(&router, &ana.with_role("viewer")).await, "deny");
+}
+
+#[tokio::test]
+async fn a_stored_role_holds_only_in_its_scope_and_window() {
+    let ana = Subject::user("ana");
+    for role in [
+        RoleAssignment::in_scope("viewer", Anchor::new("document", "other")),
+        RoleAssignment::new("viewer").valid_until(NOW - 1),
+        RoleAssignment::new("viewer").valid_from(NOW + 1),
+    ] {
+        let router = with_stored_roles(vec![(ana.clone(), role)]);
+        assert_eq!(effect(&router, &ana).await, "deny");
+    }
 }
