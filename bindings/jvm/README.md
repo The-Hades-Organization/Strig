@@ -5,4 +5,4 @@ The [Strig](https://github.com/The-Hades-Organization/Strig) authorization engin
 > [!WARNING]
 > Experimental: this binding has no semver guarantee yet and can change in a minor version. See [what 1.0 guarantees](https://github.com/The-Hades-Organization/Strig/blob/main/docs/versioning.md#what-10-guarantees-and-what-is-experimental).
 
-See the repository README, section Java and Kotlin, for the API.
+See the [guide](https://github.com/The-Hades-Organization/Strig/blob/main/docs/guide/bindings.md#java-and-kotlin) for the API.

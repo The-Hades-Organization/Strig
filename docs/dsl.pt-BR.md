@@ -702,7 +702,7 @@ O nome é único entre conjuntos e regras, inclusive num projeto. O validador no
 permissão do catálogo (`of = permissions`), o conjunto tem menos de dois membros, o `anchor` não é um tipo de alvo ou uma
 permissão de `then` é desconhecida, com posição e dica. Um papel que herda dois membros de um conjunto de papéis é
 recusado no próprio papel. A semântica (o que conta como possuído, o histórico da regra dinâmica) está no
-[README](../README.pt-BR.md#separação-de-funções). Uma política que usa essas declarações exporta `"schema": 5`.
+[guia de governança](guide/governance.pt-BR.md#separação-de-funções). Uma política que usa essas declarações exporta `"schema": 5`.
 
 ## Campos
 
@@ -745,7 +745,8 @@ role editor
 
 Um campo é uma palavra de letras, dígitos e `_`, com pontos para aninhar (`address.street`); não pode se repetir. Quando
 a permissão declara seus campos, um grant que nomeia outro é erro naquele campo, com os declarados na dica. Como os
-campos se combinam com as estratégias, `implied_by` e `depends_on` está no README, seção Permissão por campo.
+campos se combinam com as estratégias, `implied_by` e `depends_on` está no
+[guia](guide/overview.pt-BR.md#permissão-por-campo).
 
 `DSL_SCHEMA` sobe de 3 para 4 por causa de `fields`. O JSON canônico da política que nomeia campos em um grant ou em uma
 permissão começa com `"schema": 4`, então um leitor do schema 3 a recusa (senão leria um grant restrito a campos como um

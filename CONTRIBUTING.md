@@ -22,7 +22,7 @@ cargo test --workspace --exclude strig-inspect
 cargo test -p strig-inspect --no-default-features
 ```
 
-The README's [Development](README.md#development) section covers the transports against real Redis and Postgres, the JS bindings and the gpui window.
+The [Development](docs/guide/extending.md#development) section of the guides covers the transports against real Redis and Postgres, the JS bindings and the gpui window.
 
 ### npm package layout
 
@@ -59,7 +59,7 @@ Follow the [deprecation policy](docs/versioning.md#deprecation-policy): mark the
 - Keep each pull request to one change, with tests for the behavior it adds or fixes.
 - A change that can open access where it was closed before (a strategy, an override, condition evaluation) needs a test showing the deny case still denies.
 - A breaking change needs a line under **Breaking** in `CHANGELOG.md` and an entry in [docs/migration.md](docs/migration.md).
-- Update both READMEs (`README.md` and `README.pt-BR.md`) when you change something documented there, and add a line to `CHANGELOG.md` under `Unreleased`.
+- Update the guides in `docs/guide` and the READMEs, English and Portuguese together, when you change something documented there, and add a line to `CHANGELOG.md` under `Unreleased`.
 - Every public item of a binding needs documentation: TSDoc, a docstring, a Go doc comment that starts with the name, or Javadoc. CI measures it per binding (`node scripts/doc-coverage.mjs` in `crates/strig-node/js`; `python3 scripts/doc-coverage.py python|go|java`) and fails below 90%.
 - Commit messages follow `<type>: <description>` (`feat`, `fix`, `refactor`, `test`, `docs`, `chore`).
 

@@ -701,7 +701,7 @@ always separation-of-duties subjects [user:ana]
 A name is unique among sets and rules, in a project too. The validator names the set when a member is not a permission
 of the catalog (`of = permissions`), the set holds fewer than two members, the `anchor` is not a target kind or a `then`
 permission is unknown, with position and hint. A role that inherits two members of a role set is refused at the role. The
-semantics (what counts as held, the history of the dynamic rule) are in the [README](../README.md#separation-of-duties).
+semantics (what counts as held, the history of the dynamic rule) are in the [governance guide](guide/governance.md#separation-of-duties).
 A policy that uses these declarations exports `"schema": 5`.
 
 ## Fields
@@ -745,7 +745,8 @@ role editor
 
 A field is a word of letters, digits and `_`, with dots for nesting (`address.street`); it must not repeat. When the
 permission declares its fields, a grant that names another one is an error at that field, with the declared ones as the
-hint. How fields combine with the strategies, `implied_by` and `depends_on` is in the README, section Field permissions.
+hint. How fields combine with the strategies, `implied_by` and `depends_on` is in the
+[guide](guide/overview.md#field-permissions).
 
 `DSL_SCHEMA` goes from 3 to 4 for `fields`. The canonical JSON of a policy that names fields in a grant or a permission
 starts with `"schema": 4`, so a reader of schema 3 refuses it (it would otherwise read a field-restricted grant as one

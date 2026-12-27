@@ -15,4 +15,4 @@ engine.check(ctx, {"subject": {"type": "user", "id": "u1"}, "permission": "doc.r
                    "resource": {"type": "doc", "id": "d1"}})
 ```
 
-See the repository README, section Python.
+See the [guide](https://github.com/The-Hades-Organization/Strig/blob/main/docs/guide/bindings.md#python).

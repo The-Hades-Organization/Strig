@@ -37,7 +37,7 @@ The JavaScript binding: in `crates/strig-node`, `sh scripts/build.sh all`; then 
 - Commits follow `<type>: <description>` (`feat`, `fix`, `refactor`, `test`, `docs`, `chore`). One change per pull request, with tests.
 - A change that can open access where it was closed before needs a test showing the deny case still denies. Anything that decides access denies when it cannot decide.
 - The public API follows [docs/versioning.md](docs/versioning.md). CI checks the Rust API, the `.d.ts` and `.pyi` snapshots, the policy JSON, the audit format and the wire protocol against frozen fixtures.
-- Update `README.md` and `README.pt-BR.md` together, and add a line to `CHANGELOG.md` under `Unreleased`.
+- The README is short on purpose: what is documented in depth goes in `docs/guide`. Update a guide and its `.pt-BR.md`, and `README.md` and `README.pt-BR.md`, together, and add a line to `CHANGELOG.md` under `Unreleased`.
 - The Go module embeds `bindings/go/strig.wasm.gz`; CI fails unless it is byte-identical to what the sources build (`sh bindings/scripts/build-wasi.sh`).
 - Source documentation is in English.
 
