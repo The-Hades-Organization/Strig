@@ -210,10 +210,10 @@ for (const backend of ['native', 'wasm'] as const) {
     }
   });
 
-  // 6. strategy is optional and defaults to deny_overrides.
+  // 6. strategy may be missing from the JSON and defaults to deny_overrides.
   await test(`${backend}: a policy without strategy decides as deny_overrides`, async () => {
     const { Engine, Context } = await load({ backend });
-    const policy: PolicyDocument = {
+    const policy: Omit<PolicyDocument, 'strategy'> = {
       catalog: SPEC.catalog,
       grants: [
         { id: 'a', subject: { kind: 'any' }, permission: 'project.view', target: { kind: 'project' }, effect: 'allow' },

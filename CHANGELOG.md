@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-27
+
 ### Security
 
 What may need action is in [docs/migration.md](docs/migration.md).
@@ -30,7 +32,7 @@ What may need action is in [docs/migration.md](docs/migration.md).
 - JavaScript: a `PermissionClient` that was closed denies every decision until it connects again, instead of answering from what it had received. An SSE failure reports `SSE responded <status>` in English.
 - A relation tuple that is rejected as invalid no longer changes the `Context` it was added to (Node, WebAssembly and Python).
 - JavaScript: `verifyAuditChain` accepts the `audit` record `apply` returns as well as the records the `auditSink` receives. The hash is still checked over the canonical form, so an edited record fails in both.
-- The `.d.ts` lists `PolicyDocument.strategy` as optional (the engine uses `deny_overrides` when it is left out) and says that the browser entry of `load()` has no native backend: it rejects `backend: "native"` with a `TypeError`.
+- The `.d.ts` says that the engine uses `deny_overrides` when `PolicyDocument.strategy` is left out of the JSON, and that the browser entry of `load()` has no native backend: it rejects `backend: "native"` with a `TypeError`.
 - Docs: `SessionOptions.minRevision` is how `sseResponse` and `pipeSse` get the `min_revision` of a request, and `ListFilter.exact` is not read by the ORM adapters.
 - Docs: a tuple under an `Exclusion` whose expiry passed or whose condition is false subtracts nothing (the READMEs said access stays denied), and `strig-mcp` is on npm. `docs/server.md` describes the server as it behaves: tuple writes are not judged by governance nor audited, the decision routes do not read stored roles, instances see each other's writes by polling, and the grants and tuples of the policy files only seed an empty Postgres or Redis store.
 - Internal: removed an unused private helper of the Java binding and of `Elevations`.
@@ -372,7 +374,8 @@ Before, after and the step to take for each of these, including the `DSL_SCHEMA`
 - `themis-node`: JavaScript bindings (N-API for Node and Bun, WebAssembly for the browser), real-time client and server in JS.
 - `themis-inspect`: inspector with evaluation trace, grant simulation, access matrix and audit trail reading, as terminal commands and an optional gpui window.
 
-[Unreleased]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/The-Hades-Organization/Strig/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/The-Hades-Organization/Strig/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/The-Hades-Organization/Strig/compare/v0.10.0...v1.0.0

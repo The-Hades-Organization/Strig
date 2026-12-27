@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "strig"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "strig-server"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "strig-sync"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "futures-util",

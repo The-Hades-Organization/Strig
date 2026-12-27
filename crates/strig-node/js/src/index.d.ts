@@ -2033,8 +2033,8 @@ export interface PolicyDocument {
   roles?: unknown[];
   /** Relation definitions of the resource kinds. Absent turns relation-based access off. */
   relations?: unknown[];
-  /** How the deciding grant is picked. The engine uses `'deny_overrides'` when it is left out. */
-  strategy?: PolicyStrategy;
+  /** How the deciding grant is picked. What `compile` returns always has it; the engine uses `'deny_overrides'` for JSON that leaves it out. */
+  strategy: PolicyStrategy;
   /** Built-in overrides to install. */
   overrides?: unknown[];
   /** Deepest relation chain a check follows; the engine's default when absent. */
