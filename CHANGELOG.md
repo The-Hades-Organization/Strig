@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `strig-server`: with `store.use_roles = true`, the roles written through `/admin/v1/roles` count in decisions, besides the ones in the request, and governance sees them. Off by default, as it gives effect to every role already stored: review them before turning it on ([docs/server.md](docs/server.md#stored-roles), [#155](https://github.com/The-Hades-Organization/Strig/issues/155)).
+- `strig-server`: `Snapshot::with_roles`, for a `DecisionSource` that keeps the roles of its subjects.
+- `strig-postgres` and `strig-redis`: `PgTables::all_roles` and `RedisStore::all_roles`.
+
 ### Fixed
 
 - `strig-server`: with the memory store, a policy reload keeps the grants and tuples written or removed through the write API, a `deny` included, instead of going back to those of the files. A reload whose files bring another version of an entry the API wrote or removed is refused like an invalid policy, with the entry named in the log ([#156](https://github.com/The-Hades-Organization/Strig/issues/156)).

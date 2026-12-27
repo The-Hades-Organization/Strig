@@ -97,6 +97,7 @@ on a public address, put a proxy that has one in front. Point the probes at `adm
 | Key | Default | Meaning |
 |---|---|---|
 | `kind` | `memory` | `memory`, `postgres` or `redis` |
+| `use_roles` | `false` | the stored roles count in decisions and governance sees them (see [Stored roles](#stored-roles)) |
 | `postgres.url` | none | prefer `STRIG_DATABASE_URL` |
 | `postgres.grants_table`, `tuples_table` | `strig_grants`, `strig_tuples` | table names |
 | `postgres.migrate` | `true` | run the migrations at start |
@@ -211,8 +212,8 @@ Off by default. Turn it on with `write.enabled = true` and an `auth.write` mode.
 | `DELETE /admin/v1/grants/{id}` | | remove a grant; an `id` that does not exist is refused with `422` |
 | `POST /admin/v1/tuples` | a tuple | add a relation tuple, or replace the condition and expiry of the one with the same object, relation and subject |
 | `DELETE /admin/v1/tuples` | a tuple | remove the tuple with that object, relation and subject, whatever its condition and expiry |
-| `POST /admin/v1/roles` | `{ "subject": ..., "role": ... }` | assign a role; `role` is a role assignment (`{ "role": "editor" }`, with optional `scope`, `validFrom` and `validUntil`) |
-| `DELETE /admin/v1/roles` | `{ "subject": ..., "role": ... }` | revoke a role; governance judges it against the roles listed in the `subject` of the body |
+| `POST /admin/v1/roles` | `{ "subject": ..., "role": ... }` | assign a role; `role` is a role assignment (`{ "role": "editor" }`, with optional `scope`, `validFrom` and `validUntil`). It counts in decisions only with [`store.use_roles`](#stored-roles) |
+| `DELETE /admin/v1/roles` | `{ "subject": ..., "role": ... }` | revoke a role; governance judges it against the roles listed in the `subject` of the body, and the stored ones with `store.use_roles` |
 | `GET /admin/v1/roles/{kind}/{id}` | | the roles stored for a subject |
 
 Grant and role changes are judged by the governance rules of the loaded policy, over the data as it is when the write lands,
@@ -230,10 +231,28 @@ inside the store's own lock, so two writers cannot each pass on stale data. The 
 
 Audit records go to `audit.path` or standard output.
 
-Limits: the governance judge sees grants and tuples, not the roles stored in the store, so an invariant over stored
-roles is not enforced by this API. The decision routes do not read the stored roles either: read them with
-`GET /admin/v1/roles/{kind}/{id}` and send them in `subject.roles`. The policy itself is not written through the API; change it through a
-[reload source](#policy-reload).
+The policy itself is not written through the API; change it through a [reload source](#policy-reload).
+
+### Stored roles
+
+By default the roles in the store are only kept for the caller: the decision routes and governance do not read them.
+Read them with `GET /admin/v1/roles/{kind}/{id}` and send them in `subject.roles`.
+
+With `store.use_roles = true` they take part:
+
+- **Decisions.** A subject holds the stored roles of its `kind` and `id` **besides** the ones in the request, in
+  `/v1/check`, `/v1/list`, AuthZEN and Envoy. They add up, so revoking a stored role does not take away one the caller
+  still sends. A stored role brings its `deny` grants too. `/v1/who` and `/v1/access` keep answering in roles, and an
+  AuthZEN subject search does not name who holds one.
+- **Role changes.** Governance sees the stored roles of the subject in the body, so separation of duties holds without
+  listing them there. Assigning a role already stored in the same terms is refused with `422`.
+- **Whoever writes.** A stored role never gives the writer a right: a rule that asks the actor for a permission does not
+  count it. It does count against them: `no_self_management` refuses a change to a grant of a role they hold.
+
+It is off by default because turning it on gives effect to every role already stored, including those written while
+nothing read them. Before turning it on, review them; every instance that shares the store needs the same value. With
+`redis` the roles are found with a `SCAN` of the whole database each time the data is read, so give Strig a database of
+its own.
 
 ## Contextual tuples
 
