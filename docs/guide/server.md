@@ -89,7 +89,7 @@ secret_env = "STRIG_DECIDE_KEY"
 scopes = ["decide"]
 ```
 
-Authentication is closed by default and per route group (decision, write, metrics): pre-shared keys or OIDC/JWT with a cached JWKS. The write API (`/admin/v1`) is separate and off by default; grant and role changes are judged by the governance rules and audited, and tuple writes are not. A new policy from a directory, a git repository or an S3 object is validated before it replaces the old one; an invalid one keeps the previous policy and shows in `strig_policy_last_reload_ok`. The image is `ghcr.io/the-hades-organization/strig-server` (`linux/amd64` and `linux/arm64`, distroless, non-root; a `-git` tag adds `git` for the git source), and the chart is `deploy/helm/strig-server`. The runbook, with the full configuration schema, is [docs/server.md](../server.md).
+Authentication is closed by default and per route group (decision, write, metrics): pre-shared keys or OIDC/JWT with a cached JWKS. The optional Envoy gRPC listener (off by default) does not authenticate: only Envoy should reach it. The write API (`/admin/v1`) is separate and off by default; grant and role changes are judged by the governance rules and audited, and tuple writes are not. A new policy from a directory, a git repository or an S3 object is validated before it replaces the old one; an invalid one keeps the previous policy and shows in `strig_policy_last_reload_ok`. The image is `ghcr.io/the-hades-organization/strig-server` (`linux/amd64` and `linux/arm64`, distroless, non-root; a `-git` tag adds `git` for the git source), and the chart is `deploy/helm/strig-server`. The runbook, with the full configuration schema, is [docs/server.md](../server.md).
 
 ## Observability
 
