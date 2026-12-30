@@ -154,11 +154,11 @@ strategy = deny_overrides
 
 permission document.view {
   targets = [project, document]
+  implied_by = [document.edit]
 }
 
 permission document.edit {
   targets = [project, document]
-  implied_by = [document.view]
 }
 
 role editor {
@@ -204,8 +204,8 @@ grant g-user {
 kinds document, project
 strategy deny_overrides
 
-permission document.view on project, document
-permission document.edit on project, document implied by document.view
+permission document.view on project, document implied by document.edit
+permission document.edit on project, document
 
 role editor
 
@@ -241,8 +241,8 @@ user ana
 
 catalog
   kinds document, project
-  document.view on project, document
-  document.edit on project, document implied by document.view
+  document.view on project, document implied by document.edit
+  document.edit on project, document
 
 engine
   strategy deny_overrides

@@ -49,7 +49,7 @@ Strig is an authorization library with one decision engine for RBAC, ABAC and Re
 
 Use it when the question is "who can do what to which resource", the rules mix roles, attributes and relations, and you want decisions you can explain and audit.
 
-It does not authenticate anyone: it takes the subject you give it as already established. It is not an identity provider, a session store or a login flow. The optional decision server does not authenticate its callers either; put it behind your own authentication.
+It does not authenticate anyone: it takes the subject you give it as already established. It is not an identity provider, a session store or a login flow. The router of the `strig-server` crate does not authenticate its callers either; put it behind your own authentication. The `strig-server` binary (`crates/strig-serverd`) authenticates the callers of its HTTP decision and write routes, with an API key or a JWT: it does not start without a mode for the decision routes, and opens them only with `none` plus `allow_unauthenticated = true`. `/healthz` and `/readyz` are always open, and so is `/metrics` on `admin_listen` unless you set its mode. The optional Envoy gRPC listener (off by default) does not authenticate: only Envoy should reach it.
 
 ### Install
 

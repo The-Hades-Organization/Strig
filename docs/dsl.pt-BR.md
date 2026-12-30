@@ -540,12 +540,15 @@ Um texto é uma lista de declarações. As configurações de topo são `target_
 | `tuples { }` | um `objeto#relação@sujeito [with k = v, ...] [when <condição>] [until <data>]` por linha |
 | `override resource_owner { }` | `attr`, `except` |
 | `override permission_holder { }` | `permission`, `except` |
+| `mutually_exclusive <nome> { }` | `of` (`roles` ou `permissions`, obrigatório), `members` (obrigatório), `anchor` |
+| `conflicting_actions <nome> { }` | `first` (obrigatório), `then` (obrigatório), `history`, `distinct_roles` |
 | `invariant <tipo> { }` | depende do tipo, abaixo |
 
 Tipos de invariante: `catalog_conformance`, `no_self_management`, `prerequisites`, `require_permission` (`permission`,
 `resource`), `no_lockout` (`permissions`, `members`, `resource`, `reserve_role`, `reserve_scope`, `reserve_subjects`,
 `reserve_from`, `reserve_until`), `non_delegable` (`manager`), `management_only` (`roles`), `no_escalation` (`bypass`,
-`on`) e `forbid` (`subject`, `permissions`).
+`on`), `forbid` (`subject`, `permissions`) e `separation_of_duties` (`subjects`, opcional). Esta última,
+com `mutually_exclusive` e `conflicting_actions`, está explicada em [Separação de funções](#separação-de-funções).
 
 ### Rules
 
@@ -565,11 +568,13 @@ Uma instrução por linha. Uma linha recuada mais que a de cima a continua.
 | `tuple` | `tuple doc:d1#owner@user:bob` |
 | concessão | `<id>: allow\|deny <matcher> to <permissão> on <alvo> [in <escopo>] [fields <nomes>] [when <condição>] [from <data>] [until <data>]` |
 | `override` | `override resource-owner <attr> [except <ids>]`, `override permission-holder <id> [except <ids>]` |
+| `mutually-exclusive` | `mutually-exclusive <nome> of roles\|permissions members [a, b] [anchor <tipo>]` |
+| `conflicting-actions` | `conflicting-actions <nome> first [a, b] then [c] [history <nome>] [distinct_roles true]` |
 | `always` | `always <invariante> [campos]` |
 
 As palavras de invariante são os nomes dos blocos com hífen: `catalog-conformance`, `no-self-management`,
-`prerequisites`, `require-permission`, `no-lockout`, `non-delegable`, `management-only`, `no-escalation` e `forbid`.
-Os campos vêm depois da palavra como pares `nome valor`, com listas entre colchetes.
+`prerequisites`, `require-permission`, `no-lockout`, `non-delegable`, `management-only`, `no-escalation`,
+`forbid` e `separation-of-duties`. Os campos vêm depois da palavra como pares `nome valor`, com listas entre colchetes.
 
 ### Actors
 
@@ -580,33 +585,35 @@ Os títulos começam na primeira coluna e as linhas abaixo são recuadas.
 | `role <nome> [inherits <nomes>]` | `in <escopo>` e, sob ele ou direto, `allow\|deny <permissão> on <alvo> [fields <nomes>] [when <condição>] [from <data>] [until <data>] as <id>` |
 | `user <id>` ou `subject <tipo:id>` | `role <nome> [in <escopo>] [from <data>] [until <data>]`, `principal <id>`, `attr <chave> = <valor>` e as mesmas linhas `allow` e `deny` |
 | `principal <id>`, `relation <nome>`, `anyone` | as linhas `allow` e `deny` |
-| `catalog` | `kinds`, `broad`, depois cada permissão como em rules, sem a palavra `permission` |
+| `catalog` | `kinds`, `broad`, depois cada permissão como em rules, sem a palavra `permission`, e as linhas `mutually-exclusive` e `conflicting-actions` |
 | `relations` | `doc#viewer = this \| owner`, uma por linha |
 | `tuples` | `doc:d1#owner@user:bob [with k = v] [when <condição>] [until <data>]`, uma por linha |
 | `engine` | `strategy`, `depth` e `override ...` |
 | `governance` | as palavras de invariante, como em rules sem `always` |
 
 Quando uma forma aqui não ficar clara, o corpus em `crates/strig/tests/dsl/corpus` tem um arquivo funcionando para
-cada assunto nos três tipos: roles, governance, validity, conditions, relations, members, overrides.
+cada assunto nos três tipos: roles, governance, validity, conditions, relations, members, overrides. Use-o como
+referência de sintaxe, não como modelo de política: em alguns arquivos, o `implied_by` deixa quem lê um documento
+editá-lo.
 
 ## Governança do catálogo na linguagem
 
 As marcas de governança e as invariantes fazem parte da linguagem, então um catálogo pode declarar as próprias regras.
-Este texto, do corpus, usa `non_delegable`, `management_only`, `override_only`, os dois overrides e todos os tipos de
-invariante:
+Este texto usa `non_delegable`, `management_only`, `override_only`, os dois overrides e cinco dos tipos de invariante:
 
 ```strig
 language blocks
 
 target_kinds = [org, doc]
 
+// Whoever may edit a document may read it.
 permission doc.read {
   targets = [doc]
+  implied_by = [doc.edit]
 }
 
 permission doc.edit {
   targets = [doc]
-  implied_by = [doc.read]
   non_delegable = true
 }
 
@@ -750,8 +757,8 @@ campos se combinam com as estratégias, `implied_by` e `depends_on` está no
 
 `DSL_SCHEMA` sobe de 3 para 4 por causa de `fields`. O JSON canônico da política que nomeia campos em um grant ou em uma
 permissão começa com `"schema": 4`, então um leitor do schema 3 a recusa (senão leria um grant restrito a campos como um
-do recurso inteiro); a política sem campos mantém o `schema` que tinha. Este leitor aceita todos e recusa um `schema`
-acima de 4.
+do recurso inteiro); a política sem campos mantém o `schema` que tinha. Este leitor aceita todo
+`schema` até o seu próprio `DSL_SCHEMA`, que é 5, e recusa um acima dele.
 
 ## Janelas de validade
 
@@ -808,11 +815,11 @@ strategy = deny_overrides
 
 permission document.view {
   targets = [project, document]
+  implied_by = [document.edit]
 }
 
 permission document.edit {
   targets = [project, document]
-  implied_by = [document.view]
 }
 
 role editor {
@@ -897,8 +904,8 @@ when = time_between "22:00" "06:00" and weekday_in ["mon", "tue", "wed", "thu", 
   elas lê como antes.
 - `DSL_SCHEMA` sobe de 2 para 3 por causa do `tz`. O JSON canônico da política que nomeia um fuso em alguma condição
   começa com `"schema": 3`, então um leitor do schema 2 a recusa (campo desconhecido) em vez de ler a janela em UTC; a
-  política sem `tz` não leva `schema` e continua legível pelo schema 2. Este leitor aceita os dois e recusa `schema`
-  acima de 3.
+  política sem `tz` não leva `schema` e continua legível pelo schema 2. Este leitor aceita todo `schema`
+  até o seu próprio `DSL_SCHEMA`, que é 5, e recusa um acima dele.
 
 ### Relações
 
