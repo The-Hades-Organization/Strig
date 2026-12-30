@@ -541,12 +541,15 @@ A source is a list of declarations. Top-level settings are `target_kinds`, `broa
 | `tuples { }` | one `object#relation@subject [with k = v, ...] [when <condition>] [until <date>]` per line |
 | `override resource_owner { }` | `attr`, `except` |
 | `override permission_holder { }` | `permission`, `except` |
+| `mutually_exclusive <name> { }` | `of` (`roles` or `permissions`, required), `members` (required), `anchor` |
+| `conflicting_actions <name> { }` | `first` (required), `then` (required), `history`, `distinct_roles` |
 | `invariant <kind> { }` | depends on the kind, below |
 
 Invariant kinds: `catalog_conformance`, `no_self_management`, `prerequisites`, `require_permission` (`permission`,
 `resource`), `no_lockout` (`permissions`, `members`, `resource`, `reserve_role`, `reserve_scope`, `reserve_subjects`,
 `reserve_from`, `reserve_until`), `non_delegable` (`manager`), `management_only` (`roles`), `no_escalation` (`bypass`,
-`on`) and `forbid` (`subject`, `permissions`).
+`on`), `forbid` (`subject`, `permissions`) and `separation_of_duties` (`subjects`, optional). The last one, with
+`mutually_exclusive` and `conflicting_actions`, is explained in [Separation of duties](#separation-of-duties).
 
 ### Rules
 
@@ -566,11 +569,13 @@ One statement per line. A line indented deeper than the one above continues it.
 | `tuple` | `tuple doc:d1#owner@user:bob` |
 | grant | `<id>: allow\|deny <matcher> to <permission> on <target> [in <scope>] [fields <names>] [when <condition>] [from <date>] [until <date>]` |
 | `override` | `override resource-owner <attr> [except <ids>]`, `override permission-holder <id> [except <ids>]` |
+| `mutually-exclusive` | `mutually-exclusive <name> of roles\|permissions members [a, b] [anchor <kind>]` |
+| `conflicting-actions` | `conflicting-actions <name> first [a, b] then [c] [history <name>] [distinct_roles true]` |
 | `always` | `always <invariant> [fields]` |
 
 The invariant words are the block names with hyphens: `catalog-conformance`, `no-self-management`, `prerequisites`,
-`require-permission`, `no-lockout`, `non-delegable`, `management-only`, `no-escalation` and `forbid`. Fields follow
-the word as `name value` pairs, with lists in square brackets.
+`require-permission`, `no-lockout`, `non-delegable`, `management-only`, `no-escalation`, `forbid` and
+`separation-of-duties`. Fields follow the word as `name value` pairs, with lists in square brackets.
 
 ### Actors
 
@@ -581,7 +586,7 @@ Headings start in the first column and the lines under them are indented.
 | `role <name> [inherits <names>]` | `in <scope>` and, under it or directly, `allow\|deny <permission> on <target> [fields <names>] [when <condition>] [from <date>] [until <date>] as <id>` |
 | `user <id>` or `subject <kind:id>` | `role <name> [in <scope>] [from <date>] [until <date>]`, `principal <id>`, `attr <key> = <value>` and the same `allow` and `deny` lines |
 | `principal <id>`, `relation <name>`, `anyone` | the `allow` and `deny` lines |
-| `catalog` | `kinds`, `broad`, then each permission as in rules, without the `permission` word |
+| `catalog` | `kinds`, `broad`, then each permission as in rules, without the `permission` word, and the `mutually-exclusive` and `conflicting-actions` lines |
 | `relations` | `doc#viewer = this \| owner`, one per line |
 | `tuples` | `doc:d1#owner@user:bob [with k = v] [when <condition>] [until <date>]`, one per line |
 | `engine` | `strategy`, `depth` and `override ...` |
@@ -592,21 +597,22 @@ three types: roles, governance, validity, conditions, relations, members, overri
 
 ## Catalog governance in the language
 
-Governance flags and invariants are part of the language, so a catalog can state its own rules. This source, from the
-corpus, uses `non_delegable`, `management_only`, `override_only`, the two overrides and every invariant kind:
+Governance flags and invariants are part of the language, so a catalog can state its own rules. This source uses
+`non_delegable`, `management_only`, `override_only`, the two overrides and five of the invariant kinds:
 
 ```strig
 language blocks
 
 target_kinds = [org, doc]
 
+// Whoever may edit a document may read it.
 permission doc.read {
   targets = [doc]
+  implied_by = [doc.edit]
 }
 
 permission doc.edit {
   targets = [doc]
-  implied_by = [doc.read]
   non_delegable = true
 }
 
@@ -750,8 +756,8 @@ hint. How fields combine with the strategies, `implied_by` and `depends_on` is i
 
 `DSL_SCHEMA` goes from 3 to 4 for `fields`. The canonical JSON of a policy that names fields in a grant or a permission
 starts with `"schema": 4`, so a reader of schema 3 refuses it (it would otherwise read a field-restricted grant as one
-over the whole resource); a policy without fields keeps the `schema` it had. This reader takes all of them and refuses a
-`schema` above 4.
+over the whole resource); a policy without fields keeps the `schema` it had. This reader takes every
+`schema` up to its own `DSL_SCHEMA`, which is 5, and refuses one above it.
 
 ## Validity windows
 
@@ -808,11 +814,11 @@ strategy = deny_overrides
 
 permission document.view {
   targets = [project, document]
+  implied_by = [document.edit]
 }
 
 permission document.edit {
   targets = [project, document]
-  implied_by = [document.view]
 }
 
 role editor {
@@ -898,7 +904,8 @@ when = time_between "22:00" "06:00" and weekday_in ["mon", "tue", "wed", "thu", 
   policy without them reads the same as before.
 - `DSL_SCHEMA` goes from 2 to 3 for `tz`. The canonical JSON of a policy that names a zone in some condition starts with
   `"schema": 3`, so a reader of schema 2 refuses it (unknown field) instead of reading the window in UTC; a policy
-  without `tz` carries no `schema` and stays readable by schema 2. This reader takes both and refuses a `schema` above 3.
+  without `tz` carries no `schema` and stays readable by schema 2. This reader takes every `schema` up to its
+  own `DSL_SCHEMA`, which is 5, and refuses one above it.
 
 ### Relations
 

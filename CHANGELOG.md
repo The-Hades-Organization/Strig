@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - `strig-mcp`: the server reports the version of its package to the client. It said `0.1.0` in every version.
 - Docs: the `strig-server` quick start without a configuration file passes `--auth-decide none`, without which the server refuses to start, and the image table lists only the tags the release creates.
+- Docs: two examples in `docs/dsl.md`, and the conditions example of the playground, had `implied_by` backwards, so whoever could read a document could also edit it. Now reading follows from editing. If you copied one of them, check the direction: `implied_by` lists the permissions that grant this one.
+- Docs: `docs/dsl.md` gives the `schema` a reader takes (up to 5), and its grammar reference lists `mutually_exclusive`, `conflicting_actions` and the `separation_of_duties` invariant. `AGENTS.md` says that the `strig-server` binary authenticates its callers and the router of the crate does not.
 
 ## [1.2.0] - 2026-12-27
 
