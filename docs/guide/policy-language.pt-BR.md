@@ -230,8 +230,6 @@ cargo install --path crates/strig-inspect                          # janela e co
 cargo install --path crates/strig-inspect --no-default-features    # só comandos de terminal, sem gpui
 ```
 
-No Linux e no FreeBSD, a janela usa o `zbus` 5, que tem uma negação de serviço conhecida: um programa no mesmo D-Bus pode cortar a conexão da janela com ele ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html), acompanhado em [#176](https://github.com/The-Hades-Organization/Strig/issues/176)). A compilação com `--no-default-features` não o inclui.
-
 ```sh
 strig-inspect --scenario scenario.json --audit trail.jsonl          # janela
 strig-inspect --scenario scenario.json --subject ben --permission document.export --resource invoice-7 \

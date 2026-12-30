@@ -161,7 +161,7 @@ O [AGENTS.md](AGENTS.md#minimal-example) (em inglês) traz o exemplo acima tamb�
 Antes de começar, saiba que:
 
 - O motor não tem relógio. Passe o instante da decisão, ou um `allow` com janela de validade não se aplica (um `deny` com janela continua valendo).
-- O router do crate `strig-server` não autentica quem o chama. O binário `strig-server` autentica, com chaves ou tokens, e não limita a taxa de pedidos.
+- O router do crate `strig-server` não autentica quem o chama. O binário `strig-server` autentica quem chama as rotas HTTP de decisão e de escrita, com chaves ou tokens, e não limita a taxa de pedidos. O listener gRPC opcional do Envoy (desligado por padrão) não autentica: só o Envoy deve alcançá-lo.
 - Condições, overrides e invariantes seus podem ser escritos em Rust, JavaScript e Python, ainda não em Go nem em Java.
 - No navegador, o `PermissionClient` decide o que a interface mostra. O servidor ainda precisa decidir em cada operação.
 

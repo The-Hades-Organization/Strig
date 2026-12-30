@@ -161,7 +161,7 @@ The same engine can be configured from JSON, TOML or YAML through `EngineSpec`, 
 Before you start, know that:
 
 - The engine has no clock. Pass the instant of the decision, or an `allow` with a validity window does not apply (a `deny` with one still does).
-- The router of the `strig-server` crate does not authenticate its callers. The `strig-server` binary does, with keys or tokens, and has no rate limit.
+- The router of the `strig-server` crate does not authenticate its callers. The `strig-server` binary authenticates the callers of its HTTP decision and write routes, with keys or tokens, and has no rate limit. Its optional Envoy gRPC listener (off by default) does not authenticate: only Envoy should reach it.
 - Conditions, overrides and invariants of your own can be written in Rust, JavaScript and Python, not in Go or Java yet.
 - In the browser, `PermissionClient` decides what the interface shows. The server still has to decide on every operation.
 

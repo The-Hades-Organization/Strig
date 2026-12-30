@@ -232,8 +232,6 @@ cargo install --path crates/strig-inspect                          # window and 
 cargo install --path crates/strig-inspect --no-default-features    # terminal commands only, no gpui
 ```
 
-On Linux and FreeBSD, the window uses `zbus` 5, which has a known denial of service: a program on the same D-Bus can cut the window off from it ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html), followed in [#176](https://github.com/The-Hades-Organization/Strig/issues/176)). A build with `--no-default-features` does not include it.
-
 ```sh
 strig-inspect --scenario scenario.json --audit trail.jsonl          # window
 strig-inspect --scenario scenario.json --subject ben --permission document.export --resource invoice-7 \

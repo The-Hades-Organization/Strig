@@ -8,7 +8,7 @@ restart.
 The configuration format and the Helm chart are **experimental** (see [versioning.md](versioning.md)). The decision
 API they serve is the one of the `strig-server` crate.
 
-The server does not authenticate your users. It authenticates the callers of its own API (your services, your
+The server does not authenticate your users. It authenticates the callers of its HTTP API (your services, your
 operators) with a pre-shared key or an OIDC token, and it takes the subject in each request as established.
 
 ## Contents
@@ -150,7 +150,8 @@ route group the server refuses to start.
 | `write` | `/admin/v1/*` | `write` |
 | `metrics` | `/metrics` | `metrics` |
 
-`/healthz` and `/readyz` never need credentials.
+`/healthz` and `/readyz` never need credentials. The optional Envoy gRPC listener (off by default) does not
+authenticate: only Envoy should reach it.
 
 **Pre-shared keys** (`api_key`): send `Authorization: Bearer <secret>` or `X-API-Key: <secret>`. Each key has an `id`
 (logged, and used as the actor of a governed write), `scopes`, and exactly one of `sha256` (hex of the secret, 64
