@@ -645,6 +645,7 @@ override resource_owner {
   except = [doc.purge]
 }
 
+// Whoever manages the settings of an org may do anything in it.
 override permission_holder {
   permission = org.settings
 }
