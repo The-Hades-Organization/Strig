@@ -593,7 +593,8 @@ Headings start in the first column and the lines under them are indented.
 | `governance` | the invariant words, as in rules without `always` |
 
 When a form here is unclear, the corpus in `crates/strig/tests/dsl/corpus` has a working file for each topic in all
-three types: roles, governance, validity, conditions, relations, members, overrides.
+three types: roles, governance, validity, conditions, relations, members, overrides. Use it as a reference for the
+syntax, not as a model of policy: in some files `implied_by` lets whoever reads a document edit it.
 
 ## Catalog governance in the language
 

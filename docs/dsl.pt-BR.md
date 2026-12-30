@@ -592,7 +592,9 @@ Os títulos começam na primeira coluna e as linhas abaixo são recuadas.
 | `governance` | as palavras de invariante, como em rules sem `always` |
 
 Quando uma forma aqui não ficar clara, o corpus em `crates/strig/tests/dsl/corpus` tem um arquivo funcionando para
-cada assunto nos três tipos: roles, governance, validity, conditions, relations, members, overrides.
+cada assunto nos três tipos: roles, governance, validity, conditions, relations, members, overrides. Use-o como
+referência de sintaxe, não como modelo de política: em alguns arquivos, o `implied_by` deixa quem lê um documento
+editá-lo.
 
 ## Governança do catálogo na linguagem
 
