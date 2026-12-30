@@ -646,7 +646,7 @@ override resource_owner {
 }
 
 override permission_holder {
-  permission = doc.read
+  permission = org.settings
 }
 
 invariant no_self_management {
