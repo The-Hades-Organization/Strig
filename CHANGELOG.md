@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `strig-mcp` 0.1.2 depends on `@the-hades-organization/strig` 1.2.0 (it was 1.0.2), and its answers follow the engine: since 1.1.0, a `deny` through a relation applies when its tuple cannot be told in force, for example one with an expiry in a question without `now`.
 - Docs: the README says how to get the CLI, the server image, the MCP server and the Go module, marks the `strig-server` binary, its image and the Helm chart as experimental, as `docs/versioning.md` does, and lists what to know before starting. The JavaScript guide gives the measured size of an install.
 - Dependencies: `getrandom` 0.4.4, and `jackson-databind` 2.23.1 in the JVM binding, which fixes [CVE-2026-142546](https://github.com/FasterXML/jackson-databind/security/advisories/GHSA-wvjw-39xc-4jxc) (denial of service with nested polymorphic types; the binding does not turn polymorphic typing on). Development only: Angular 20.3.36 in the npm binding, `maven-surefire-plugin` 3.7.0 and `actions/setup-node` 7.2.0.
+- Dependencies: `zbus` 5.19.2 and `zvariant` 5.15.2 in the `strig-inspect` window, which fix [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html) and [RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741.html) (denial of service by a program on the same D-Bus). No published crate or package uses them.
 
 ### Fixed
 
