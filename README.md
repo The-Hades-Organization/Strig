@@ -27,6 +27,8 @@ The core does no IO, needs no async runtime and compiles to WebAssembly. Real ti
 > [!IMPORTANT]
 > **What 1.0 guarantees.** The stable core is the Rust engine (`strig` and its integration crates), the JSON spec, the policy language, the audit format and the npm package. The Python package, the Go module, the Java and Kotlin package, the Wasm ABI, the `strig-cli`, `strig-lsp` and `strig-inspect` applications, and the `strig-server` binary with its container image and Helm chart are **experimental**: they can change in a minor version until [versioning.md](docs/versioning.md#what-10-guarantees-and-what-is-experimental) says otherwise.
 
+If this tool is useful to you, consider leaving a ⭐: it helps other people find it.
+
 ## Why Strig
 
 Authorization rules tend to spread over `if` statements, and then nobody can say who has access or why a request was refused. Strig keeps the rules as data, in one place, and answers four questions about them:

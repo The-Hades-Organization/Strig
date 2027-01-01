@@ -27,6 +27,8 @@ O núcleo não faz IO, não precisa de runtime assíncrono e compila para WebAss
 > [!IMPORTANT]
 > **O que a 1.0 garante.** O núcleo estável é o motor Rust (`strig` e os crates de integração), o JSON da spec, a linguagem de políticas, o formato de auditoria e o pacote npm. O pacote Python, o módulo Go, o pacote Java e Kotlin, a ABI Wasm, as aplicações `strig-cli`, `strig-lsp` e `strig-inspect`, e o binário `strig-server` com a imagem de contêiner e o chart Helm são **experimentais**: podem mudar numa versão menor até o [versioning.md](docs/versioning.md#what-10-guarantees-and-what-is-experimental) (em inglês) dizer o contrário.
 
+Se esta ferramenta foi útil para você, considere deixar uma ⭐: ajuda outras pessoas a encontrá-la.
+
 ## Por que o Strig
 
 Regras de autorização costumam se espalhar em `if`s pelo código, e aí ninguém sabe dizer quem tem acesso nem por que um pedido foi negado. O Strig guarda as regras como dados, num lugar só, e responde a quatro perguntas sobre elas:
